@@ -187,6 +187,7 @@ fn summary_from_row(r: &Row) -> rusqlite::Result<SessionSummary> {
         },
         primary_model: r.get(14)?,
         edited_project_ids: serde_json::from_str(&r.get::<_, String>(20)?).unwrap_or_default(),
+        haa_workers: Vec::new(),
     })
 }
 

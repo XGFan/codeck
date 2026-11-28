@@ -432,6 +432,28 @@ export type HaaWatchEndedEvent = {
 	message: string,
 };
 
+/**
+ *  A haa Worker a Session dispatched, gathered from its Task records (`<haa_home>/usage.jsonl`): the sidebar
+ *  lists it under that Session, and opening it goes to where the Session launched it.
+ */
+export type HaaWorkerRef = {
+	/**  Worker name in haa. */
+	name: string | null,
+	/**  Worker's session id in its backend, when recorded. */
+	sessionId: string | null,
+	/**  Title of its first Task, else that Task's opening. */
+	title: string | null,
+	/**  Backend it ran on: `agy`, `codex` or `pi`. */
+	backend: string,
+	/**
+	 *  When its first Task started (its end minus its duration; the end when no duration was recorded), in
+	 *  unix-epoch milliseconds: when the dispatching Session launched it.
+	 */
+	startedMs: number,
+	/**  How many of its Tasks are recorded. */
+	tasks: number,
+};
+
 /**  `haa ls --all --json --watch` (instance `id`) printed the Worker list again: its JSON array as printed. */
 export type HaaWorkersEvent = {
 	id: number,
@@ -902,6 +924,8 @@ export type SessionSummary = {
 	primaryModel: string | null,
 	/**  Projects whose files an edit tool (main or Subagent) wrote, `project_id` included if edited. */
 	editedProjectIds: string[],
+	/**  haa Workers this Session dispatched, latest launched first (filled by the Engine from haa's records). */
+	haaWorkers: HaaWorkerRef[],
 };
 
 /**  Per-session cost, request count, and active spans within a single-day range. */

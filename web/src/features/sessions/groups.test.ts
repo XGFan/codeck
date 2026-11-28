@@ -11,6 +11,8 @@ import {
   reveal,
   subKey,
   suggested,
+  withWorkers,
+  workerKey,
 } from "./groups";
 
 const NOW = Date.UTC(2026, 10, 6, 12);
@@ -50,6 +52,7 @@ const session = (
   forkOrigin: null,
   primaryModel: null,
   editedProjectIds: [],
+  haaWorkers: [],
   ...extra,
 });
 
@@ -140,6 +143,48 @@ describe("flatten", () => {
     expect(items.filter((i) => i.kind === "row").map((r) => [r.s.id, r.depth])).toEqual([["y1", 2]]);
     expect(items.filter((i) => i.kind === "sub").map((s) => s.sub.projectId)).toEqual([`${W}/y`, `${W}/old`]);
     expect(flatten(sb, {}, { [groupKey("/a")]: 25 }).filter((i) => i.kind === "row")).toHaveLength(7);
+  });
+
+  it("lists a Session's haa Workers under it once opened", () => {
+    const worker = (name: string, startedMs: number) => ({
+      name,
+      sessionId: `conv-${name}`,
+      title: `task of ${name}`,
+      backend: "codex",
+      startedMs,
+      tasks: 1,
+    });
+    const owner = session("owner", "/b", NOW, { haaWorkers: [worker("w2", NOW - MIN), worker("w1", NOW - 2 * MIN)] });
+    const sb2 = buildSidebar([owner], [], projects, [{ path: "/b" }], NOW);
+    const closed = flatten(sb2, {}, {});
+    expect(closed.map((i) => i.kind)).toEqual(["group", "row"]);
+    expect(closed.find((i) => i.kind === "row")?.s.workers.map((w) => w.name)).toEqual(["w2", "w1"]);
+    const open = flatten(sb2, { [workerKey("project", "owner")]: true }, {});
+    expect(open.map((i) => (i.kind === "worker" ? `${i.owner.id}:${i.w.name}` : i.kind))).toEqual([
+      "group",
+      "row",
+      "owner:w2",
+      "owner:w1",
+    ]);
+  });
+
+  it("opens a Session's Workers in 「Live」 and 「Recent」 on their own", () => {
+    const w = { name: "w1", sessionId: "c1", title: "t", backend: "pi", startedMs: NOW, tasks: 1 };
+    const owner = buildSidebar(
+      [session("o", "/b", NOW, { haaWorkers: [w] })],
+      [],
+      projects,
+      [{ path: "/b" }],
+      NOW,
+    ).recent;
+    expect(withWorkers(owner, {}, "recent").map((i) => i.kind)).toEqual(["row"]);
+    expect(withWorkers(owner, { [workerKey("recent", "o")]: true }, "recent").map((i) => i.kind)).toEqual([
+      "row",
+      "worker",
+    ]);
+    // Opened in the Project list or 「Live」: still closed here.
+    const elsewhere = { [workerKey("project", "o")]: true, [workerKey("live", "o")]: true };
+    expect(withWorkers(owner, elsewhere, "recent").map((i) => i.kind)).toEqual(["row"]);
   });
 
   it("lists the group headers alone while one is dragged", () => {

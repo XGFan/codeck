@@ -1,5 +1,5 @@
 import type { LiveDotState } from "@/components/LiveDot";
-import type { ProjectSummary, SessionSummary, SidebarProject } from "@/ipc/bindings";
+import type { HaaWorkerRef, ProjectSummary, SessionSummary, SidebarProject } from "@/ipc/bindings";
 import { projectOfCwd, type PendingSession } from "./pending";
 
 /** A row of the sidebar: an indexed Session, or one in `ccrpc ls` not indexed yet (`pending`). */
@@ -14,6 +14,8 @@ export interface SideSession {
   projectId: string | null;
   /** A pending Session's cwd. */
   cwd: string | null;
+  /** The haa Workers it dispatched, latest launched first; empty for a pending Session. */
+  workers: HaaWorkerRef[];
 }
 
 /** The Sessions of one Project gathered into a nesting group (「收拢子 Project」). */
@@ -106,6 +108,7 @@ export function buildSidebar(
           pending: true,
           projectId,
           cwd: p.cwd,
+          workers: [],
         },
         path: (projectId ? byId.get(projectId)?.path : null) ?? p.cwd,
       };
@@ -119,6 +122,7 @@ export function buildSidebar(
         pending: false,
         projectId: s.projectId,
         cwd: null,
+        workers: s.haaWorkers,
       },
       path: byId.get(s.projectId)?.path ?? null,
     })),
@@ -237,15 +241,42 @@ export const MORE_ROWS = 20;
 export const groupKey = (path: string) => `g:${path}`;
 export const subKey = (path: string, projectId: string) => `s:${path}\n${projectId}`;
 export const restKey = (path: string) => `r:${path}`;
+/** Where a Session's row is: each list opens its haa Workers on its own. */
+export type WorkerList = "project" | "live" | "recent";
+/** A Session's haa Workers listed under its row in `list` (closed by default). */
+export const workerKey = (list: WorkerList, id: string) => `w:${list}:${id}`;
 /** 「Recent」 open or collapsed (in the same remembered map as the groups). */
 export const RECENT_KEY = "recent";
-/** Groups and 「Recent」 start open; sub-groups and 「其他 N 个子 Project」 start closed. */
+/** Groups and 「Recent」 start open; sub-groups, 「其他 N 个子 Project」 and haa Worker lists start closed. */
 export const isOpen = (expanded: Record<string, boolean>, key: string) =>
   expanded[key] ?? (key.startsWith("g:") || key === RECENT_KEY);
+
+/** A row of 「Live」 or 「Recent」: a Session, or one of its haa Workers listed under it. */
+export type ListItem =
+  { kind: "row"; key: string; s: SideSession } | { kind: "worker"; key: string; owner: SideSession; w: HaaWorkerRef };
+
+/** `sessions` with the haa Workers of each whose list is open in `list` right after it. */
+export function withWorkers(
+  sessions: readonly SideSession[],
+  expanded: Record<string, boolean>,
+  list: WorkerList,
+): ListItem[] {
+  const out: ListItem[] = [];
+  for (const s of sessions) {
+    out.push({ kind: "row", key: s.id, s });
+    if (s.workers.length > 0 && isOpen(expanded, workerKey(list, s.id))) {
+      s.workers.forEach((w, i) =>
+        out.push({ kind: "worker", key: `${s.id}\n${w.sessionId ?? w.name ?? i}`, owner: s, w }),
+      );
+    }
+  }
+  return out;
+}
 
 export type Item =
   | { kind: "group"; key: string; g: Group; open: boolean; index: number }
   | { kind: "row"; key: string; s: SideSession; depth: 1 | 2 }
+  | { kind: "worker"; key: string; owner: SideSession; w: HaaWorkerRef; depth: 1 | 2 }
   | { kind: "more"; key: string; list: string; rest: number; depth: 1 | 2 }
   | { kind: "sub"; key: string; sub: SubGroup; open: boolean }
   | { kind: "subsRest"; key: string; count: number; open: boolean };
@@ -265,6 +296,11 @@ export function flatten(
     const n = limits[key] ?? FIRST_ROWS;
     for (const s of rows.slice(0, n)) {
       out.push({ kind: "row", key: `${key}\n${s.id}`, s, depth });
+      if (s.workers.length > 0 && isOpen(expanded, workerKey("project", s.id))) {
+        s.workers.forEach((w, i) =>
+          out.push({ kind: "worker", key: `${key}\n${s.id}\n${w.sessionId ?? w.name ?? i}`, owner: s, w, depth }),
+        );
+      }
     }
     if (rows.length > n) out.push({ kind: "more", key: `${key}\nmore`, list: key, rest: rows.length - n, depth });
   };

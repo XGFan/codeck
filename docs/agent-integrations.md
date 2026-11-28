@@ -5,8 +5,8 @@ CoDeck 读 Claude Code 之外三个 Agent 的对话，只为在派活的 Session
 ## 共同的部分
 
 - **格式只在一个文件里**：`crates/transcript/src/<agent>.rs` 找文件、读文件，把原始条目译成 Claude Code 的 `RawEntry`（工具译成 Claude Code 的工具名，交给现有渲染器）；下游的组装、工具渲染、工具详情、图片、⌘F 不分 Agent。找文件、切完整行、派生 uuid、造条目的共用部分在 `foreign.rs`，它不知道任何一边的格式。
-- **只按 id 读**：不扫描、不进索引、列表、侧栏、搜索与统计。`session_cache` 在索引里找不到一个 id 时，依次按 id 找 agy、codex、pi 的文件（`FileSource::Agy` / `Codex` / `Pi`），每次整份重读；没有 `get_session` 的详情，也没有整页视图。
-- **入口与面板**：haa `ls` 的行或 `usage.jsonl` 的 Task 记录有 `sessionId`、且后端是这三者之一就能打开（行看模型名的 `<backend>/` 前缀，Task 卡片看 `HaaTask.backend`：模型名前缀，否则 haa 记的版本字段，都没有的是 haa 记版本之前的 pi）。面板的指标行都取 haa 的：`<Agent> · 模型`、Task 个数、Task 时长之和、Cost 未记录。
+- **只按 id 读**：不扫描、不进索引、Session 列表、搜索与统计。`session_cache` 在索引里找不到一个 id 时，依次按 id 找 agy、codex、pi 的文件（`FileSource::Agy` / `Codex` / `Pi`），每次整份重读；没有 `get_session` 的详情，也没有整页视图。
+- **入口与面板**：haa `ls` 的行或 `usage.jsonl` 的 Task 记录有 `sessionId`、且后端是这三者之一就能打开（行看模型名的 `<backend>/` 前缀，Task 卡片看 `HaaTask.backend`：模型名前缀，否则 haa 记的版本字段，都没有的是 haa 记版本之前的 pi）。面板的指标行都取 haa 的：`<Agent> · 模型`、Task 个数、Task 时长之和、Cost 未记录。侧栏里派活 Session 行尾是它派过的 Worker 个数（Live、Recent、Project 列表里都能点开），展开后点一个跳到派活对话里启动它的地方（Engine 由 Task 记录汇总成 `SessionSummary.haaWorkers`，与后端无关）。
 - **实时跟随**：Host 的 watcher 监听三个后端的会话目录，从变化的路径认出对话 id（`agy::session_of_transcript`、`codex::thread_of_path`、`pi::session_of_path`），发 `worker-files-changed-event`（只给桌面窗口），打开着这个对话的面板随之重读；codex 跑着时一直开着 rollout，FSEvents 对开着的文件要到关闭时才报修改，所以 Host 另外每秒按大小与修改时间检查 codex 最新两天目录里的 rollout（`codex::recent_rollouts`）；Worker 在干活时面板停在底部，底部写 haa `ls` 的 `activity`（「正在做：…」）。不 Connect，也不看后端进程。
 - **数据目录只读**（ADR-0002），默认目录可用 `CODECK_<AGENT>_ROOT` 换（开发与测试用）。
 - **不定价、不进统计**：Cost 写「未记录」。

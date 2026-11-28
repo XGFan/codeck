@@ -1,4 +1,5 @@
-//! Cached read-only haa Task records from `<haa_home>/usage.jsonl`.
+//! Cached read-only haa Task records from `<haa_home>/usage.jsonl`, and the Workers they show each
+//! Session dispatched.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -8,7 +9,7 @@ use std::time::SystemTime;
 
 use serde::Deserialize;
 
-use crate::model::HaaTask;
+use crate::model::{HaaTask, HaaWorkerRef};
 
 type FileStamp = Option<(SystemTime, u64)>;
 
@@ -61,12 +62,13 @@ fn task_backend(row: &UsageRow) -> &'static str {
     }
 }
 
-/// Task records grouped by owner, cached by path and file (mtime, size).
+/// Task records and Workers grouped by owner, cached by path and file (mtime, size).
 #[derive(Debug, Default)]
 pub struct HaaCache {
     haa_home: Option<PathBuf>,
     usage_stamp: FileStamp,
     tasks: HashMap<String, Vec<HaaTask>>,
+    workers: HashMap<String, Vec<HaaWorkerRef>>,
 }
 
 impl HaaCache {
@@ -79,6 +81,11 @@ impl HaaCache {
         }
 
         self.tasks = read_usage(&usage_path);
+        self.workers = self
+            .tasks
+            .iter()
+            .map(|(owner, tasks)| (owner.clone(), workers_of(tasks)))
+            .collect();
         self.haa_home = Some(haa_home.to_path_buf());
         self.usage_stamp = usage_stamp;
     }
@@ -88,6 +95,41 @@ impl HaaCache {
         self.refresh(haa_home);
         self.tasks.get(owner).map(Vec::as_slice).unwrap_or(&[])
     }
+
+    /// Returns the cached Workers of every owner (see [`workers_of`]).
+    pub fn workers(&mut self, haa_home: &Path) -> &HashMap<String, Vec<HaaWorkerRef>> {
+        self.refresh(haa_home);
+        &self.workers
+    }
+}
+
+/// The Workers among one owner's Tasks (ordered by `ended_ms`): one per backend session id, else per
+/// name (records from before haa wrote the id); a Task with neither is left out. Latest launched first.
+fn workers_of(tasks: &[HaaTask]) -> Vec<HaaWorkerRef> {
+    let mut out: Vec<HaaWorkerRef> = Vec::new();
+    let mut seen: HashMap<(bool, &str), usize> = HashMap::new();
+    for t in tasks {
+        let key = match (t.session_id.as_deref(), t.worker.as_deref()) {
+            (Some(id), _) => (true, id),
+            (None, Some(name)) => (false, name),
+            (None, None) => continue,
+        };
+        if let Some(&i) = seen.get(&key) {
+            out[i].tasks += 1;
+            continue;
+        }
+        seen.insert(key, out.len());
+        out.push(HaaWorkerRef {
+            name: t.worker.clone(),
+            session_id: t.session_id.clone(),
+            title: t.title.clone().or_else(|| t.task.clone()),
+            backend: t.backend.clone(),
+            started_ms: t.ended_ms - t.duration_ms.unwrap_or(0.0),
+            tasks: 1,
+        });
+    }
+    out.sort_by(|a, b| b.started_ms.total_cmp(&a.started_ms));
+    out
 }
 
 fn file_stamp(path: &Path) -> FileStamp {
@@ -156,6 +198,49 @@ fn read_usage(path: &Path) -> HashMap<String, Vec<HaaTask>> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn workers_group_tasks_by_session_id_else_name() {
+        let task =
+            |worker: &str, sid: Option<&str>, title: &str, ended: f64, dur: Option<f64>| HaaTask {
+                worker: Some(worker.into()),
+                session_id: sid.map(Into::into),
+                title: Some(title.into()),
+                task: None,
+                status: Some("done".into()),
+                model: None,
+                backend: "codex".into(),
+                ended_ms: ended,
+                duration_ms: dur,
+            };
+        let workers = workers_of(&[
+            task("a", Some("t1"), "first", 1_000.0, Some(400.0)),
+            task("old", None, "legacy", 1_500.0, None),
+            task("a", Some("t1"), "second", 3_000.0, Some(500.0)),
+            // The name came back for another Worker (the first was stopped): its own conversation.
+            task("a", Some("t2"), "again", 5_000.0, Some(1_000.0)),
+        ]);
+        let got: Vec<_> = workers
+            .iter()
+            .map(|w| {
+                (
+                    w.name.as_deref(),
+                    w.session_id.as_deref(),
+                    w.title.as_deref(),
+                    w.started_ms,
+                    w.tasks,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (Some("a"), Some("t2"), Some("again"), 4_000.0, 1),
+                (Some("old"), None, Some("legacy"), 1_500.0, 1),
+                (Some("a"), Some("t1"), Some("first"), 600.0, 2),
+            ]
+        );
+    }
 
     #[test]
     fn tasks_group_by_owner_sort_by_ended_ms_and_skip_invalid_rows() {

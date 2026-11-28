@@ -6,6 +6,7 @@ import { openSession, reveal, RICH_TITLE } from "./helpers";
 const REDIS_TITLE = "排查 Redis 连接池泄漏";
 const FORK_ORIGIN_TITLE = "重构认证模块：拆分 token 校验与会话存储";
 const REDIS_ID = "91d5be38-0004-4000-8000-000000000004";
+const FORK_ORIGIN_ID = "2b8d41e5-0002-4000-8000-000000000002";
 const RICH_ID = "7f3a9c10-0001-4000-8000-000000000001";
 const AGY_RATE_LIMIT_WORKER_ID = "a6a10001-0012-4000-8000-000000000012";
 const AGY_WORKER_WEB_ID = "a6a10003-0014-4000-8000-000000000014";
@@ -603,6 +604,62 @@ test("codex Worker 的 Task 卡片（旧记录，模型名不带后端）也能�
   await transcript.getByTestId("turn-fold").click();
   await transcript.getByText("HaaBar.tsx").first().click();
   await expect(transcript).toContainText("if (!open) return;");
+});
+
+test("侧栏：派活的 Session 行尾是 Worker 个数，点开列出 Worker，点一个跳到派活对话里启动它的地方", async ({ page }) => {
+  await page.goto("/");
+  const owner = page.getByTestId("session-row").filter({ hasText: FORK_ORIGIN_TITLE });
+  const toggle = owner.getByTestId("worker-toggle");
+  await expect(toggle).toHaveText("4");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByTestId("worker-row")).toHaveCount(0);
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  // Opening the list does not open the Session.
+  await expect(page.getByTestId("header")).toHaveCount(0);
+  const rows = page.getByTestId("worker-row");
+  await expect(rows).toHaveCount(4);
+  // Latest launched first; each row is the Worker's name and its first Task.
+  await expect(rows.nth(0)).toContainText("codex-review");
+  await expect(rows.nth(0)).toContainText("评审状态条改动");
+  await expect(rows.nth(3)).toContainText("agy-web");
+
+  await rows.nth(0).click();
+  await expect(page.getByTestId("header").getByRole("heading", { name: FORK_ORIGIN_TITLE })).toBeVisible();
+  // The launching message is only the `haa spawn` call: that call is opened and flashed.
+  const flashed = page.getByTestId("transcript").locator("[data-highlighted]");
+  await expect(flashed).toBeVisible();
+  await expect(flashed).toContainText("haa spawn --name codex-review");
+
+  await toggle.click();
+  await expect(page.getByTestId("worker-row")).toHaveCount(0);
+});
+
+test("侧栏：Live 与 Recent 里的 Worker 个数也能点开，各列表的展开互不影响", async ({ page }) => {
+  await page.goto("/");
+  const recent = page.getByTestId("recent");
+  const recentRow = recent.getByTestId("recent-row").filter({ hasText: FORK_ORIGIN_TITLE });
+  await recentRow.getByTestId("worker-toggle").click();
+  await expect(recent.getByTestId("worker-row")).toHaveCount(4);
+  // The same Session's row in the Project list stays closed.
+  await expect(
+    page.getByTestId("session-row").filter({ hasText: FORK_ORIGIN_TITLE }).getByTestId("worker-toggle"),
+  ).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByTestId("worker-row")).toHaveCount(4);
+
+  // Running again, it moves to 「Live」: its list opens there too, and a Worker jumps to where it was launched.
+  await page.evaluate(
+    (id) => window.__cvMock!.setLive(id, { status: "busy", rawStatus: "busy", waitingFor: null, pid: 1 }),
+    FORK_ORIGIN_ID,
+  );
+  const live = page.getByTestId("live");
+  await live.getByTestId("live-row").filter({ hasText: FORK_ORIGIN_TITLE }).getByTestId("worker-toggle").click();
+  const liveWorkers = live.getByTestId("worker-row");
+  await expect(liveWorkers).toHaveCount(4);
+  await liveWorkers.filter({ hasText: "agy-live" }).click();
+  await expect(page.getByTestId("header").getByRole("heading", { name: FORK_ORIGIN_TITLE })).toBeVisible();
+  await expect(page.getByTestId("transcript").locator("[data-highlighted]")).toBeVisible();
 });
 
 test("Ended 之后状态条消失且不再启动", async ({ page }) => {

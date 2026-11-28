@@ -1,4 +1,4 @@
-import type { HaaTask, Node } from "@/ipc/bindings";
+import type { AssistantBlock, HaaTask, Node } from "@/ipc/bindings";
 import type { Grouping, Row } from "./grouping";
 
 /**
@@ -10,6 +10,24 @@ export function anchorNodeId(nodes: readonly Node[], endedMs: number): string | 
     if (!n.hidden && n.timestampMs != null && n.timestampMs <= endedMs) return n.id;
   }
   return null;
+}
+
+/**
+ * Where a haa Worker was launched in the conversation that dispatched it: the last non-hidden node no later than
+ * `startedMs` (else the first non-hidden node). A message without text of its own shows only its tool calls, each a
+ * target of its own: the one that ran `haa spawn` (a command or Code Mode code alike), else the last.
+ */
+export function launchTarget(
+  nodes: readonly Node[],
+  startedMs: number,
+): { nodeId: string; toolUseId: string | null } | null {
+  const nodeId = anchorNodeId(nodes, startedMs) ?? nodes.find((n) => !n.hidden)?.id;
+  if (!nodeId) return null;
+  const body = nodes.find((n) => n.id === nodeId)!.body;
+  if (body.kind !== "assistant" || body.blocks.some((b) => b.kind === "text")) return { nodeId, toolUseId: null };
+  const calls = body.blocks.filter((b): b is Extract<AssistantBlock, { kind: "toolCall" }> => b.kind === "toolCall");
+  const spawn = calls.find((c) => c.inputJson.includes("haa spawn")) ?? calls[calls.length - 1];
+  return { nodeId, toolUseId: spawn?.toolUseId ?? null };
 }
 
 function rowContainsNode(row: Row, nodeId: string): boolean {

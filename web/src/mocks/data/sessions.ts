@@ -1,4 +1,4 @@
-import type { HaaTask, LiveState, Node, SessionSummary, TitleSource, TokenTotals } from "@/ipc/bindings";
+import type { HaaTask, HaaWorkerRef, LiveState, Node, SessionSummary, TitleSource, TokenTotals } from "@/ipc/bindings";
 import { asstNode, call, costOf, DAY, HOUR, MIN, NOW, sumTok, tok, userNode } from "./builders";
 import { AGY_WORKER_LIVE_ID, AGY_WORKER_WEB_ID } from "./agy";
 import { HOMELAB, LUMEN, ORBIT } from "./projects";
@@ -353,6 +353,27 @@ export interface MockSessionData {
 
 const originDef = defs.find((d) => d.id === IDS.forkOrigin)!;
 
+/** The Engine's grouping of a Session's haa Tasks into Workers: by backend session id, else name; latest launched first. */
+function workersOf(tasks: readonly HaaTask[]): HaaWorkerRef[] {
+  const out = new Map<string, HaaWorkerRef>();
+  for (const t of tasks) {
+    const key = t.sessionId ? `id:${t.sessionId}` : t.worker ? `name:${t.worker}` : null;
+    if (!key) continue;
+    const seen = out.get(key);
+    if (seen) seen.tasks += 1;
+    else
+      out.set(key, {
+        name: t.worker,
+        sessionId: t.sessionId,
+        title: t.title ?? t.task,
+        backend: t.backend,
+        startedMs: t.endedMs - (t.durationMs ?? 0),
+        tasks: 1,
+      });
+  }
+  return [...out.values()].sort((a, b) => b.startedMs - a.startedMs);
+}
+
 export const sessionData: MockSessionData[] = defs.map((d) => {
   const created = NOW - d.createdAgo;
   let nodes: Node[];
@@ -375,6 +396,20 @@ export const sessionData: MockSessionData[] = defs.map((d) => {
     };
   } else {
     nodes = turnNodes(d.id.slice(0, 4), created, d.turns);
+  }
+  if (d.id === IDS.forkOrigin) {
+    // The message that launched codex-review (its Task card below): only the call, as Claude Code records it.
+    const at = created + 9 * MIN - (MIN + 5_000) - 1_000;
+    const spawn = asstNode("fo-spawn", at, [
+      call(
+        "fo-spawn-call",
+        "Bash",
+        { command: 'haa spawn --name codex-review --title "评审状态条改动" "评审 haa 状态条的改动"' },
+        { text: "codex-review" },
+      ),
+    ]);
+    const i = nodes.findIndex((n) => (n.timestampMs ?? 0) > at);
+    nodes.splice(i < 0 ? nodes.length : i, 0, spawn);
   }
 
   const richTokens = sumTok(tok(61_000, 42_400, 1_450_000, 88_000), ...richSubagents.map((s) => s.tokens));
@@ -413,6 +448,7 @@ export const sessionData: MockSessionData[] = defs.map((d) => {
       : null,
     primaryModel: d.model,
     editedProjectIds: d.editedProjectIds ?? [],
+    haaWorkers: [],
   };
   const haaTasks: HaaTask[] =
     d.id === IDS.forkOrigin
@@ -464,5 +500,6 @@ export const sessionData: MockSessionData[] = defs.map((d) => {
           },
         ]
       : [];
+  summary.haaWorkers = workersOf(haaTasks);
   return { summary, nodes, forkOf, haaTasks };
 });

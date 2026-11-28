@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronDown, ChevronRight, Ellipsis, GripVertical, Plus, SquarePen } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, Ellipsis, GripVertical, Plus, SquarePen } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
@@ -15,7 +15,7 @@ import { LiveDot, type LiveDotState } from "@/components/LiveDot";
 import { isKeeping, useAttentionStore, useDone } from "@/features/attention";
 import { connFor, isLive, NewSessionError, useConnect } from "@/features/connect";
 import { api } from "@/ipc";
-import type { ProjectSummary, SidebarProject } from "@/ipc/bindings";
+import type { HaaWorkerRef, ProjectSummary, SidebarProject } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
 import { formatCount, formatRelative } from "@/lib/format";
 import { queryKeys, useAllSessions, useIndexStatus, useProjects, useSidebarProjects } from "@/queries";
@@ -35,16 +35,22 @@ import {
   recentRoom,
   reveal,
   ROW_PX,
+  withWorkers,
+  workerKey,
   type Group,
   type Item,
+  type ListItem,
+  type WorkerList,
   type Sidebar,
   type SideSession,
 } from "./groups";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { RenameDialog } from "./RenameDialog";
 import { forkingSessions, pendingSessions } from "./pending";
+import { openWorkerLaunch } from "./workerLaunch";
 
 const NO_PROJECTS: ProjectSummary[] = [];
+const NO_SESSIONS: SideSession[] = [];
 
 /** The sidebar's lists from every Session, the `ccrpc ls` placeholders and the added Projects. */
 export function useSidebar(): {
@@ -163,12 +169,18 @@ export function SidebarColumn({ data, middle }: { data: SidebarData; middle?: (s
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.displayName])), [projects]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const height = useHeight(bodyRef);
-  const live = sidebar?.live ?? [];
-  const recent = sidebar?.recent ?? [];
+  const live = sidebar?.live ?? NO_SESSIONS;
+  const recent = sidebar?.recent ?? NO_SESSIONS;
   const recentOpen = isOpen(expanded, RECENT_KEY);
   const recentRows = useUi((s) => s.recentRows);
   const setRecentRows = useUi((s) => s.setRecentRows);
-  const rows = fitRows(height, live.length, recent.length, recentOpen, recentRows);
+  const liveItems = useMemo(() => withWorkers(live, expanded, "live"), [live, expanded]);
+  const recentItems = useMemo(() => withWorkers(recent, expanded, "recent"), [recent, expanded]);
+  const workers: WorkersToggle = {
+    isOpen: (list, id) => isOpen(expanded, workerKey(list, id)),
+    toggle: (list, id) => setExpanded({ [workerKey(list, id)]: !isOpen(expanded, workerKey(list, id)) }),
+  };
+  const rows = fitRows(height, liveItems.length, recentItems.length, recentOpen, recentRows);
 
   // Rows are buttons, not text to copy: no selection highlight when dragging or double-clicking over them.
   return (
@@ -189,13 +201,15 @@ export function SidebarColumn({ data, middle }: { data: SidebarData; middle?: (s
       </div>
       <NewSessionError />
       <div ref={bodyRef} className="flex min-h-0 flex-1 flex-col">
-        {live.length > 0 && <LivePanel sessions={live} rows={rows.live} names={names} sel={sel} />}
+        {live.length > 0 && <LivePanel items={liveItems} rows={rows.live} names={names} sel={sel} workers={workers} />}
         <div className={cn("flex min-h-0 flex-1 flex-col", live.length > 0 && "border-t border-border")}>
           {middle ? middle(sel) : <ProjectList data={data} sel={sel} />}
         </div>
         {recent.length > 0 && (
           <RecentPanel
             sessions={recent}
+            items={recentItems}
+            workers={workers}
             rows={rows.recent}
             room={recentRoom(height, live.length ? rows.live : 0)}
             onResize={setRecentRows}
@@ -224,20 +238,28 @@ function arrowKeys(ids: string[], sel: Selection, onMoved?: (index: number) => v
   };
 }
 
-/** 「Live」: every Live Session, as tall as its rows up to `rows`, then scrolling. */
+/** Whether a Session's haa Worker list is open in a list, and opening or closing it. */
+interface WorkersToggle {
+  isOpen: (list: WorkerList, id: string) => boolean;
+  toggle: (list: WorkerList, id: string) => void;
+}
+
+/** 「Live」: every Live Session (with its open haa Worker list), as tall as its rows up to `rows`, then scrolling. */
 function LivePanel({
-  sessions,
+  items,
   rows,
   names,
   sel,
+  workers,
 }: {
-  sessions: SideSession[];
+  items: ListItem[];
   rows: number;
   names: Map<string, string>;
   sel: Selection;
+  workers: WorkersToggle;
 }) {
   const listEl = useRef<HTMLDivElement>(null);
-  const ids = sessions.map((s) => s.id);
+  const ids = items.flatMap((it) => (it.kind === "row" ? [it.s.id] : []));
   return (
     <section
       aria-label="Live"
@@ -251,24 +273,32 @@ function LivePanel({
         role="listbox"
         aria-label="Live Session"
         onKeyDown={arrowKeys(ids, sel, (i) =>
-          (listEl.current?.children[i] as HTMLElement | undefined)?.scrollIntoView({ block: "nearest" }),
+          listEl.current
+            ?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(ids[i]!)}"]`)
+            ?.scrollIntoView({ block: "nearest" }),
         )}
         ref={listEl}
         className="min-h-0 flex-1 overflow-y-auto px-[6px] outline-none"
       >
-        {sessions.map((s) => (
-          <Row
-            key={s.id}
-            s={s}
-            depth={0}
-            tag={s.pending ? null : s.projectId ? (names.get(s.projectId) ?? null) : null}
-            plainTag
-            time={false}
-            testId="live-row"
-            selected={s.id === sel.sessionId}
-            onOpen={sel.pick}
-          />
-        ))}
+        {items.map((it) =>
+          it.kind === "worker" ? (
+            <WorkerRow key={it.key} owner={it.owner} w={it.w} depth={0} />
+          ) : (
+            <Row
+              key={it.key}
+              s={it.s}
+              depth={0}
+              tag={it.s.pending ? null : it.s.projectId ? (names.get(it.s.projectId) ?? null) : null}
+              plainTag
+              time={false}
+              testId="live-row"
+              selected={it.s.id === sel.sessionId}
+              onOpen={sel.pick}
+              workersOpen={workers.isOpen("live", it.s.id)}
+              onToggleWorkers={() => workers.toggle("live", it.s.id)}
+            />
+          ),
+        )}
       </div>
     </section>
   );
@@ -277,6 +307,8 @@ function LivePanel({
 /** 「Recent」: indexed Sessions that are no longer Live. */
 function RecentPanel({
   sessions,
+  items,
+  workers,
   rows,
   room,
   onResize,
@@ -286,6 +318,9 @@ function RecentPanel({
   sel,
 }: {
   sessions: SideSession[];
+  /** `sessions` with the open haa Worker lists. */
+  items: ListItem[];
+  workers: WorkersToggle;
   rows: number;
   /** The most rows there is room for. */
   room: number;
@@ -298,10 +333,10 @@ function RecentPanel({
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
-    count: open ? sessions.length : 0,
+    count: open ? items.length : 0,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_PX,
-    getItemKey: (i) => sessions[i]!.id,
+    getItemKey: (i) => items[i]!.key,
     overscan: 8,
   });
   const ids = sessions.map((s) => s.id);
@@ -335,27 +370,36 @@ function RecentPanel({
           tabIndex={0}
           role="listbox"
           aria-label="Recent Session"
-          onKeyDown={arrowKeys(ids, sel, (n) => virtualizer.scrollToIndex(n, { align: "auto" }))}
+          onKeyDown={arrowKeys(ids, sel, (n) => {
+            const i = items.findIndex((it) => it.kind === "row" && it.s.id === ids[n]);
+            if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
+          })}
           className="min-h-0 flex-1 overflow-y-auto px-[6px] pb-[4px] outline-none"
         >
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((v) => {
-              const s = sessions[v.index]!;
+              const it = items[v.index]!;
               return (
                 <div
                   key={v.key}
                   className="absolute top-0 left-0 w-full"
                   style={{ transform: `translateY(${v.start}px)` }}
                 >
-                  <Row
-                    s={s}
-                    depth={0}
-                    tag={s.projectId ? (names.get(s.projectId) ?? null) : null}
-                    plainTag
-                    testId="recent-row"
-                    selected={s.id === sel.sessionId}
-                    onOpen={sel.pick}
-                  />
+                  {it.kind === "worker" ? (
+                    <WorkerRow owner={it.owner} w={it.w} depth={0} />
+                  ) : (
+                    <Row
+                      s={it.s}
+                      depth={0}
+                      tag={it.s.projectId ? (names.get(it.s.projectId) ?? null) : null}
+                      plainTag
+                      testId="recent-row"
+                      selected={it.s.id === sel.sessionId}
+                      onOpen={sel.pick}
+                      workersOpen={workers.isOpen("recent", it.s.id)}
+                      onToggleWorkers={() => workers.toggle("recent", it.s.id)}
+                    />
+                  )}
                 </div>
               );
             })}
@@ -419,6 +463,7 @@ function RowsHandle({ rows, room, onResize }: { rows: number; room: number; onRe
 const HEIGHT: Record<Item["kind"], number> = {
   group: ROW_PX,
   row: ROW_PX,
+  worker: ROW_PX,
   more: ROW_PX,
   sub: ROW_PX,
   subsRest: ROW_PX,
@@ -601,7 +646,9 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
             onRemove={() => remove(it.g)}
           />
         );
-      case "row":
+      case "row": {
+        const wk = workerKey("project", it.s.id);
+        const workersOpen = it.s.workers.length > 0 && isOpen(expanded, wk);
         return (
           <Row
             s={it.s}
@@ -610,8 +657,13 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
             testId="session-row"
             selected={it.s.id === sessionId}
             onOpen={pick}
+            workersOpen={workersOpen}
+            onToggleWorkers={it.s.workers.length > 0 ? () => toggle(wk, workersOpen) : undefined}
           />
         );
+      }
+      case "worker":
+        return <WorkerRow owner={it.owner} w={it.w} depth={it.depth} />;
       case "more":
         return (
           <button
@@ -884,6 +936,8 @@ export function Row({
   testId,
   selected,
   onOpen,
+  workersOpen = false,
+  onToggleWorkers,
 }: {
   s: SideSession;
   /** 0: a flat list; 1, 2: in a group, in a sub-group. */
@@ -898,6 +952,10 @@ export function Row({
   testId: string;
   selected: boolean;
   onOpen: (id: string) => void;
+  /** The Session's haa Worker list is open under this row. */
+  workersOpen?: boolean;
+  /** Opens or closes that list (from the Worker count at the row's end). */
+  onToggleWorkers?: () => void;
 }) {
   const chip = s.pending ? (s.cwd?.split("/").filter(Boolean).pop() ?? null) : plainTag ? null : tag;
   const done = useDone(s.id) && s.live != null;
@@ -947,6 +1005,22 @@ export function Row({
               已完成
             </span>
           )}
+          {s.workers.length > 0 && onToggleWorkers && (
+            <button
+              type="button"
+              data-testid="worker-toggle"
+              aria-expanded={workersOpen}
+              aria-label={workersOpen ? "收起 haa Worker" : `显示 ${s.workers.length} 个 haa Worker`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleWorkers();
+              }}
+              className="flex shrink-0 items-center gap-[3px] rounded px-1 py-0.5 text-[11px] font-medium text-agy tabular-nums outline-none hover:bg-agy-bg focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              <Bot size={12} strokeWidth={1.8} aria-hidden />
+              {s.workers.length}
+            </button>
+          )}
           {chip && (
             <span className="max-w-[110px] shrink-0 truncate rounded bg-text/8 px-[5px] text-[11px] text-secondary">
               {chip}
@@ -964,6 +1038,27 @@ export function Row({
         <RenameItem s={s} />
       </ContextMenuContent>
     </ContextMenu>
+  );
+}
+
+/**
+ * A haa Worker listed under the Session that dispatched it: its name, its first Task, when it was launched. Opens that
+ * Session where it launched the Worker.
+ */
+function WorkerRow({ owner, w, depth }: { owner: SideSession; w: HaaWorkerRef; depth: 0 | 1 | 2 }) {
+  const qc = useQueryClient();
+  return (
+    <button
+      type="button"
+      data-testid="worker-row"
+      title={[w.name, w.title].filter(Boolean).join(" · ")}
+      onClick={() => void openWorkerLaunch(qc, owner.id, w)}
+      className={cn(ROW, depth === 2 ? "pl-[62px]" : depth === 1 ? "pl-[46px]" : "pl-[26px]", "hover:bg-text/5")}
+    >
+      <span className="w-[72px] shrink-0 truncate font-mono text-[11px] text-agy">{w.name ?? "—"}</span>
+      <span className="min-w-0 flex-1 truncate">{w.title ?? ""}</span>
+      <span className="shrink-0 text-[11px] text-secondary">{formatRelative(w.startedMs)}</span>
+    </button>
   );
 }
 

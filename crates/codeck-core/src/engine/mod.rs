@@ -392,7 +392,19 @@ impl Engine {
         for s in &mut rows {
             s.live = live.get(&s.id).cloned();
         }
+        self.attach_haa_workers(&mut rows);
         Ok(rows)
+    }
+
+    /// Fills each summary's `haa_workers` from haa's Task records (read once per call).
+    fn attach_haa_workers(&self, rows: &mut [SessionSummary]) {
+        let mut cache = self.haa.lock();
+        let workers = cache.workers(&self.cfg.haa_home);
+        for s in rows {
+            if let Some(w) = workers.get(&s.id) {
+                s.haa_workers = w.clone();
+            }
+        }
     }
 
     pub fn get_session(&self, id: &str) -> CoreResult<SessionDetail> {
@@ -410,6 +422,7 @@ impl Engine {
         })?;
         let mut summary = row.summary;
         summary.live = live.get(id).cloned();
+        self.attach_haa_workers(std::slice::from_mut(&mut summary));
         let tokens_subagents = TokenTotals {
             input: summary.tokens.input - row.tokens_main.input,
             output: summary.tokens.output - row.tokens_main.output,

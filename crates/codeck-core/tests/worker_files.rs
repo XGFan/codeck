@@ -186,3 +186,67 @@ fn agy_worker_conversation_is_read_by_id() {
         assert_eq!(input["agyOriginal"]["name"], original);
     }
 }
+
+/// A Session lists the haa Workers it dispatched, from haa's Task records: one per backend session
+/// id, else per name, latest launched first; its detail carries the Tasks themselves.
+#[test]
+fn a_session_lists_the_haa_workers_it_dispatched() {
+    const OWNER: &str = "86d20d64-9fdd-5e64-aae4-93895b13068d";
+    let claude = common::fixture_root("basic");
+    let haa = common::fixture_root("haa");
+    let cache = tempfile::tempdir().unwrap();
+    let engine = Engine::open(EngineConfig {
+        data_root: claude.path().to_path_buf(),
+        data_root_source: DataRootSource::Settings,
+        agy_root: cache.path().join("__agy"),
+        haa_home: haa.path().to_path_buf(),
+        codex_root: cache.path().join("__codex"),
+        pi_root: cache.path().join("__pi"),
+        cache_dir: cache.path().to_path_buf(),
+    })
+    .unwrap();
+    engine.scan_all(&|_| {}).unwrap();
+
+    let detail = engine.get_session(OWNER).unwrap();
+    assert_eq!(detail.haa_tasks.len(), 3);
+    let workers: Vec<_> = detail
+        .summary
+        .haa_workers
+        .iter()
+        .map(|w| {
+            (
+                w.name.as_deref(),
+                w.session_id.as_deref(),
+                w.title.as_deref(),
+                w.tasks,
+            )
+        })
+        .collect();
+    assert_eq!(
+        workers,
+        vec![
+            (
+                Some("agy-fixer"),
+                Some("c23ef150-997c-55e8-8dc2-3debd3f67351"),
+                Some("initial task title"),
+                2
+            ),
+            (
+                Some("legacy-worker"),
+                None,
+                Some("legacy task without session id"),
+                1
+            ),
+        ]
+    );
+
+    let listed = engine.list_sessions(&SessionQuery::default()).unwrap();
+    let owner = listed.iter().find(|s| s.id == OWNER).unwrap();
+    assert_eq!(owner.haa_workers, detail.summary.haa_workers);
+    assert!(
+        listed
+            .iter()
+            .filter(|s| s.id != OWNER)
+            .all(|s| s.haa_workers.is_empty())
+    );
+}

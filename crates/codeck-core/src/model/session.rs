@@ -83,6 +83,27 @@ pub struct HaaTask {
     pub duration_ms: Option<f64>,
 }
 
+/// A haa Worker a Session dispatched, gathered from its Task records (`<haa_home>/usage.jsonl`): the sidebar
+/// lists it under that Session, and opening it goes to where the Session launched it.
+#[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HaaWorkerRef {
+    /// Worker name in haa.
+    pub name: Option<String>,
+    /// Worker's session id in its backend, when recorded.
+    pub session_id: Option<SessionId>,
+    /// Title of its first Task, else that Task's opening.
+    pub title: Option<String>,
+    /// Backend it ran on: `agy`, `codex` or `pi`.
+    pub backend: String,
+    /// When its first Task started (its end minus its duration; the end when no duration was recorded), in
+    /// unix-epoch milliseconds: when the dispatching Session launched it.
+    #[specta(type = Number)]
+    pub started_ms: f64,
+    /// How many of its Tasks are recorded.
+    pub tasks: u32,
+}
+
 #[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
@@ -114,6 +135,8 @@ pub struct SessionSummary {
     pub primary_model: Option<String>,
     /// Projects whose files an edit tool (main or Subagent) wrote, `project_id` included if edited.
     pub edited_project_ids: Vec<ProjectId>,
+    /// haa Workers this Session dispatched, latest launched first (filled by the Engine from haa's records).
+    pub haa_workers: Vec<HaaWorkerRef>,
 }
 
 #[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]

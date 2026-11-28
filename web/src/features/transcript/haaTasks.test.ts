@@ -3,7 +3,7 @@ import type { HaaTask } from "@/ipc/bindings";
 import { asstNode, call, text, userNode } from "@/mocks/data/builders";
 import { foldTurns } from "./fold";
 import { buildRows, rowIndexOf } from "./grouping";
-import { anchorNodeId, insertHaaTasks } from "./haaTasks";
+import { anchorNodeId, insertHaaTasks, launchTarget } from "./haaTasks";
 import { input } from "./testHelpers";
 
 const task = (endedMs: number, overrides: Partial<HaaTask> = {}): HaaTask => ({
@@ -17,6 +17,33 @@ const task = (endedMs: number, overrides: Partial<HaaTask> = {}): HaaTask => ({
   endedMs,
   durationMs: 60_000,
   ...overrides,
+});
+
+describe("launchTarget", () => {
+  const nodes = [
+    userNode("u1", 1_000, "派两个 Worker"),
+    asstNode("a1", 2_000, [text("先派第一个")]),
+    asstNode("a2", 3_000, [
+      call("t-ls", "Bash", { command: "ls" }, { text: "" }),
+      call("t-spawn", "Bash", { command: "haa spawn --name w1 'task'" }, { text: "w1" }),
+      call("t-wait", "Bash", { command: "sleep 1" }, { text: "" }),
+    ]),
+    asstNode("a3", 6_000, [call("t-other", "Bash", { command: "echo hi" }, { text: "hi" })]),
+  ];
+
+  it("targets the spawning call of a message that is only tool calls", () => {
+    expect(launchTarget(nodes, 3_500)).toEqual({ nodeId: "a2", toolUseId: "t-spawn" });
+  });
+
+  it("falls back to the last call, or to the message itself when it has text", () => {
+    expect(launchTarget(nodes, 7_000)).toEqual({ nodeId: "a3", toolUseId: "t-other" });
+    expect(launchTarget(nodes, 2_500)).toEqual({ nodeId: "a1", toolUseId: null });
+  });
+
+  it("goes to the first node when the Worker started before the conversation", () => {
+    expect(launchTarget(nodes, 500)).toEqual({ nodeId: "u1", toolUseId: null });
+    expect(launchTarget([], 500)).toBeNull();
+  });
 });
 
 describe("haaTasks placement", () => {
