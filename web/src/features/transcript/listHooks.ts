@@ -105,16 +105,28 @@ export function usePublishTurns(
 
 /**
  * `follow`: start at the bottom and stay there while content grows if the user was there (`pinned`); a new
- * revision while the user reads elsewhere sets `unread` (the 「有新消息」 button) instead of moving the view.
+ * revision while the user reads elsewhere sets `unread` (the 「有新消息」 button) instead of moving the view. Turned
+ * on later (a Worker in the panel starts working), it pins only if the view is at the bottom then. `main`: the
+ * main transcript, which a message sent from the input box takes to its end.
  */
 export function useFollowBottom(
   follow: boolean,
+  main: boolean,
   scrollRef: RefObject<HTMLDivElement | null>,
   virtualizer: ListVirtualizer,
   publishTurn: () => void,
   revision: Transcript["revision"],
 ) {
   const pinned = useRef(follow);
+  const followed = useRef(follow);
+  useEffect(() => {
+    if (followed.current === follow) return;
+    followed.current = follow;
+    // Turned off, it stays pinned for what the Worker writes last (its file lands after it goes idle).
+    if (!follow) return;
+    const el = scrollRef.current;
+    pinned.current = !el || el.scrollHeight - el.scrollTop - el.clientHeight <= PIN_THRESHOLD;
+  }, [follow, scrollRef]);
   const [unread, setUnread] = useState(false);
 
   const toBottom = useCallback(() => {
@@ -150,12 +162,10 @@ export function useFollowBottom(
     publishTurn();
   }, [total, toBottom, publishTurn]);
 
-  const firstRevision = useRef(true);
+  const lastRevision = useRef(revision);
   useEffect(() => {
-    if (firstRevision.current) {
-      firstRevision.current = false;
-      return;
-    }
+    if (lastRevision.current === revision) return;
+    lastRevision.current = revision;
     if (follow && !pinned.current) setUnread(true);
   }, [revision, follow]);
 
@@ -168,13 +178,13 @@ export function useFollowBottom(
   // adds at the end (its placeholder), which would otherwise leave it short and unpinned.
   useEffect(
     () =>
-      follow
+      follow && main
         ? onScrollToBottom(() => {
             jumpToBottom();
             requestAnimationFrame(jumpToBottom);
           })
         : undefined,
-    [follow, jumpToBottom],
+    [follow, main, jumpToBottom],
   );
 
   return { pinned, unread, onScroll, tailRef, total, jumpToBottom };

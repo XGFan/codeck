@@ -227,6 +227,7 @@ export function TranscriptList({
   const { publishTurn, unlockTurn, onKeyDown } = usePublishTurns(isMain, rows, virtualizer, scrollRef);
   const { pinned, unread, onScroll, tailRef, total, jumpToBottom } = useFollowBottom(
     follow,
+    isMain,
     scrollRef,
     virtualizer,
     publishTurn,

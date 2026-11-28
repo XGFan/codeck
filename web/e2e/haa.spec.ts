@@ -488,6 +488,124 @@ test("运行中的 Worker：文件一变面板就重读、停在底部，底部�
   await expect(panel.getByTestId("worker-activity")).toHaveCount(0);
 });
 
+test("面板里的 Worker 从空闲转为运行：在底部就接着贴底，不凭空报「有新消息」", async ({ page }) => {
+  await page.goto("/");
+  await open(page, RICH_TITLE);
+  await expect.poll(() => haaProbe(page)).toMatchObject({ watching: true, watchStarts: 1 });
+  const worker: HaaWorker = {
+    id: "w-pi",
+    owner: RICH_ID,
+    name: "pi-idle",
+    state: "idle",
+    model: "pi/agent-gateway/deepseek-v4.1-flash",
+    tokens: 100,
+    tasks: 1,
+    sessionId: PI_WORKER_ID,
+  };
+  await emitWorkers(page, [worker]);
+  await page.getByTestId("haa-worker").filter({ hasText: "pi-idle" }).click();
+  const panel = page.getByTestId("worker-panel");
+  const scroller = panel.getByTestId("panel-transcript");
+  await expect(scroller.locator("[data-row]").first()).toBeVisible();
+  await scroller.evaluate((e) => (e.scrollTop = e.scrollHeight));
+
+  await emitWorkers(page, [{ ...worker, state: "running", startedAt: Date.now(), activity: "read src/main.rs" }]);
+  await expect(panel.getByTestId("worker-activity")).toBeVisible();
+  await expect(panel.getByTestId("new-messages")).toHaveCount(0);
+
+  await page.evaluate((sid) => {
+    window.__cvMock!.appendNode(sid, {
+      id: "e2e-worker-next",
+      timestampMs: Date.now(),
+      hidden: false,
+      inherited: false,
+      body: {
+        kind: "assistant",
+        messageId: "m-e2e-next",
+        model: null,
+        usage: null,
+        isApiError: false,
+        blocks: [{ kind: "text", text: "Worker 开始干下一个 Task" }],
+      },
+    });
+    window.__cvMock!.emit("worker-files-changed-event", { sessionIds: [sid] });
+  }, PI_WORKER_ID);
+  await expect(panel.getByText("Worker 开始干下一个 Task")).toBeVisible();
+  await expect.poll(() => scroller.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(60);
+  await expect(panel.getByTestId("new-messages")).toHaveCount(0);
+});
+
+test("面板里往上翻着时 Worker 开始运行：不凭空报「有新消息」，真有新内容才报", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await page.goto("/");
+  await open(page, RICH_TITLE);
+  await expect.poll(() => haaProbe(page)).toMatchObject({ watching: true, watchStarts: 1 });
+  const worker: HaaWorker = {
+    id: "w-cx",
+    owner: RICH_ID,
+    name: "codex-idle",
+    state: "idle",
+    model: "codex/gpt-6.2-sol",
+    tokens: 100,
+    tasks: 1,
+    sessionId: CODEX_WORKER_ID,
+  };
+  await emitWorkers(page, [worker]);
+  await page.getByTestId("haa-worker").filter({ hasText: "codex-idle" }).click();
+  const panel = page.getByTestId("worker-panel");
+  const scroller = panel.getByTestId("panel-transcript");
+  await expect(scroller.locator("[data-row]").first()).toBeVisible();
+  // Enough of the conversation to scroll it: a few long replies written while the Worker was idle.
+  await page.evaluate((sid) => {
+    for (let i = 0; i < 4; i++) {
+      window.__cvMock!.appendNode(sid, {
+        id: `e2e-codex-long-${i}`,
+        timestampMs: Date.now(),
+        hidden: false,
+        inherited: false,
+        body: {
+          kind: "assistant",
+          messageId: `m-e2e-codex-long-${i}`,
+          model: null,
+          usage: null,
+          isApiError: false,
+          blocks: [
+            { kind: "text", text: Array.from({ length: 12 }, (_, j) => `第 ${i} 段的第 ${j} 行。`).join("\n\n") },
+          ],
+        },
+      });
+    }
+    window.__cvMock!.emit("worker-files-changed-event", { sessionIds: [sid] });
+  }, CODEX_WORKER_ID);
+  await expect(panel.getByText("第 3 段的第 11 行。")).toBeAttached();
+  await expect.poll(() => scroller.evaluate((e) => e.scrollHeight - e.clientHeight)).toBeGreaterThan(100);
+  await scroller.evaluate((e) => (e.scrollTop = 0));
+
+  await emitWorkers(page, [{ ...worker, state: "running", startedAt: Date.now(), activity: "cargo test" }]);
+  await expect(panel.getByTestId("worker-activity")).toBeVisible();
+  await expect(panel.getByTestId("new-messages")).toHaveCount(0);
+
+  await page.evaluate((sid) => {
+    window.__cvMock!.appendNode(sid, {
+      id: "e2e-codex-next",
+      timestampMs: Date.now(),
+      hidden: false,
+      inherited: false,
+      body: {
+        kind: "assistant",
+        messageId: "m-e2e-codex-next",
+        model: null,
+        usage: null,
+        isApiError: false,
+        blocks: [{ kind: "text", text: "codex 写下的新一步" }],
+      },
+    });
+    window.__cvMock!.emit("worker-files-changed-event", { sessionIds: [sid] });
+  }, CODEX_WORKER_ID);
+  await expect(panel.getByTestId("new-messages")).toBeVisible();
+  expect(await scroller.evaluate((e) => e.scrollTop)).toBeLessThan(40);
+});
+
 test("agy Worker 面板中译过的工具调用显示为命令 / 读文件 / 编辑行，展开详情看到原工具名与参数", async ({ page }) => {
   await page.goto("/");
   await open(page, RICH_TITLE);
