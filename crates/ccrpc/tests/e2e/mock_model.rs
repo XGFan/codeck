@@ -35,6 +35,8 @@ fn option_id(choice: &Value, label: &str) -> Value {
 /// finishes and the final ~8 s reply begins streaming, so the background task deterministically
 /// ends during that reply rather than racing a foreground sleep; its notification is answered as
 /// slowly);
+/// `MOCK-LINES` with three lines of text, 300 ms apart (shown a few lines at a time); `MOCK-SPLIT` with
+/// text, a Glob call and more text in one message;
 /// anything else (tool results too) with text `ok`.
 fn mock_model() -> String {
     use std::net::TcpListener;
@@ -248,6 +250,8 @@ fn mock_model() -> String {
                     || text.contains("<task-notification>")
                 {
                     (vec!["slow "; 16], 500)
+                } else if text.contains("MOCK-LINES") {
+                    (vec!["line one\n", "line two\n", "line three"], 300)
                 } else if text.contains("MOCK-STEERED") {
                     (vec!["STEER-TURN"], 0)
                 } else if text.contains("MOCK-BTWLONG") {
@@ -276,6 +280,53 @@ fn mock_model() -> String {
                 } else {
                     "end_turn"
                 };
+                if text.contains("MOCK-SPLIT") && req["stream"] == true {
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n"
+                    );
+                    let mut ev = |name: &str, v: Value| {
+                        let _ = write!(s, "event: {name}\ndata: {v}\n\n");
+                        let _ = s.flush();
+                    };
+                    ev(
+                        "message_start",
+                        json!({"type": "message_start", "message": msg}),
+                    );
+                    let blocks = [
+                        json!({"type": "text", "text": ""}),
+                        json!({"type": "tool_use", "id": "toolu_split0001", "name": "Glob", "input": {}}),
+                        json!({"type": "text", "text": ""}),
+                    ];
+                    for (i, b) in blocks.into_iter().enumerate() {
+                        std::thread::sleep(Duration::from_millis(300));
+                        let delta = match i {
+                            0 => json!({"type": "text_delta", "text": "before the call\n"}),
+                            1 => {
+                                json!({"type": "input_json_delta", "partial_json": "{\"pattern\":\"*.none\"}"})
+                            }
+                            _ => json!({"type": "text_delta", "text": "after the call\n"}),
+                        };
+                        ev(
+                            "content_block_start",
+                            json!({"type": "content_block_start", "index": i, "content_block": b}),
+                        );
+                        ev(
+                            "content_block_delta",
+                            json!({"type": "content_block_delta", "index": i, "delta": delta}),
+                        );
+                        ev(
+                            "content_block_stop",
+                            json!({"type": "content_block_stop", "index": i}),
+                        );
+                    }
+                    ev(
+                        "message_delta",
+                        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": null}, "usage": {"output_tokens": 3}}),
+                    );
+                    ev("message_stop", json!({"type": "message_stop"}));
+                    return;
+                }
                 if req["stream"] != true {
                     let mut m = msg.clone();
                     m["content"] = match &tool {
@@ -2981,6 +3032,69 @@ fn btw_ended(rpc: &mut Rpc) {
     rpc.until("btw 的 request_end", Duration::from_secs(15), |v| {
         v["type"] == "request_end" && v["request_id"] == "btw"
     });
+}
+
+/// The main line's text as it is shown (the plugin's MessageDisplay): `pending_text` batches, in
+/// order and under the turn's prompt id, of the text the transcript then has; none kept after the
+/// turn. One message shown can be several text blocks of the transcript (text, a tool call, text).
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_pending_text() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    let shown = |rpc: &Rpc| -> String {
+        let batches: Vec<&Value> = rpc
+            .seen
+            .iter()
+            .filter(|v| v["type"] == "pending_text")
+            .collect();
+        batches.iter().filter_map(|v| v["delta"].as_str()).collect()
+    };
+
+    let p = rpc.call("p1", json!({"type": "prompt", "text": "MOCK-LINES please"}));
+    let end = rpc.event("turn_end", Duration::from_secs(30));
+    let want = "line one\nline two\nline three";
+    assert_eq!(end["last_text"], want, "{end}");
+    let batches: Vec<&Value> = rpc
+        .seen
+        .iter()
+        .filter(|v| v["type"] == "pending_text")
+        .collect();
+    // Shown a line at a time; the last batch may come after the transcript has it.
+    assert!(batches.len() >= 2, "没有分批显示：{batches:?}");
+    assert!(
+        batches.iter().all(
+            |v| v["message_id"] == batches[0]["message_id"] && v["prompt_id"] == p["prompt_id"]
+        ),
+        "{batches:?}"
+    );
+    let text = shown(&rpc);
+    assert!(
+        text.starts_with("line one\nline two\n") && want.starts_with(&text),
+        "{text:?}"
+    );
+    let st = rpc.call("g1", json!({"type": "get_state"}));
+    assert_eq!(st["pending_texts"], json!([]), "{st}");
+
+    until_idle(&mut rpc);
+    rpc.forget();
+    rpc.call("p2", json!({"type": "prompt", "text": "MOCK-SPLIT please"}));
+    rpc.event("turn_end", Duration::from_secs(30));
+    let text = shown(&rpc);
+    assert!(
+        text.starts_with("before the call\n")
+            && "before the call\nafter the call\nok".starts_with(&text),
+        "{text:?}"
+    );
+    for t in ["before the call\n", "after the call\n"] {
+        assert!(
+            rpc.seen
+                .iter()
+                .any(|v| v["type"] == "block" && v["kind"] == "text" && v["text"] == t),
+            "transcript 里没有 {t:?}"
+        );
+    }
 }
 
 /// `compact` waits for the compaction: answered with the compact boundary's trigger and context

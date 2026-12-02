@@ -113,6 +113,9 @@ struct ConnState: Decodable, Equatable, Sendable {
     var fatal: String?
     /// The code calls Code Mode ran (`codeCalls`), as the Host folded them: handed on to the Transcript page.
     var codeCalls: [JSONValue] = []
+    /// The main line's text the terminal showed before the transcript had it (`pendingTexts`), as the Host folded it:
+    /// handed on to the Transcript page.
+    var pendingTexts: [JSONValue] = []
     var notices: [Notice] = []
     /// The `fork` event of a Fork's connection (nil until it comes; absent from older Hosts).
     var fork: ForkResult?
@@ -122,7 +125,7 @@ struct ConnState: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case conn, holderId, sessionId, cwd, claudeVersion, ready, state, waiting, mode, model, effort, contextTokens
         case requests, progress, queue, tasks, lastTurn, procExit, sessionExited, notices, fork, disconnected
-        case startFailed, fatal, codeCalls
+        case startFailed, fatal, codeCalls, pendingTexts
     }
 
     init(conn: String) { self.conn = conn }
@@ -151,6 +154,7 @@ struct ConnState: Decodable, Equatable, Sendable {
         startFailed = c.lenient(StartFailed.self, .startFailed)
         fatal = c.lenient(String.self, .fatal)
         codeCalls = c.lenient([JSONValue].self, .codeCalls) ?? []
+        pendingTexts = c.lenient([JSONValue].self, .pendingTexts) ?? []
         notices = c.lenient(Lossy<Notice>.self, .notices)?.items ?? []
         fork = c.lenient(ForkResult.self, .fork)
         disconnected = c.lenient(Bool.self, .disconnected) ?? false

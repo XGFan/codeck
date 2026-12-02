@@ -154,7 +154,7 @@ macOS 桌面应用，用来查看 `~/.claude` 下 Claude Code 的历史 Session�
 
 ## Connect
 
-经 ccrpc（[crates/ccrpc](../crates/ccrpc)，协议见其 `docs/spec.md` §5）控制 ToH clay 里运行、装了 ccrpc 插件的 Session（ADR-0007）。**对话内容仍来自本应用的索引与实时追随，ccrpc 只提供状态与控制**：不调用 `get_messages`，不用 ccrpc 的内容块、`branch`、`workflow` 事件（内容块只用来知道某次工具调用已执行、对应的请求结束）。Rust 后端（`crates/codeck-host/src/ccrpc`）只管 ccrpc 子进程、转发 JSONL、写日志；桌面窗口的协议解析与状态在前端（`web/src/features/connect`），Host（`crates/codeck-host/src/connect`）另有一份供 iPhone 等客户端共用（ADR-0011）。同一 Host 上桌面窗口与 iPhone 共用连接（ADR-0012）：谁先 Connect，另一端都拿到同一个连接，iPhone 发起的 Connect、新建、Resume 与 Fork 也出现在桌面；iPhone Disconnect 或「关闭」时桌面不算连接失败，直接回到未连接。草稿不同步，「已完成」只在桌面显示。前端重新载入时从 Host 取回已有的连接。术语另见 ccrpc 的 [CONTEXT.md](../crates/ccrpc/CONTEXT.md)（受控 Session、请求、选择、轮）。
+经 ccrpc（[crates/ccrpc](../crates/ccrpc)，协议见其 `docs/spec.md` §5）控制 ToH clay 里运行、装了 ccrpc 插件的 Session（ADR-0007）。**对话内容仍来自本应用的索引与实时追随，ccrpc 只提供状态与控制**：不调用 `get_messages`，不用 ccrpc 的内容块、`branch`、`workflow` 事件（内容块只用来知道某次工具调用已执行、对应的请求结束）。例外是终端已显示、transcript 还没写入的正文：Claude Code 要等一条回复结束才写进文件，Code Mode 里还要等它的代码调用返回（代码等着提问时要等答完），这期间 ccrpc 的 `pending_text`（取自插件的 MessageDisplay）报来的正文先接在对话记录末尾，样子同 Claude 的回复，随终端的显示逐段增长；文件里最近 50 条回复中有以它开头的（一次 API 回复夹着工具调用的几段正文合起来、不计空白）就只显示文件里的；一轮正常结束后留到下一轮开始，本轮被中止、Session 结束或更换时去掉。桌面窗口与 iPhone 的对话记录页都有，Subagent 的面板没有。Rust 后端（`crates/codeck-host/src/ccrpc`）只管 ccrpc 子进程、转发 JSONL、写日志；桌面窗口的协议解析与状态在前端（`web/src/features/connect`），Host（`crates/codeck-host/src/connect`）另有一份供 iPhone 等客户端共用（ADR-0011）。同一 Host 上桌面窗口与 iPhone 共用连接（ADR-0012）：谁先 Connect，另一端都拿到同一个连接，iPhone 发起的 Connect、新建、Resume 与 Fork 也出现在桌面；iPhone Disconnect 或「关闭」时桌面不算连接失败，直接回到未连接。草稿不同步，「已完成」只在桌面显示。前端重新载入时从 Host 取回已有的连接。术语另见 ccrpc 的 [CONTEXT.md](../crates/ccrpc/CONTEXT.md)（受控 Session、请求、选择、轮）。
 
 - **环境**：第一次用到 ccrpc 时读一次登录 shell 的环境（`<shell> -l -c env`，`<shell>` 是账户记录里的登录 shell，不是 CoDeck 继承来的 `$SHELL`），作为所有 ccrpc 子进程的环境，其中 `SHELL` 设为这个 shell：`toh new` 用它起 Pane，CoDeck 不论从 Dock 还是终端启动，Session 都跑在账户的登录 shell 里，带着它的配置设的环境变量。不在启动时读，以免拖慢启动。ccrpc 依次取环境变量 `CODECK_CCRPC`、`~/.local/bin/ccrpc`、PATH 里的 `ccrpc`。
 - **可 Connect 的 Session**：窗口可见、且至少有一个 Live Session 或连接时，后台常驻一个 `ccrpc ls --json --watch`：开始时给一次全表，之后 Pane 来去、隐藏 / 显示、claude 的状态与报到有变化时再给（由文件与进程事件唤醒，不定时查询）；条件不满足时停掉它（没有 Live Session 也没有连接时丢掉上次的结果），条件恢复时重新开始；停掉之后才到的结果丢弃。Holder 的 `session_id` 就是 Session ID。`ccrpc ls` 启动不了、自己退出了或读取 ccrpc 信息失败时停掉，错误显示在「设置 › ccrpc」，可重试。「局域网访问」打开期间它由 Host 常驻，不随窗口隐藏而停，失败后自动重试。
@@ -281,6 +281,7 @@ React + TypeScript + Vite；Tailwind + shadcn/ui（macOS 风格，跟随系统�
 以下问题在验收时识别，因不影响结果正确性而暂缓：
 
 - 同一个 Session 被并发请求（例如实时追随与查找同时进行）时，可能各自重新解析一次文件。
+- 终端已显示、transcript 还没写入的正文：要装上带 MessageDisplay 的 ccrpc 插件（`ccrpc plugin install`）并重启 claude 才有；ccrpc 连上之前已显示的部分看不到；与最近某条回复的开头相同的正文，文件写入前不显示；终端显示过、文件里最终没有的正文（如出错后重试的那次）在下一轮开始前一直接在末尾；一轮刚结束、下一轮紧接着开始时（排队的提示词等），上一轮末尾的正文可能消失片刻，读到文件后再出现。
 - 每批文件变更都会重新遍历数据目录（真实数据约 60 ms）。
 - 某个 Session 的 Main Line 持续计算失败时，该 Session 不建全文索引，搜索浮层会一直提示索引未完成。
 - sidecar（`meta.json`、workflow json）比对应转录更新的 Session，每次启动都会重算一次。

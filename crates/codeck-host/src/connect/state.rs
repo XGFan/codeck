@@ -36,6 +36,13 @@ pub struct ConnState {
     pub queue: Vec<Value>,
     /// The code calls Code Mode ran, newest last, at most [`CODE_CALLS_MAX`].
     pub code_calls: Vec<Value>,
+    /// The main line's text the terminal showed before the transcript had it (`{messageId, promptId, text}`), oldest
+    /// first, at most [`PENDING_TEXTS_MAX`]: a turn's until the turn after it starts (a client tells by its transcript
+    /// when that has one).
+    pub pending_texts: Vec<Value>,
+    /// How many of the first `pending_texts` are of turns that ended. A turn without a prompt says it started only
+    /// once it runs, so its own texts may be in already. Sent too: a window that takes the state over goes on from it.
+    pub pending_ended: usize,
     pub tasks: Vec<Value>,
     /// The last turn's end (`turn_end` as ccrpc wrote it).
     pub last_turn: Option<Value>,
@@ -57,6 +64,8 @@ const PROTOCOL: u64 = 6;
 const CODE_CALLS_MAX: usize = 50;
 /// A code call's return value longer than this is dropped (the phone renders it whole).
 const CODE_CALL_RESPONSE_MAX: usize = 4096;
+/// Texts shown before the transcript had them kept (as ccrpc keeps).
+const PENDING_TEXTS_MAX: usize = 20;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ProcExit {
@@ -128,6 +137,8 @@ impl ConnState {
             progress: None,
             queue: Vec::new(),
             code_calls: Vec::new(),
+            pending_texts: Vec::new(),
+            pending_ended: 0,
             tasks: Vec::new(),
             last_turn: None,
             proc_exit: None,
@@ -185,6 +196,12 @@ impl ConnState {
                     .map(|c| code_call(c, Value::Null))
                     .collect();
                 self.trim_code_calls();
+                // Not from a ccrpc before MessageDisplay: none.
+                self.pending_texts = array(&m["pending_texts"])
+                    .iter()
+                    .map(|p| json!({ "messageId": p["message_id"], "promptId": p["prompt_id"], "text": p["text"] }))
+                    .collect();
+                self.pending_ended = 0;
                 self.tasks = array(&m["tasks"]);
                 self.feedback_draft = some(&m["feedback_draft"]);
                 if m["protocol"].as_u64() != Some(PROTOCOL) {
@@ -207,9 +224,54 @@ impl ConnState {
             "turn_end" => {
                 self.progress = None;
                 self.last_turn = Some(m.clone());
-                // An aborted turn: its code calls did not run to an end.
+                // An aborted turn: its code calls did not run to an end, and text cut off as it was shown may never be
+                // written.
                 if m["aborted"] == true {
                     self.code_calls.clear();
+                    self.pending_texts.clear();
+                    self.pending_ended = 0;
+                }
+                // The turn's texts (with no id to tell, all) are written: they go before the rest, which a steer of
+                // its own may have begun.
+                let id = m["prompt_id"].as_str();
+                let (ended, kept): (Vec<Value>, Vec<Value>) = self
+                    .pending_texts
+                    .split_off(self.pending_ended)
+                    .into_iter()
+                    .partition(|p| {
+                        id.is_none() || p["promptId"].as_str().is_none_or(|q| Some(q) == id)
+                    });
+                self.pending_ended += ended.len();
+                self.pending_texts.extend(ended);
+                self.pending_texts.extend(kept);
+            }
+            // The turns before have long been written.
+            "turn_start" => {
+                if self.pending_ended == 0 {
+                    return false;
+                }
+                self.pending_texts.drain(..self.pending_ended);
+                self.pending_ended = 0;
+            }
+            "pending_text" => {
+                let delta = m["delta"].as_str().unwrap_or("");
+                match self
+                    .pending_texts
+                    .iter_mut()
+                    .find(|p| p["messageId"] == m["message_id"])
+                {
+                    Some(p) => {
+                        let text = format!("{}{delta}", p["text"].as_str().unwrap_or(""));
+                        p["text"] = json!(text);
+                    }
+                    None => {
+                        self.pending_texts
+                            .push(json!({ "messageId": m["message_id"], "promptId": m["prompt_id"], "text": delta }));
+                        if self.pending_texts.len() > PENDING_TEXTS_MAX {
+                            self.pending_texts.remove(0);
+                            self.pending_ended = self.pending_ended.saturating_sub(1);
+                        }
+                    }
                 }
             }
             "code_call" => {
@@ -285,6 +347,8 @@ impl ConnState {
                 self.progress = None;
                 self.feedback_draft = None;
                 self.code_calls.clear();
+                self.pending_texts.clear();
+                self.pending_ended = 0;
             }
             "start_failed" => {
                 self.start_failed = Some(json!({ "code": m["code"], "message": m["message"] }))
@@ -702,6 +766,83 @@ mod tests {
             ],
         );
         assert!(s.code_calls.is_empty());
+    }
+
+    fn shown(id: &str, delta: &str) -> Value {
+        shown_in("p1", id, delta)
+    }
+
+    fn shown_in(prompt: &str, id: &str, delta: &str) -> Value {
+        json!({ "type": "pending_text", "message_id": id, "prompt_id": prompt, "delta": delta })
+    }
+
+    fn ended(prompt: &str) -> Value {
+        let mut e = end();
+        e["prompt_id"] = json!(prompt);
+        e
+    }
+
+    #[test]
+    fn pending_texts_grow_by_their_deltas_until_the_next_turn() {
+        let mut r = ready();
+        r["pending_texts"] = json!([{ "message_id": "m1", "prompt_id": "p1", "text": "a\n" }]);
+        let s = fold(&[r, shown("m1", "b\n"), shown("m2", "c")]);
+        assert_eq!(
+            s.pending_texts,
+            [
+                json!({ "messageId": "m1", "promptId": "p1", "text": "a\nb\n" }),
+                json!({ "messageId": "m2", "promptId": "p1", "text": "c" })
+            ]
+        );
+        // A turn that ended by itself keeps them (the client's transcript may not have them yet) until the next one
+        // starts. That one's own text may come first (a turn without a prompt says it started once it runs).
+        let mut s = fold_on(s, &[ended("p1"), shown_in("p2", "m3", "d")]);
+        assert_eq!(s.pending_texts.len(), 3);
+        assert!(s.apply(&json!({ "type": "turn_start", "prompt_id": "p2" })));
+        assert_eq!(
+            s.pending_texts,
+            [json!({ "messageId": "m3", "promptId": "p2", "text": "d" })]
+        );
+        // A steer of its own that began showing before the turn ended keeps its text; so does a later batch of it.
+        let mut s = fold(&[
+            ready(),
+            shown_in("p2", "m4", "steer"),
+            shown("m5", "e"),
+            ended("p1"),
+        ]);
+        s.apply(&json!({ "type": "turn_start", "prompt_id": "p2" }));
+        s.apply(&shown_in("p2", "m4", " more"));
+        assert_eq!(
+            s.pending_texts,
+            [json!({ "messageId": "m4", "promptId": "p2", "text": "steer more" })]
+        );
+        // Nothing of an ended turn: no change.
+        assert!(!s.apply(&json!({ "type": "turn_start", "prompt_id": "p3" })));
+        let mut s = fold(&[ready()]);
+        for i in 0..=PENDING_TEXTS_MAX {
+            s.apply(&shown(&format!("m{i}"), "x"));
+        }
+        assert_eq!(s.pending_texts.len(), PENDING_TEXTS_MAX);
+        assert_eq!(s.pending_texts[0]["messageId"], "m1");
+    }
+
+    #[test]
+    fn pending_texts_go_on_aborted_turns_session_exit_and_session_changed() {
+        let mut aborted = end();
+        aborted["aborted"] = json!(true);
+        assert!(
+            fold(&[ready(), shown("m1", "a"), aborted])
+                .pending_texts
+                .is_empty()
+        );
+        let s = fold(&[ready(), shown("m1", "a"), json!({ "type": "session_exit" })]);
+        assert!(s.pending_texts.is_empty());
+        let s = fold(&[
+            ready(),
+            shown("m1", "a"),
+            json!({ "type": "session_changed", "session_id": "new", "previous": "old" }),
+        ]);
+        assert!(s.pending_texts.is_empty());
     }
 
     #[test]

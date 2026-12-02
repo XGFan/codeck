@@ -15,7 +15,7 @@ fn events() -> Vec<Value> {
             "claude_version": "2.1.318", "warnings": [], "state": "idle", "waiting": null, "requests": [],
             "size": [120, 40], "mode": "manual", "model": { "id": "claude-opus-4-7", "name": "Opus 4.7" },
             "effort": "high", "context_tokens": 51234, "title": "Fix the build", "queue": [],
-            "tasks": [], "code_calls": [], "feedback_draft": null,
+            "tasks": [], "code_calls": [], "pending_texts": [], "feedback_draft": null,
         }),
         json!({ "type": "started", "session_id": "s1", "cwd": "/work/app" }),
         json!({ "type": "state", "state": "busy", "waiting": null }),
@@ -81,6 +81,8 @@ fn events() -> Vec<Value> {
         json!({ "type": "session_info", "mode": "plan", "model": { "id": "claude-opus-4-7", "name": "Opus 4.7" }, "effort": "xhigh", "context_tokens": 52000 }),
         json!({ "type": "code_call", "tool_use_id": "toolu_c1", "name": "Read", "input": { "file_path": "w.txt" }, "code": "read('w.txt')" }),
         json!({ "type": "code_call_end", "tool_use_id": "toolu_c1", "is_error": false, "response": { "lines": 12 } }),
+        json!({ "type": "pending_text", "message_id": "m1", "prompt_id": "p1", "delta": "Plan:\n" }),
+        json!({ "type": "pending_text", "message_id": "m1", "prompt_id": "p1", "delta": "1. fix the build\n" }),
         json!({
             "type": "turn_end", "prompt_id": "p1", "trigger": "prompt", "last_text": "Done.", "error": null,
             "aborted": false, "restored_text": null, "restored_uuid": null, "background_tasks": [], "duration_ms": 8123,

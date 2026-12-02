@@ -145,6 +145,14 @@
       "toolUseId": "toolu_c1"
     }
   ],
+  "pendingTexts": [
+    {
+      "messageId": "m1",
+      "promptId": "p1",
+      "text": "Plan:\n1. fix the build\n"
+    }
+  ],
+  "pendingEnded": 1,
   "tasks": [
     {
       "command": "pnpm dev",

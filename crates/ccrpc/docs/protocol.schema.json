@@ -376,6 +376,32 @@
         "code"
       ]
     },
+    "pending_text": {
+      "description": "本轮在终端上显示过的一条主线正文（插件的 MessageDisplay）。",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "description": "Claude Code 给这条显示中的消息的 id（既不是 API 的 message id，也不是 transcript 条目的 uuid）。一条消息可以是 transcript 里的几个 text block（夹着工具调用）。"
+        },
+        "prompt_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "这条消息所在一轮的提示词 id（同 turn_start / turn_end 的 prompt_id）。"
+        },
+        "text": {
+          "type": "string",
+          "description": "至今显示出来的正文（各段 delta 按顺序拼起来）。"
+        }
+      },
+      "required": [
+        "message_id",
+        "prompt_id",
+        "text"
+      ]
+    },
     "request": {
       "description": "挂起的请求：发出它时的事件对象。",
       "oneOf": [
@@ -508,6 +534,13 @@
             "$ref": "#/$defs/open_code_call"
           },
           "description": "Code Mode：已报过 code_call、还没报 code_call_end 的调用。"
+        },
+        "pending_texts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pending_text"
+          },
+          "description": "还没结束的轮在终端上显示过的主线正文，先显示的在前（最多 20 条），所在的一轮结束时移出；transcript 里可能已经有了。旧版 ccrpc 没有这个字段。"
         },
         "feedback_draft": {
           "$ref": "#/$defs/feedback_draft"
@@ -3397,6 +3430,37 @@
           "response"
         ]
       },
+      "pending_text": {
+        "title": "pending_text",
+        "description": "主线的一条正文在终端上又显示出一段（插件的 MessageDisplay：流式输出时每凑够几行一次）。Claude Code 要等整条消息结束才把它写进 transcript，Code Mode 里还要等这条消息里的代码调用返回（代码里等着提问时，要等答完），在那之前没有对应的 block。同一条消息的各段按顺序发、不重发，拼起来就是正文；一条消息可以是 transcript 里的几个 text block（夹着工具调用的），transcript 是否已有它由调用方对照。所在的一轮结束后不再发。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "pending_text"
+          },
+          "message_id": {
+            "type": "string",
+            "description": "这条消息的 id（见 pending_texts）；第一次出现的 id 是一条新消息。"
+          },
+          "prompt_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "这条消息所在一轮的提示词 id（同 turn_start / turn_end 的 prompt_id）。"
+          },
+          "delta": {
+            "type": "string",
+            "description": "接在已发出的正文后面的一段（整行为主，最后一段可能不到行尾）。"
+          }
+        },
+        "required": [
+          "type",
+          "message_id",
+          "prompt_id",
+          "delta"
+        ]
+      },
       "branch": {
         "title": "branch",
         "description": "Main Line 换到了另一个 Branch。",
@@ -3946,6 +4010,9 @@
         },
         {
           "$ref": "#/$defs/events/code_call_end"
+        },
+        {
+          "$ref": "#/$defs/events/pending_text"
         },
         {
           "$ref": "#/$defs/events/branch"

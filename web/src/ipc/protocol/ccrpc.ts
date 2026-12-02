@@ -78,6 +78,26 @@ export interface CodeCallEndEvent {
   is_error: boolean;
   response: unknown;
 }
+
+/**
+ * The main line's text as the terminal shows it, a few lines at a time (the plugin's MessageDisplay), before the
+ * transcript has it: Claude Code writes a message once it is done, and in Code Mode only once its code's call returned
+ * (which can wait for a question). `delta` follows what came for `message_id` so far; a new id is a new message. A
+ * message is one API message: in the transcript all its text blocks, around its tool calls.
+ */
+export interface PendingTextEvent {
+  type: "pending_text";
+  message_id: string;
+  /** The turn's (as `turn_start` / `turn_end` give it). */
+  prompt_id: string | null;
+  delta: string;
+}
+/** A text `pending_text` reported in a turn not ended, as `ready` lists it. */
+export interface OpenPendingText {
+  message_id: string;
+  prompt_id: string | null;
+  text: string;
+}
 export interface ChoiceOption {
   /** The option's number on the dialog, as a string: unique within the request (`answer_choice`'s `option_id`). */
   id: string;
@@ -201,6 +221,8 @@ export interface Snapshot extends SessionInfo {
   tasks: Task[];
   /** Code Mode: the calls the main line's code made that have not ended. */
   code_calls: OpenCodeCall[];
+  /** The main line's text shown and not written yet, oldest first; absent from an older ccrpc. */
+  pending_texts?: OpenPendingText[];
   /** A feedback draft card on screen. */
   feedback_draft: FeedbackDraft | null;
   /** The input box is on screen (no dialog or panel has it); absent from an older ccrpc. */
@@ -288,6 +310,8 @@ export interface ResponseMsg {
 export type EventMsg =
   | ReadyEvent
   | { type: "state"; state: StateName; waiting: Waiting | null }
+  /** A turn began (one without a prompt says so only once it runs, by its `turn_end` at the latest). */
+  | { type: "turn_start"; prompt_id: string | null; trigger: TurnEndEvent["trigger"] }
   | TurnEndEvent
   | RequestEvent
   | RequestEndEvent
@@ -297,6 +321,7 @@ export type EventMsg =
   | { type: "queue"; items: QueueItem[] }
   | CodeCallEvent
   | CodeCallEndEvent
+  | PendingTextEvent
   | { type: "layout_learned"; layout: string; kind: string; title: string; path: string }
   | { type: "analysis_failed"; error: string; title?: string }
   | ({ type: "session_info" } & SessionInfo)

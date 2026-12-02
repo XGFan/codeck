@@ -76,7 +76,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 一次交互。`>` 是调用方写入的一行，`<` 是 ccrpc 输出的一行：
 
 ```
-< {"type":"ready","protocol":6,"claude_version":"2.1.317","warnings":[],"state":"idle","waiting":null,"requests":[],"holder_id":"m9523c50cf1","session_id":"6f0e2b7c-4d31-4f6a-9c2e-08b1d5a7c340","cwd":"/Users/me/proj","size":[120,40],"mode":"manual","model":{"id":"claude-sonnet-4-5-20250929","name":"Sonnet 4.5"},"effort":null,"context_tokens":null,"title":null,"queue":[],"tasks":[],"code_calls":[],"feedback_draft":null}
+< {"type":"ready","protocol":6,"claude_version":"2.1.317","warnings":[],"state":"idle","waiting":null,"requests":[],"holder_id":"m9523c50cf1","session_id":"6f0e2b7c-4d31-4f6a-9c2e-08b1d5a7c340","cwd":"/Users/me/proj","size":[120,40],"mode":"manual","model":{"id":"claude-sonnet-4-5-20250929","name":"Sonnet 4.5"},"effort":null,"context_tokens":null,"title":null,"queue":[],"tasks":[],"code_calls":[],"pending_texts":[],"feedback_draft":null}
 > {"id":"1","type":"prompt","text":"给 src/util.rs 补一个单元测试"}
 < {"type":"state","state":"busy","waiting":null}
 < {"type":"turn_start","prompt_id":"5d0c…","trigger":"prompt"}
@@ -164,6 +164,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `progress` | busy 时屏幕上的进度行（动词、用时、token 数） |
 | `feedback_draft` | 模型起草了产品反馈（输入框上方的卡片）出现 / 消失，带 SendFeedback 的标题与全文 |
 | `code_call` / `code_call_end` | Code Mode 下主线的代码（`REPL`）发起 / 结束了一次工具调用：transcript 要等代码的结果送达才有这些调用，此前由插件的 hook 报来 |
+| `pending_text` | 主线正文在终端上又显示出一段（插件的 MessageDisplay）：transcript 要等整条消息结束（Code Mode 里还要等代码调用返回）才有它；一条消息是一次 API 回复的正文（可以是夹着工具调用的几个 text block），带所在一轮的 `prompt_id` |
 | `compaction_start` / `compaction_end` | 开始压缩对话（含自动压缩）/ 压缩完成（带压缩前后的上下文 token 数） |
 | `fork` | `new --fork` 做完（成功带新 Session 的 `session_id`，失败带 `error`） |
 | `session_changed` / `session_exit` | 换了 Session（带 `previous`，一定非 null）/ Session 结束（二者发出时，所有请求都算结束，不逐个发 `request_end`；`session_exit` 之后 ccrpc 把已读到的命令答完、自己以退出码 0 退出） |

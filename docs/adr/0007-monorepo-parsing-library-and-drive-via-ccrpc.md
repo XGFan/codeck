@@ -23,3 +23,4 @@ Viewer Connect 一个 Session 时，**对话内容仍来自它自己的索引与
 - 取代 cc-gui 的 ADR-0001（内容只来自 ccrpc、渲染组件复制而不共享）。
 - 应用、仓库、bundle id 与 `cv-` 前缀的改名留待之后（「Viewer」已不贴切）。
 - Viewer 不再只是只读的查看器：Connect 后会经 ccrpc 向 Claude Code 写入（PTY 与插件回复）；对数据目录的只读保证（ADR-0002）不变。
+- 例外（2026-12）：终端已显示、transcript 还没写入的正文（Claude Code 要等一条回复结束才写文件，Code Mode 里还要等代码调用返回）经 ccrpc 的 `pending_text` 临时接在对话末尾，文件写入后以文件为准；内容路径仍只有一条，这只是末尾的一段补充（见 docs/spec.md 的 Connect 一节）。

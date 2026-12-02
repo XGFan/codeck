@@ -59,6 +59,7 @@ final class ConnStateGoldenTests: XCTestCase {
         XCTAssertEqual(c.codeCalls.first?["code"], .string("read('w.txt')"))
         XCTAssertEqual(c.codeCalls.first?["end"]?["isError"], .bool(false))
         XCTAssertEqual(c.codeCalls.first?["end"]?["response"]?["lines"], .number(12))
+        XCTAssertEqual(c.pendingTexts, [["messageId": "m1", "promptId": "p1", "text": "Plan:\n1. fix the build\n"]])
         XCTAssertEqual(c.notices, [.init(id: 1, text: "界面识别失败：超时")])
         XCTAssertNil(c.procExit)
         XCTAssertFalse(c.sessionExited)

@@ -47,6 +47,7 @@ final class ConnStateDecodingTests: XCTestCase {
       "startFailed": null, "fatal": null,
       "codeCalls": [{"toolUseId": "toolu_c1", "name": "Read", "input": {"file_path": "w.txt"}, "code": "read('w.txt')",
                      "end": {"isError": false, "response": {"lines": 12}}}],
+      "pendingTexts": [{"messageId": "m1", "text": "Plan:\\n"}],
       "procExit": null, "sessionExited": false,
       "notices": [{"id": 1, "text": "分析完成"}],
       "feedbackDraft": null, "somethingNew": {"x": 1}
@@ -119,6 +120,7 @@ final class ConnStateDecodingTests: XCTestCase {
         XCTAssertEqual(c.codeCalls.count, 1)
         XCTAssertEqual(c.codeCalls.first?["toolUseId"], .string("toolu_c1"))
         XCTAssertEqual(c.codeCalls.first?["end"]?["response"]?["lines"], .number(12))
+        XCTAssertEqual(c.pendingTexts.first?["text"], .string("Plan:\n"))
         XCTAssertNil(c.startFailed)
         XCTAssertNil(c.fatal)
         XCTAssertEqual(c.tasks.first { $0.id == "t1" }?.toolUseId, nil)
@@ -142,6 +144,7 @@ final class ConnStateDecodingTests: XCTestCase {
         XCTAssertNil(c.startFailed)
         XCTAssertNil(c.fatal)
         XCTAssertEqual(c.codeCalls, [])
+        XCTAssertEqual(c.pendingTexts, [])
         XCTAssertFalse(c.disconnected)
     }
 
@@ -237,7 +240,7 @@ final class RewindTests: XCTestCase {
         encoder.outputFormatting = .sortedKeys
         XCTAssertEqual(
             String(decoding: try! encoder.encode(busy), as: UTF8.self),
-            #"{"busy":true,"canFork":true,"codeCalls":[],"connected":true,"forking":true,"idle":false}"#
+            #"{"busy":true,"canFork":true,"codeCalls":[],"connected":true,"forking":true,"idle":false,"pendingTexts":[]}"#
         )
         // Working: what it is doing, for the progress line at the end of the conversation (the verb when no text).
         c.state = .busy
@@ -256,6 +259,10 @@ final class RewindTests: XCTestCase {
             String(decoding: try! encoder.encode(running), as: UTF8.self).contains(#""codeCalls":[{"#),
             true
         )
+        // And the text shown before the transcript had it.
+        c.pendingTexts = [["messageId": "m1", "text": "Plan:\n"]]
+        let shown = PageConnect.of(c, rewinding: nil, rewound: nil, fork: .hidden, forking: false)
+        XCTAssertEqual(shown.pendingTexts.first?["text"], .string("Plan:\n"))
     }
 
     func testTheRewoundMarkEndsWithItsSessionOrConnect() {

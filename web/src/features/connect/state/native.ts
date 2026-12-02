@@ -2,7 +2,7 @@
 // app tells it what the buttons under a prompt show (`window.codeckPage.setConnect`), and a button hands its prompt
 // to the app, which asks and acts natively.
 import { create } from "zustand";
-import type { CodeCall } from "./conn";
+import type { CodeCall, PendingText } from "./conn";
 
 /** The app's Connect of the Session on the page, as much as the buttons need. */
 export interface NativeConnect {
@@ -20,6 +20,8 @@ export interface NativeConnect {
   forking: boolean;
   /** Code Mode: the calls the running code made that the transcript does not have yet (the Host folds them). */
   codeCalls: CodeCall[];
+  /** The main line's text the terminal showed before the transcript had it (the Host folds it). */
+  pendingTexts: PendingText[];
   /** Working: the progress line at the transcript's end, as on the desktop. */
   busy: boolean;
   /** What it is doing (Claude Code's spinner line), while busy. */
@@ -37,6 +39,7 @@ const NONE: NativeConnect = {
   canFork: false,
   forking: false,
   codeCalls: [],
+  pendingTexts: [],
   busy: false,
   progress: null,
 };

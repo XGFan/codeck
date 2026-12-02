@@ -146,6 +146,8 @@ describe("connections shared with clients on the LAN", () => {
     progress: null,
     queue: [],
     codeCalls: [],
+    pendingTexts: [],
+    pendingEnded: 0,
     tasks: [],
     lastTurn: null,
     procExit: null,
@@ -192,6 +194,16 @@ describe("connections shared with clients on the LAN", () => {
     // Live: the next event folds onto it.
     line("c1", { type: "state", state: "idle" } as unknown as InMsg);
     expect(state().conns.c1).toMatchObject({ ready: true, state: "idle" });
+  });
+
+  it("the texts of a turn that ended go when the next one starts, as on the Host", async () => {
+    const texts = [
+      { messageId: "m1", promptId: "p1", text: "ended" },
+      { messageId: "m2", promptId: "p2", text: "running" },
+    ];
+    await restart([hostConn({ pendingTexts: texts, pendingEnded: 1 })]);
+    line("c1", { type: "turn_start", prompt_id: "p2", trigger: "prompt" } as unknown as InMsg);
+    expect(state().conns.c1?.pendingTexts).toEqual([texts[1]]);
   });
 
   it("what came while the snapshot was read is applied after it", async () => {

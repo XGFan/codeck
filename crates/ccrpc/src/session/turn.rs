@@ -859,6 +859,8 @@ impl Engine {
                 TurnOut::Started(v) => self.emit(v),
                 TurnOut::Stopped(bg) => self.note_running_tasks(&bg),
                 TurnOut::End(mut v, prompt) => {
+                    // The transcript has the whole turn.
+                    self.pending_texts.end_turn(v["prompt_id"].as_str());
                     let restored = self.restored(&v, prompt);
                     v["restored_uuid"] =
                         json!(restored.as_deref().and_then(|t| self.marks.prompt_uuid(t)));
@@ -883,14 +885,17 @@ impl Engine {
     pub(super) fn on_hook(&mut self, m: HookMsg) {
         let busy = matches!(self.state, State::Busy | State::Waiting { .. });
         let i = &m.input;
-        crate::clog!(
-            "hook {} prompt={} tool={} tool_use={} agent={}",
-            m.event,
-            i["prompt_id"].as_str().unwrap_or("-"),
-            i["tool_name"].as_str().unwrap_or("-"),
-            i["tool_use_id"].as_str().unwrap_or("-"),
-            i["agent_id"].as_str().unwrap_or("-")
-        );
+        // MessageDisplay comes for every few lines of text shown: not logged.
+        if m.event != "MessageDisplay" {
+            crate::clog!(
+                "hook {} prompt={} tool={} tool_use={} agent={}",
+                m.event,
+                i["prompt_id"].as_str().unwrap_or("-"),
+                i["tool_name"].as_str().unwrap_or("-"),
+                i["tool_use_id"].as_str().unwrap_or("-"),
+                i["agent_id"].as_str().unwrap_or("-")
+            );
+        }
         if let Some(mode) = i["permission_mode"].as_str()
             && i["agent_id"].is_null()
         {
@@ -958,6 +963,12 @@ impl Engine {
                         self.note_background_launch(&id, i);
                     }
                     self.resolve(&id);
+                }
+            }
+            // Text being shown, which the transcript may have only later (Code Mode).
+            "MessageDisplay" if i["agent_id"].is_null() => {
+                if let Some(ev) = self.pending_texts.on_hook(i) {
+                    self.emit(ev);
                 }
             }
             // Compaction (`/compact`, or automatic when the context fills up) begins: its end is the

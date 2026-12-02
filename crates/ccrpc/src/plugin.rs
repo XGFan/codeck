@@ -32,7 +32,12 @@ const EVENTS: &[(&str, Option<&str>)] = &[
     ("SubagentStart", None),
     ("SubagentStop", None),
     ("PreCompact", None),
+    ("MessageDisplay", None),
 ];
+
+/// Bumped when [`EVENTS`] changes: `claude plugin update` keeps a version it already has, so only a
+/// new version brings new hooks to an installed plugin (1: PreCompact, MessageDisplay).
+const HOOKS_REVISION: u32 = 1;
 
 /// `$XDG_DATA_HOME/ccrpc/plugin`, else `~/.local/share/ccrpc/plugin`: the marketplace root.
 pub fn marketplace_dir() -> PathBuf {
@@ -45,10 +50,13 @@ pub fn marketplace_dir() -> PathBuf {
     base.join("ccrpc/plugin")
 }
 
-/// The plugin's version: ccrpc's version and the hook protocol (a new one makes Claude Code
-/// refresh its cached copy).
+/// The plugin's version: ccrpc's version, the hook protocol and [`HOOKS_REVISION`] (a new one
+/// makes Claude Code refresh its cached copy).
 pub fn plugin_version() -> String {
-    format!("{}-hook{HOOK_PROTOCOL}", env!("CARGO_PKG_VERSION"))
+    format!(
+        "{}-hook{HOOK_PROTOCOL}.{HOOKS_REVISION}",
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 fn shell_quote(s: &str) -> String {
@@ -219,6 +227,17 @@ pub fn installed_commands(roots: &Roots) -> Vec<String> {
     out
 }
 
+/// The version Claude Code installed for the user (`plugins/installed_plugins.json`), when it says.
+fn installed_version(roots: &Roots) -> Option<String> {
+    let b = std::fs::read(roots.claude_config.join("plugins/installed_plugins.json")).ok()?;
+    let v: Value = serde_json::from_slice(&b).ok()?;
+    v["plugins"][PLUGIN_ID]
+        .as_array()?
+        .iter()
+        .filter(|p| p["scope"] == "user")
+        .find_map(|p| p["version"].as_str().map(str::to_owned))
+}
+
 /// One line per finding for `ccrpc doctor`: `(level, text)`.
 pub fn doctor(roots: &Roots) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
@@ -231,13 +250,22 @@ pub fn doctor(roots: &Roots) -> Vec<(&'static str, String)> {
     }
     let want = current_exe().map(|e| hook_command(&e)).unwrap_or_default();
     let cmds = installed_commands(roots);
-    if cmds.contains(&want) {
-        out.push(("ok", format!("ccrpc 插件已启用（{}）", plugin_version())));
-    } else {
+    if !cmds.contains(&want) {
         out.push((
             "warn",
             format!("ccrpc 插件的 hook 不是调用本 ccrpc（{want}）：重新运行 ccrpc plugin install"),
         ));
+    } else if let Some(v) = installed_version(roots).filter(|v| *v != plugin_version()) {
+        // Same command, other hooks (an update of ccrpc that registers more).
+        out.push((
+            "warn",
+            format!(
+                "ccrpc 插件是 {v}，本 ccrpc 要 {}：重新运行 ccrpc plugin install",
+                plugin_version()
+            ),
+        ));
+    } else {
+        out.push(("ok", format!("ccrpc 插件已启用（{}）", plugin_version())));
     }
     out
 }
@@ -274,6 +302,27 @@ mod tests {
         assert_eq!(pr["matcher"], "*");
         assert_eq!(pr["hooks"][0]["timeout"], PERMISSION_TIMEOUT_SECS);
         assert_eq!(v["hooks"].as_object().unwrap().len(), EVENTS.len());
+        // Every batch of text shown, on the main line only (Claude Code gives no others).
+        let shown = &v["hooks"]["MessageDisplay"][0];
+        assert!(shown.get("matcher").is_none());
+        assert!(shown["hooks"][0].get("timeout").is_none());
+    }
+
+    #[test]
+    fn reads_the_version_claude_installed() {
+        let d = tempfile::tempdir().unwrap();
+        let roots = Roots {
+            toh_state: None,
+            claude_config: d.path().to_path_buf(),
+        };
+        assert_eq!(installed_version(&roots), None);
+        std::fs::create_dir(d.path().join("plugins")).unwrap();
+        std::fs::write(
+            d.path().join("plugins/installed_plugins.json"),
+            r#"{"version":2,"plugins":{"ccrpc@ccrpc":[{"scope":"project","version":"0.0.1"},{"scope":"user","version":"0.1.0-hook2"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(installed_version(&roots).as_deref(), Some("0.1.0-hook2"));
     }
 
     #[test]

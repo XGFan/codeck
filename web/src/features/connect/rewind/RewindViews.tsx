@@ -9,7 +9,8 @@ import { scrollToNode } from "@/features/transcript/nodes/scroll";
 import type { Row } from "@/features/transcript/grouping";
 import { MAIN_SCOPE, selectOverlayOpen, useUi } from "@/state/ui";
 import { withCodeCalls } from "../state/codeCalls";
-import type { CodeCall, ConnState } from "../state/conn";
+import type { CodeCall, ConnState, PendingText } from "../state/conn";
+import { withPendingTexts } from "../state/pendingTexts";
 import { askApp, NATIVE_ACTION, type NativeConnect, useNativeConnect } from "../state/native";
 import { NoticeCard } from "../Notice";
 import { mainLinePrompts, rewindable, rewoundLabel } from "./rewind";
@@ -80,22 +81,32 @@ export function useRewindView(transcript: Transcript | null, rows: Row[]): Rewin
 
 const NO_IDS: string[] = [];
 const NO_CALLS: CodeCall[] = [];
+const NO_TEXTS: PendingText[] = [];
 
 /**
  * The main transcript as shown: the prompts taken back (Esc before any reply, by the uuid ccrpc reported) hidden.
- * And (Code Mode) with the calls the running code made that the transcript does not have yet (`state/codeCalls.ts`).
+ * And (Code Mode) with the calls the running code made that the transcript does not have yet (`state/codeCalls.ts`),
+ * and at its end the text the terminal showed that it does not have yet (`state/pendingTexts.ts`).
  */
 export function useShownTranscript(transcript: Transcript, main: boolean): Transcript {
   const sessionId = main ? transcript.sessionId : null;
   const ids = useConnect((s) => (sessionId ? s.withdrawn[sessionId] : undefined) ?? NO_IDS);
   const native = useNativeConnect((s) => s.c);
   const own = useConnect((s) => connFor(s, sessionId)?.codeCalls ?? NO_CALLS);
-  // On the phone's page the app has the Connect: it says what the running code called.
+  const ownTexts = useConnect((s) => connFor(s, sessionId)?.pendingTexts ?? NO_TEXTS);
+  // On the phone's page the app has the Connect: it says what the running code called and what the terminal showed.
   const calls = native ? native.codeCalls : own;
+  // Main-line text: not for a Subagent Run's panel.
+  const texts = !main ? NO_TEXTS : native ? native.pendingTexts : ownTexts;
+  const withCalls = useMemo(
+    () => withCodeCalls(hideNodes(transcript.nodes, ids), calls),
+    [transcript.nodes, ids, calls],
+  );
+  // Texts come every few lines shown: only they are added again.
   return useMemo(() => {
-    const nodes = withCodeCalls(hideNodes(transcript.nodes, ids), calls);
+    const nodes = withPendingTexts(withCalls, texts);
     return nodes === transcript.nodes ? transcript : { ...transcript, nodes };
-  }, [transcript, ids, calls]);
+  }, [transcript, withCalls, texts]);
 }
 
 /** 「回退」 under a Main Line prompt: on hover, always while picking; only while the Session is idle. */

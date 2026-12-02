@@ -282,4 +282,43 @@ describe("conn reducer", () => {
     expect(fold([{ ...end, aborted: true }], s).codeCalls).toEqual([]);
     expect(fold([{ type: "session_exit" }], s).codeCalls).toEqual([]);
   });
+
+  it("grows the texts shown before the transcript had them by their deltas, until the turn after theirs starts", () => {
+    const shown = (id: string, delta: string, prompt = "p1"): InMsg => ({
+      type: "pending_text",
+      message_id: id,
+      prompt_id: prompt,
+      delta,
+    });
+    const start: InMsg = { type: "turn_start", prompt_id: "p2", trigger: "prompt" };
+    const ended: InMsg = { ...end, prompt_id: "p1" };
+    const s = fold([
+      ready({ pending_texts: [{ message_id: "m1", prompt_id: "p1", text: "a\n" }] }),
+      shown("m1", "b\n"),
+      shown("m2", "c"),
+    ]);
+    expect(s.pendingTexts).toEqual([
+      { messageId: "m1", promptId: "p1", text: "a\nb\n" },
+      { messageId: "m2", promptId: "p1", text: "c" },
+    ]);
+    // An older ccrpc's `ready` has none.
+    expect(fold([ready(), shown("m1", "x")]).pendingTexts).toEqual([{ messageId: "m1", promptId: "p1", text: "x" }]);
+    // A turn that ended by itself keeps them (the transcript shown may not have them yet) until the next one starts,
+    // whose own text may come first (a turn without a prompt says it started once it runs).
+    const next = fold([ended, shown("m3", "d", "p2"), start], s);
+    expect(next.pendingTexts).toEqual([{ messageId: "m3", promptId: "p2", text: "d" }]);
+    expect(fold([start], next)).toBe(next);
+    // A steer of its own that began showing before the turn ended keeps its text.
+    const steer = fold([
+      ready(),
+      shown("m4", "steer", "p2"),
+      shown("m5", "e"),
+      ended,
+      start,
+      shown("m4", " more", "p2"),
+    ]);
+    expect(steer.pendingTexts).toEqual([{ messageId: "m4", promptId: "p2", text: "steer more" }]);
+    expect(fold([{ ...end, aborted: true }], s).pendingTexts).toEqual([]);
+    expect(fold([{ type: "session_exit" }], s).pendingTexts).toEqual([]);
+  });
 });

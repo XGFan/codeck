@@ -20,6 +20,8 @@ struct PageConnect: Encodable, Equatable {
     var forking = false
     /// Code Mode: the calls the running code made that the transcript does not have yet (the Host folds them).
     var codeCalls: [JSONValue] = []
+    /// The main line's text the terminal showed before the transcript had it (the Host folds it).
+    var pendingTexts: [JSONValue] = []
     /// Working: the page shows the progress line at the end of the conversation, as on the desktop.
     var busy = false
     /// What it is doing (Claude Code's spinner line), while busy.
@@ -35,6 +37,7 @@ struct PageConnect: Encodable, Equatable {
             canFork: fork == .enabled,
             forking: forking,
             codeCalls: c?.codeCalls ?? [],
+            pendingTexts: c?.pendingTexts ?? [],
             busy: c?.state == .busy,
             progress: c?.state == .busy ? c?.progress.flatMap { $0.text ?? $0.verb } : nil
         )

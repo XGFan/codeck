@@ -35,6 +35,7 @@ mod code_calls;
 mod drive;
 mod fork;
 mod model;
+mod pending_texts;
 mod reported;
 mod requests;
 mod rewind;
@@ -194,6 +195,9 @@ pub struct Engine {
     pre_tools: VecDeque<PreTool>,
     /// Code Mode: the code running and the calls it makes, from the plugin's hooks.
     code_calls: code_calls::CodeCalls,
+    /// The main line's text the terminal shows and the transcript does not have yet, from the
+    /// plugin's MessageDisplay hook.
+    pending_texts: pending_texts::PendingTexts,
     requests: Vec<HookRequest>,
     hook_prompts: VecDeque<HookPrompt>,
     hook_seq: u64,
@@ -426,6 +430,7 @@ impl Engine {
             hooks: None,
             pre_tools: VecDeque::new(),
             code_calls: code_calls::CodeCalls::default(),
+            pending_texts: pending_texts::PendingTexts::default(),
             requests: Vec::new(),
             hook_prompts: VecDeque::new(),
             hook_seq: 0,
@@ -829,6 +834,7 @@ impl Engine {
         }
         self.title_tail = Default::default();
         self.code_calls = Default::default();
+        self.pending_texts = Default::default();
         self.title_len = None;
         self.title = None;
         let mut t = Tailer::new(path);
@@ -1433,6 +1439,7 @@ impl Engine {
             queue: &self.queue,
             tasks: self.tasks(),
             code_calls: self.code_calls.open(),
+            pending_texts: self.pending_texts.open(),
             feedback_draft: self.feedback.as_ref().map_or(Value::Null, public_draft),
             input_ready: self.state != State::Exited
                 && self
@@ -1966,6 +1973,8 @@ struct Snapshot<'a> {
     tasks: Vec<BgTask>,
     /// Code Mode: the calls reported with `code_call` and not ended.
     code_calls: Vec<Value>,
+    /// The main line's text shown and not written yet (`pending_text`).
+    pending_texts: Vec<Value>,
     feedback_draft: Value,
     /// The prompt input box is on the screen (no dialog or panel has it).
     input_ready: bool,
@@ -1987,6 +1996,7 @@ impl Snapshot<'_> {
         v["queue"] = json!(self.queue);
         v["tasks"] = json!(self.tasks);
         v["code_calls"] = json!(self.code_calls);
+        v["pending_texts"] = json!(self.pending_texts);
         v["feedback_draft"] = self.feedback_draft.clone();
         v["input_ready"] = json!(self.input_ready);
         v["settled"] = json!(self.settled);
@@ -2069,6 +2079,7 @@ mod tests {
         "queue",
         "tasks",
         "code_calls",
+        "pending_texts",
         "feedback_draft",
         "input_ready",
         "settled",
@@ -2119,6 +2130,7 @@ mod tests {
             queue: &[],
             tasks: Vec::new(),
             code_calls: Vec::new(),
+            pending_texts: Vec::new(),
             feedback_draft: Value::Null,
             input_ready: false,
             settled: true,

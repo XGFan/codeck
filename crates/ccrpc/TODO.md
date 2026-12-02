@@ -9,6 +9,14 @@
 - 被 ccrpc 停掉的后台任务在主线忙时先记为 `stopped`，Claude Code 的结束通知要等当前工具结束才送达
 - 全屏 TUI 下拍到的输入框、审批框、提问框、后台面板与默认 TUI 一致；计划审批只在默认 TUI 下实测
 
+## MessageDisplay（`pending_text`，2026-12-02 落地，后续）
+
+- 某条消息丢了一批（hook 超时被杀等）时，之后的批次一直攒在 `early` 里不发，到所在一轮结束才清：可给每条消息的 `early` 设上限，或等一会儿后跳过缺的那批。
+- 不触发它的重画只实测了 `--resume` 时的历史与 Ctrl+O；调整窗口尺寸、`/rewind` 之后、全屏 TUI 下滚动没测。若会触发，旧消息会被当成新的 `pending_text` 发出，且每批都起一次 hook 进程。
+- hook 是同步执行的：插件装在用户级，任何 claude 流式输出时每批（约 100ms）都起一次 `ccrpc hook`（不在 clay Pane 里立即退出，单次中位 4.1ms）；机器忙时的长尾没测。
+- 没有提示词的轮（任务通知唤起的等）里，MessageDisplay 的 `prompt_id` 与这一轮 `turn_end` 的是否一致没实测：`turn_end` 带了不同的 id 时，这一轮的正文要到 20 条上限或 Session 更换才移出。
+- 扣住的场景经 ccrpc 没有端到端用例（mock 模型下 claude 不开 Code Mode），只有单测与实机记录；Claude Code 升级后重跑 probes.md 的 MessageDisplay 一条。
+
 ## GUI MVP 要的改动（只在本机用，不发布）
 
 GUI 原是另起的 Tauri 应用 cc-gui，已并入 CoDeck 的 Connect 功能（仓库根 `docs/spec.md`「Connect」、ADR-0007）：对话内容来自 CoDeck 自己的索引，ccrpc 只提供状态与控制；CoDeck 每 Connect 一个 clay 里的 Claude Code 就连一个 `ccrpc attach`；TUI 同时在 Mac Client 里显示，认不出的界面在 TUI 里手动处理。
