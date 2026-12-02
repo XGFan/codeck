@@ -138,13 +138,6 @@ export function UsagePanel({
             查看这天的 Session
           </button>
         )}
-        <span
-          data-testid="usage-bucket"
-          title="每根柱子的时长"
-          className="rounded border border-border px-1.5 text-[10px] text-secondary tabular-nums"
-        >
-          {series.bucket}
-        </span>
       </div>
 
       <div className="flex flex-wrap items-start gap-x-9 gap-y-2">

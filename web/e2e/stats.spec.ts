@@ -36,7 +36,7 @@ test("统计页新布局：左用量、右使用频率与用量走势，已移�
   // Left column: three figures with daily averages, bar chart, Cost by model, input composition.
   const usage = page.getByTestId("stats-usage");
   await expect(usage).toBeVisible();
-  await expect(usage.getByTestId("usage-bucket")).toHaveText("1d");
+  await expect(usage.getByTestId("usage-chart")).toHaveAttribute("aria-label", /^每日 /);
   const costBtn = usage.getByTestId("metric-cost");
   const inputBtn = usage.getByTestId("metric-input");
   const outputBtn = usage.getByTestId("metric-output");
@@ -82,9 +82,9 @@ test("统计页新布局：左用量、右使用频率与用量走势，已移�
   await page.mouse.move(0, 0);
   await expect(hitTip).toHaveCount(0);
 
-  // Switching to 全部 widens bars to 1w.
+  // Switching to 全部 widens bars to one per week.
   await pickRange(page, "全部");
-  await expect(usage.getByTestId("usage-bucket")).toHaveText("1w");
+  await expect(usage.getByTestId("usage-chart")).toHaveAttribute("aria-label", /^每周 /);
 });
 
 test("各时间范围的使用频率形态与用量走势显示规则", async ({ page }) => {
@@ -248,7 +248,7 @@ test("下钻与进单日：模型行按模型族下钻并带时间范围，小�
   await openStats(page);
   await pickRange(page, "全部");
   await expect(stats).not.toHaveAttribute("data-placeholder", "true");
-  await expect(page.getByTestId("usage-bucket")).toHaveText("1w");
+  await expect(page.getByTestId("usage-chart")).toHaveAttribute("aria-label", /^每周 /);
   await page.locator('[data-testid="model-cost-row"][data-family="opus"]').click();
   await expect(stats).toHaveCount(0);
   const chip = page.getByTestId("drill-chip");
@@ -284,7 +284,7 @@ test("下钻与进单日：模型行按模型族下钻并带时间范围，小�
   await expect(stats).toBeVisible();
   await expect(page.getByTestId("range-trigger")).toHaveText("10月14日");
   await expect(page.getByTestId("cycle-span")).toHaveText("10月14日 周三");
-  await expect(page.getByTestId("usage-bucket")).toHaveText("1h");
+  await expect(page.getByTestId("usage-chart")).toHaveAttribute("aria-label", /^每小时 /);
   await expect(page.getByTestId("day-sessions")).toBeVisible();
 
   // 4. Hourly cells and weekly bars do not drill or switch range.
@@ -296,7 +296,7 @@ test("下钻与进单日：模型行按模型族下钻并带时间范围，小�
 
   await pickRange(page, "全部");
   await expect(stats).not.toHaveAttribute("data-placeholder", "true");
-  await expect(page.getByTestId("usage-bucket")).toHaveText("1w");
+  await expect(page.getByTestId("usage-chart")).toHaveAttribute("aria-label", /^每周 /);
   const usageChart = page.getByTestId("usage-chart");
   await usageChart.locator("canvas").first().waitFor();
   const weekBox = (await usageChart.boundingBox())!;
@@ -307,7 +307,7 @@ test("下钻与进单日：模型行按模型族下钻并带时间范围，小�
   // 5. Daily bar click (on 上一周期's 1d chart) switches to that single day without closing the dialog.
   await pickRange(page, "上一周期");
   await expect(stats).not.toHaveAttribute("data-placeholder", "true");
-  await expect(page.getByTestId("usage-bucket")).toHaveText("1d");
+  await expect(page.getByTestId("usage-chart")).toHaveAttribute("aria-label", /^每日 /);
   await usageChart.locator("canvas").first().waitFor();
   const trigger = page.getByTestId("range-trigger");
   const dayBox = (await usageChart.boundingBox())!;
@@ -317,7 +317,7 @@ test("下钻与进单日：模型行按模型族下钻并带时间范围，小�
   }
   await expect(stats).toBeVisible();
   await expect(trigger).toHaveText(/^(?:今天|昨天|\d+月\d+日)$/);
-  await expect(page.getByTestId("usage-bucket")).toHaveText("1h");
+  await expect(page.getByTestId("usage-chart")).toHaveAttribute("aria-label", /^每小时 /);
   await expect(page.getByTestId("day-sessions")).toBeVisible();
 });
 
@@ -471,8 +471,8 @@ test("单日统计：选昨天显示用量、Session 面板与用量走势，无
   await expect(trend).toBeVisible();
   await expect(page.getByTestId("stats-frequency")).toHaveCount(0);
 
-  // Usage panel shows 1h bucket and 前 7 天日均 under all three figures.
-  await expect(usage.getByTestId("usage-bucket")).toHaveText("1h");
+  // Usage panel shows hourly bars and 前 7 天日均 under all three figures.
+  await expect(usage.getByTestId("usage-chart")).toHaveAttribute("aria-label", /^每小时 /);
   await expect(usage.getByTestId("metric-cost")).toContainText("前 7 天日均");
   await expect(usage.getByTestId("metric-input")).toContainText("前 7 天日均");
   await expect(usage.getByTestId("metric-output")).toContainText("前 7 天日均");
