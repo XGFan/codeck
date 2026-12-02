@@ -1,2 +1,6 @@
+minimumReleaseAgeExclude:
+  - "@playwright/test@1.65.2"
+  - playwright-core@1.65.2
+  - playwright@1.65.2
 overrides:
   "minimatch@<11.0.1": "^11.0.1"
