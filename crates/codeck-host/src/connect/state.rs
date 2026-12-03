@@ -40,9 +40,6 @@ pub struct ConnState {
     /// first, at most [`PENDING_TEXTS_MAX`]: a turn's until the turn after it starts (a client tells by its transcript
     /// when that has one).
     pub pending_texts: Vec<Value>,
-    /// How many of the first `pending_texts` are of turns that ended. A turn without a prompt says it started only
-    /// once it runs, so its own texts may be in already. Sent too: a window that takes the state over goes on from it.
-    pub pending_ended: usize,
     pub tasks: Vec<Value>,
     /// The last turn's end (`turn_end` as ccrpc wrote it).
     pub last_turn: Option<Value>,
@@ -138,7 +135,6 @@ impl ConnState {
             queue: Vec::new(),
             code_calls: Vec::new(),
             pending_texts: Vec::new(),
-            pending_ended: 0,
             tasks: Vec::new(),
             last_turn: None,
             proc_exit: None,
@@ -201,7 +197,6 @@ impl ConnState {
                     .iter()
                     .map(|p| json!({ "messageId": p["message_id"], "promptId": p["prompt_id"], "text": p["text"] }))
                     .collect();
-                self.pending_ended = 0;
                 self.tasks = array(&m["tasks"]);
                 self.feedback_draft = some(&m["feedback_draft"]);
                 if m["protocol"].as_u64() != Some(PROTOCOL) {
@@ -229,29 +224,15 @@ impl ConnState {
                 if m["aborted"] == true {
                     self.code_calls.clear();
                     self.pending_texts.clear();
-                    self.pending_ended = 0;
                 }
-                // The turn's texts (with no id to tell, all) are written: they go before the rest, which a steer of
-                // its own may have begun.
-                let id = m["prompt_id"].as_str();
-                let (ended, kept): (Vec<Value>, Vec<Value>) = self
-                    .pending_texts
-                    .split_off(self.pending_ended)
-                    .into_iter()
-                    .partition(|p| {
-                        id.is_none() || p["promptId"].as_str().is_none_or(|q| Some(q) == id)
-                    });
-                self.pending_ended += ended.len();
-                self.pending_texts.extend(ended);
-                self.pending_texts.extend(kept);
             }
-            // The turns before have long been written.
+            // The turns before have long been written, also those ccrpc reported no end of. This one's own texts may be
+            // in already: a turn without a prompt says it started only once it runs.
             "turn_start" => {
-                if self.pending_ended == 0 {
-                    return false;
-                }
-                self.pending_texts.drain(..self.pending_ended);
-                self.pending_ended = 0;
+                let before = self.pending_texts.len();
+                self.pending_texts
+                    .retain(|p| p["promptId"] == m["prompt_id"]);
+                return self.pending_texts.len() != before;
             }
             "pending_text" => {
                 let delta = m["delta"].as_str().unwrap_or("");
@@ -269,7 +250,6 @@ impl ConnState {
                             .push(json!({ "messageId": m["message_id"], "promptId": m["prompt_id"], "text": delta }));
                         if self.pending_texts.len() > PENDING_TEXTS_MAX {
                             self.pending_texts.remove(0);
-                            self.pending_ended = self.pending_ended.saturating_sub(1);
                         }
                     }
                 }
@@ -348,7 +328,6 @@ impl ConnState {
                 self.feedback_draft = None;
                 self.code_calls.clear();
                 self.pending_texts.clear();
-                self.pending_ended = 0;
             }
             "start_failed" => {
                 self.start_failed = Some(json!({ "code": m["code"], "message": m["message"] }))
@@ -816,8 +795,10 @@ mod tests {
             s.pending_texts,
             [json!({ "messageId": "m4", "promptId": "p2", "text": "steer more" })]
         );
-        // Nothing of an ended turn: no change.
-        assert!(!s.apply(&json!({ "type": "turn_start", "prompt_id": "p3" })));
+        assert!(!s.apply(&json!({ "type": "turn_start", "prompt_id": "p2" })));
+        // ccrpc reported no end of that turn (background code's result woke claude up): its text goes all the same.
+        assert!(s.apply(&json!({ "type": "turn_start", "prompt_id": "p3" })));
+        assert!(s.pending_texts.is_empty());
         let mut s = fold(&[ready()]);
         for i in 0..=PENDING_TEXTS_MAX {
             s.apply(&shown(&format!("m{i}"), "x"));

@@ -64,19 +64,6 @@ export interface PendingText {
 /** Pending texts kept (as ccrpc and the Host keep). */
 const MAX_PENDING_TEXTS = 20;
 
-/**
- * The texts of the turn `promptId` that ended (with no id to tell, all) counted as ended, after those already: they go
- * before the rest, which a steer of its own may have begun.
- */
-function endTexts(s: ConnState, promptId: string | null): Pick<ConnState, "pendingTexts" | "pendingEnded"> {
-  const ended = s.pendingTexts.slice(0, s.pendingEnded);
-  const rest: PendingText[] = [];
-  for (const p of s.pendingTexts.slice(s.pendingEnded)) {
-    (promptId === null || p.promptId === null || p.promptId === promptId ? ended : rest).push(p);
-  }
-  return { pendingTexts: [...ended, ...rest], pendingEnded: ended.length };
-}
-
 /** A prompt sent and not in the indexed transcript yet: a placeholder bubble at its end. */
 export interface PendingPrompt {
   /** Its transcript entry (ccrpc's answer); null until ccrpc answers. */
@@ -109,11 +96,6 @@ export interface ConnState {
    * it starts (the transcript shown tells when it has one).
    */
   pendingTexts: PendingText[];
-  /**
-   * How many of the first `pendingTexts` are of turns that ended. A turn without a prompt says it started only once it
-   * runs, so its own texts may be in already.
-   */
-  pendingEnded: number;
   tasks: Task[];
   /** The last turn's end (duration, usage, cost, error, aborted). */
   lastTurn: TurnEndEvent | null;
@@ -177,7 +159,6 @@ export function initial(
     queue: [],
     codeCalls: [],
     pendingTexts: [],
-    pendingEnded: 0,
     tasks: [],
     lastTurn: null,
     procExit: null,
@@ -216,7 +197,6 @@ export type HostConn = Pick<
   | "queue"
   | "codeCalls"
   | "pendingTexts"
-  | "pendingEnded"
   | "tasks"
   | "lastTurn"
   | "procExit"
@@ -246,7 +226,6 @@ export function fromHost(h: HostConn): ConnState {
     queue: h.queue,
     codeCalls: h.codeCalls,
     pendingTexts: h.pendingTexts,
-    pendingEnded: h.pendingEnded,
     tasks: h.tasks,
     lastTurn: h.lastTurn,
     procExit: h.procExit,
@@ -312,7 +291,6 @@ export function apply(s: ConnState, m: InMsg): ConnState {
           promptId: p.prompt_id,
           text: p.text,
         })),
-        pendingEnded: 0,
         feedbackDraft: m.feedback_draft,
       };
     case "queue":
@@ -331,12 +309,14 @@ export function apply(s: ConnState, m: InMsg): ConnState {
         return { ...s, pendingTexts };
       }
       const texts = [...s.pendingTexts, { messageId: m.message_id, promptId: m.prompt_id, text: m.delta }];
-      const over = Math.max(0, texts.length - MAX_PENDING_TEXTS);
-      return { ...s, pendingTexts: texts.slice(over), pendingEnded: Math.max(0, s.pendingEnded - over) };
+      return { ...s, pendingTexts: texts.slice(-MAX_PENDING_TEXTS) };
     }
-    case "turn_start":
-      // The turns before have long been written.
-      return s.pendingEnded === 0 ? s : { ...s, pendingTexts: s.pendingTexts.slice(s.pendingEnded), pendingEnded: 0 };
+    case "turn_start": {
+      // The turns before have long been written, also those ccrpc reported no end of. This one's own texts may be in
+      // already: a turn without a prompt says it started only once it runs.
+      const pendingTexts = s.pendingTexts.filter((p) => p.promptId === m.prompt_id);
+      return pendingTexts.length === s.pendingTexts.length ? s : { ...s, pendingTexts };
+    }
     case "code_call_end":
       return {
         ...s,
@@ -362,7 +342,7 @@ export function apply(s: ConnState, m: InMsg): ConnState {
         // An aborted turn's code is stopped: what it was doing is never written, so nothing would take these over.
         codeCalls: m.aborted ? [] : s.codeCalls,
         // Nor may text cut off as it was shown.
-        ...(m.aborted ? { pendingTexts: [], pendingEnded: 0 } : endTexts(s, m.prompt_id)),
+        pendingTexts: m.aborted ? [] : s.pendingTexts,
       };
     case "rewind":
       // The confirm page the `rewind` under way opened: its card takes over from 「正在准备回退…」.
@@ -417,7 +397,6 @@ export function apply(s: ConnState, m: InMsg): ConnState {
         requests: [],
         codeCalls: [],
         pendingTexts: [],
-        pendingEnded: 0,
         progress: null,
         feedbackDraft: null,
         picking: false,

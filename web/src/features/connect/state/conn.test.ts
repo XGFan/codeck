@@ -318,6 +318,8 @@ describe("conn reducer", () => {
       shown("m4", " more", "p2"),
     ]);
     expect(steer.pendingTexts).toEqual([{ messageId: "m4", promptId: "p2", text: "steer more" }]);
+    // ccrpc reported no end of that turn (background code's result woke claude up): its text goes all the same.
+    expect(fold([{ ...start, prompt_id: "p3" }], steer).pendingTexts).toEqual([]);
     expect(fold([{ ...end, aborted: true }], s).pendingTexts).toEqual([]);
     expect(fold([{ type: "session_exit" }], s).pendingTexts).toEqual([]);
   });

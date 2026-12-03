@@ -152,7 +152,6 @@
       "text": "Plan:\n1. fix the build\n"
     }
   ],
-  "pendingEnded": 1,
   "tasks": [
     {
       "command": "pnpm dev",

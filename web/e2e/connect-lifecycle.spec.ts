@@ -489,7 +489,6 @@ test("打开窗口时认领 Host 上的连接：状态和等待作答的卡片�
         queue: [],
         codeCalls: [],
         pendingTexts: [],
-        pendingEnded: 0,
         tasks: [],
         lastTurn: null,
         procExit: null,
