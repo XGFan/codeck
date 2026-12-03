@@ -55,14 +55,35 @@ struct SessionRunningCard: View {
     }
 }
 
-/// A row of 最近: the title and the time.
+/// Rows in one white card, with hairlines between.
+struct RowCard<Item: Identifiable, Row: View>: View {
+    let items: [Item]
+    @ViewBuilder let row: (Item) -> Row
+
+    var body: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                if i > 0 { Divider().padding(.leading, 16) }
+                row(item)
+            }
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+/// A row of 最近, or of a Project's page: the title and the time, after a dot while it is Live.
 struct SessionRecentRow: View {
     let session: SessionSummary
     let now: Date
+    @Environment(HostModel.self) private var model
 
     var body: some View {
         NavigationLink(value: SessionRoute(id: session.id)) {
             HStack(spacing: 12) {
+                if let live = session.live {
+                    Circle().fill(model.done.contains(session.id) ? Palette.accent : live.status.color).frame(width: 7, height: 7)
+                }
                 Text(session.displayTitle).font(.system(size: 16)).lineLimit(1)
                 Spacer(minLength: 0)
                 Text(RelativeTime.format(session.lastActive, now: now)).font(.footnote).foregroundStyle(.secondary)

@@ -51,6 +51,7 @@
 		BF816CAC50F7DE0DFD2ABE60 /* SessionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 426363E591C7CE4F384DCB16 /* SessionListView.swift */; };
 		C65395F9A93602A1F7DFCC26 /* HostAddressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAD76453ECCDE56E30BC94B4 /* HostAddressTests.swift */; };
 		CD66F6CB08F2045D2EF29FB5 /* HostSchemeHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C7FBC29DA188FF58022DCE2 /* HostSchemeHandler.swift */; };
+		CFEA1DE3E3736B71171C416E /* ProjectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A41E420E96A6EFF75128589 /* ProjectView.swift */; };
 		CFF704E41F3658FCC08E19ED /* conn-state.json in Resources */ = {isa = PBXBuildFile; fileRef = 6038BBB5CF24E6DA3BDF4254 /* conn-state.json */; };
 		D7F1B96203FFF08A0F9E82D3 /* PinnedSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77BFD827DCB3742B52A540E9 /* PinnedSession.swift */; };
 		DC5994C4C673746B4A507532 /* SchemeBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EC9C5EF23F98E630FCA4AC3 /* SchemeBridgeTests.swift */; };
@@ -83,6 +84,7 @@
 		0341A600DEC7096DEE8E6038 /* RelativeTime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelativeTime.swift; sourceTree = "<group>"; };
 		06622270DD0DEC7C000F5DF9 /* ConnectMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectMenu.swift; sourceTree = "<group>"; };
 		07FAD762AD2EDE1AEC88D0FB /* ConnectWords.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectWords.swift; sourceTree = "<group>"; };
+		0A41E420E96A6EFF75128589 /* ProjectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectView.swift; sourceTree = "<group>"; };
 		0C7FBC29DA188FF58022DCE2 /* HostSchemeHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostSchemeHandler.swift; sourceTree = "<group>"; };
 		11F47E2F321716D029D72EA5 /* ConnectControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectControls.swift; sourceTree = "<group>"; };
 		13011C65B72A5C92E7720F45 /* ConnState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnState.swift; sourceTree = "<group>"; };
@@ -235,6 +237,7 @@
 				0C7FBC29DA188FF58022DCE2 /* HostSchemeHandler.swift */,
 				81170205CCD09EBB56974A68 /* HostSetupView.swift */,
 				16C345364174C6DE2463EC18 /* PendingCards.swift */,
+				0A41E420E96A6EFF75128589 /* ProjectView.swift */,
 				3EDFBE184AD03BCDA8211627 /* QRScannerView.swift */,
 				0341A600DEC7096DEE8E6038 /* RelativeTime.swift */,
 				71816A0F56920685504EF6C5 /* SessionDetailView.swift */,
@@ -453,6 +456,7 @@
 				83DCECE5F50177CE9F664138 /* PendingCards.swift in Sources */,
 				D7F1B96203FFF08A0F9E82D3 /* PinnedSession.swift in Sources */,
 				B3DFB6219D044186E42EB1AB /* Project.swift in Sources */,
+				CFEA1DE3E3736B71171C416E /* ProjectView.swift in Sources */,
 				7A216F1251EA5947847E8AB6 /* QRScannerView.swift in Sources */,
 				E05F982CC6F1D28E3E8865FD /* QuestionCard.swift in Sources */,
 				BE460F907B40877D45AFE9BE /* RelativeTime.swift in Sources */,

@@ -37,6 +37,8 @@ final class HostModel {
     private(set) var projects: [String: ProjectSummary] = [:]
     /// 「已完成」: a round of these ended and no one has looked yet (the Host decides, ADR-0019).
     private(set) var done: Set<String> = []
+    /// The Projects added to the desktop's sidebar; nil before any were, or while unknown.
+    private(set) var sidebar: [SidebarProject]?
     private(set) var hasLoaded = false
     private(set) var isLoading = false
     /// What went wrong with the Host; shown as the offline banner.
@@ -365,6 +367,7 @@ final class HostModel {
         needsPairing = false
         sessions = []
         projects = [:]
+        sidebar = nil
         done = []
         hasLoaded = false
         problem = nil
@@ -551,6 +554,7 @@ final class HostModel {
             Task { await refresh() }
             Task { await connect.resync() }
             Task { await loadDone() }
+            Task { await loadSidebar() }
         case .sessionsChanged:
             // list_sessions has no id filter; the whole list is one call.
             eventRefresh.fire()
@@ -569,6 +573,13 @@ final class HostModel {
         case .indexStatus, .pricesChanged, .other:
             break
         }
+    }
+
+    func loadSidebar() async {
+        guard let client else { return }
+        let gen = generation
+        guard let loaded = try? await client.sidebarProjects(), generation == gen else { return }
+        sidebar = loaded
     }
 
     private func loadDone() async {

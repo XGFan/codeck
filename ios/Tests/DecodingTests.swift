@@ -26,6 +26,24 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(s.lastActive, Date(timeIntervalSince1970: 1_762_653_600))
     }
 
+    func testProjectGroupsFollowTheSidebar() {
+        let project = { (id: String, path: String) in
+            ProjectSummary(id: id, path: path, displayName: (path as NSString).lastPathComponent)
+        }
+        let projects = Dictionary(uniqueKeysWithValues: [
+            project("a", "/w/joy/codeck"), project("b", "/w/infra"), project("c", "/w/infra/sub"), project("t", "/tmp/x"),
+        ].map { ($0.id, $0) })
+        let session = { (id: String, project: String, at: Double) in
+            SessionSummary(id: id, projectId: project, title: id, createdMs: 0, lastActiveMs: at, messageCount: 1)
+        }
+        let sessions = [session("1", "t", 9), session("2", "b", 5), session("3", "a", 7), session("4", "a", 3), session("5", "c", 8)]
+        let names = { (sidebar: [SidebarProject]?) in
+            ProjectGroup.list(sessions: sessions, projects: projects, sidebar: sidebar).map { "\($0.name) \($0.count)" }
+        }
+        XCTAssertEqual(names([.init(path: "/w/joy", nest: true), .init(path: "/w/infra", nest: false)]), ["codeck 2", "infra 1"])
+        XCTAssertEqual(names(nil), ["x 1", "sub 1", "codeck 2", "infra 1"])
+    }
+
     func testAttentionEvent() throws {
         let text = #"{"event": "attention-event", "payload": {"done": ["s1", "s2"]}}"#
         guard case .attention(let done) = try HostEvent.decode(Data(text.utf8)) else { return XCTFail() }

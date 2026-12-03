@@ -10,13 +10,12 @@ struct NewSessionSheet: View {
     @Environment(HostModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
-    @State private var sidebar: [SidebarProject]?
     /// The directory a Session is being started in.
     @State private var starting: String?
     @State private var error: String?
 
     var body: some View {
-        let targets = StartFlow.targets(sidebar: sidebar, projects: Array(model.projects.values), query: query)
+        let targets = StartFlow.targets(sidebar: model.sidebar, projects: Array(model.projects.values), query: query)
         NavigationStack {
             List {
                 if let error {
@@ -60,12 +59,7 @@ struct NewSessionSheet: View {
                     Button("取消", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly)
                 }
             }
-            .task {
-                let gen = hostGeneration
-                let loaded = try? await model.client?.sidebarProjects()
-                guard model.generation == gen else { return }
-                sidebar = loaded
-            }
+            .task { await model.loadSidebar() }
             .onChange(of: model.generation) { _, newGen in
                 if newGen != hostGeneration { dismiss() }
             }

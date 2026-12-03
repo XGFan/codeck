@@ -14,6 +14,8 @@ struct SessionListView: View {
     /// The order 等你处理 was last shown in.
     @State private var pendingOrder: [String] = []
     @State private var openError: String?
+    /// Under the Live ones: the Projects instead of the latest Sessions.
+    @AppStorage("codeck.list.byProject") private var byProject = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -30,6 +32,7 @@ struct SessionListView: View {
                 SessionDetailView(sessionId: route.id, openAgent: { path.append($0) }).id(route)
             }
             .navigationDestination(for: StartingRoute.self) { StartingView(route: $0, openAgent: { path.append($0) }) }
+            .navigationDestination(for: ProjectRoute.self) { ProjectView(route: $0, onStarted: { path.append($0) }) }
             .navigationDestination(for: AgentRoute.self) { AgentView(route: $0, openAgent: { path.append($0) }) }
             .sheet(isPresented: $creating) {
                 let gen = model.generation
@@ -105,7 +108,7 @@ struct SessionListView: View {
                         )
                     }
                     if !all.isEmpty {
-                        card(all) { SessionSearchRow(session: $0, project: model.project(of: $0), now: now) }
+                        RowCard(items: all) { SessionSearchRow(session: $0, project: model.project(of: $0), now: now) }
                     }
                 } else {
                     sections(all, now: now)
@@ -160,9 +163,19 @@ struct SessionListView: View {
                     }
                 }
             }
-            if !s.recent.isEmpty {
-                section("最近") {
-                    card(s.recent) { SessionRecentRow(session: $0, now: now) }
+            if !all.isEmpty {
+                VStack(spacing: 8) {
+                    Picker("列表", selection: $byProject) {
+                        Text("最近").tag(false)
+                        Text("Project").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    if byProject {
+                        let groups = ProjectGroup.list(sessions: all, projects: model.projects, sidebar: model.sidebar)
+                        RowCard(items: groups) { ProjectRow(group: $0, now: now) }
+                    } else {
+                        RowCard(items: s.recent) { SessionRecentRow(session: $0, now: now) }
+                    }
                 }
             }
         }
@@ -178,32 +191,10 @@ struct SessionListView: View {
         }
     }
 
-    /// Rows in one white card, with hairlines between.
-    private func card<Row: View>(_ items: [SessionSummary], @ViewBuilder row: @escaping (SessionSummary) -> Row) -> some View {
-        LazyVStack(spacing: 0) {
-            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                if i > 0 { Divider().padding(.leading, 16) }
-                row(item)
-            }
-        }
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-        .clipShape(RoundedRectangle(cornerRadius: 18))
-    }
-
     private var newButton: some View {
-        Button { creating = true } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .background(Palette.accent, in: Circle())
-                .shadow(color: Palette.accent.opacity(0.35), radius: 10, y: 6)
-        }
-        .disabled(!model.hasLoaded || model.needsPairing)
-        .opacity(model.hasLoaded && !model.needsPairing ? 1 : 0.5)
-        .padding(.trailing, 16)
-        .padding(.bottom, 16)
-        .accessibilityLabel("新建 Session")
+        NewSessionButton { creating = true }
+            .disabled(!model.hasLoaded || model.needsPairing)
+            .opacity(model.hasLoaded && !model.needsPairing ? 1 : 0.5)
     }
 
     @ToolbarContentBuilder
