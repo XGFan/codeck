@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { Node } from "@/ipc/bindings";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/cn";
@@ -26,8 +27,8 @@ export { TranscriptContext, scrollToNode, type ScrollRequest, type TranscriptCtx
 /** Rows that continue an assistant run sit closer to the previous row. */
 export const isContinuation = (row: Row) => "role" in row && row.role === null;
 
-/** Renders one virtual-list row produced by `buildRows`. */
-export function RowView({ row }: { row: Row }) {
+/** Renders one virtual-list row produced by `buildRows`: again only for another row, not each time the list scrolls. */
+export const RowView = memo(function RowView({ row }: { row: Row }) {
   switch (row.kind) {
     case "prompt":
       return (
@@ -93,7 +94,7 @@ export function RowView({ row }: { row: Row }) {
     case "haaTask":
       return <HaaTaskCard task={row.task} />;
   }
-}
+});
 
 /** A turn's folded process (Codex style): how long it took and what it holds, 「已处理 1 分 50 秒 · …」; a click opens it. */
 function FoldRow({ row }: { row: Extract<Row, { kind: "fold" }> }) {

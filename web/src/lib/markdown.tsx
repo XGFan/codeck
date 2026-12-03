@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { type ComponentProps, memo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CopyButton } from "@/components/ui/copy-button";
@@ -58,7 +58,8 @@ function strip<T extends { node?: unknown }>({ node: _node, ...rest }: T) {
   return rest;
 }
 
-export function Markdown({ text, className }: { text: string; className?: string }) {
+/** Parsed again only when the text changes: the Transcript renders its rows anew with every update. */
+export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   return (
     <div className={cn("min-w-0 break-words", className)}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
@@ -66,6 +67,6 @@ export function Markdown({ text, className }: { text: string; className?: string
       </ReactMarkdown>
     </div>
   );
-}
+});
 
 export type MarkdownProps = ComponentProps<typeof Markdown>;
