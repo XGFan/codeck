@@ -19,5 +19,5 @@
 - 推 iPhone 要 Host 能连外网，iPhone 上装 Bark（`id` 替换与删除要 Bark 1.5.2、bark-server 2.2.5 以上）；删除走 Bark 的静默推送，要给 Bark 打开「后台 App 刷新」，没开时手机上留着旧通知，点开只是打开那个 Session。
 - 通知的设置从 localStorage 搬进 `settings.json` 的 `notify`，首次启动时迁移；daemon 改它状态目录里的这个文件。
 - 只跑 daemon 时也能推 iPhone；开发版（`pnpm tauri dev`）没有 Mac 通知，配了 Bark 就一律推 iPhone。
-- 「已完成」的状态也在 Host，桌面侧栏读 Host 的事件；iPhone 暂不显示。
+- 「已完成」的状态也在 Host，桌面侧栏与 iPhone 列表都读 Host 的事件。
 - iPhone 除 `codeck://pair` 外也认 `codeck://session/<id>`，格式与桌面相同（ADR-0014）：只导航，不用确认。

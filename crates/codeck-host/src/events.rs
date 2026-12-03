@@ -54,7 +54,7 @@ pub enum HostEvent {
         active: bool,
         error: Option<String>,
     },
-    /// The 「已完成」 Sessions changed (`attention`). Only for the desktop window; never forwarded to LAN clients.
+    /// The 「已完成」 Sessions changed (`attention`).
     Attention { done: Vec<String> },
     /// The files of these haa Worker conversations (agy, codex, pi; read by id, ADR-0021) changed, after a
     /// debounced filesystem batch: a Worker panel showing one re-reads it. Only for the desktop window (the

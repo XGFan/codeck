@@ -152,6 +152,11 @@ struct HostClient: Sendable {
         try await call("get_sidebar_projects", args: [String: String]())
     }
 
+    /// The 「已完成」 Sessions.
+    func attentionDone() async throws -> [String] {
+        try await call("attention_done", args: [String: String]())
+    }
+
     /// Directories on the Host completing a typed path (each ends in `/`).
     func completeDirectories(_ partial: String) async throws -> [String] {
         try await call("complete_paths", args: CompletePaths(partial: partial))

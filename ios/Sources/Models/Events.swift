@@ -40,6 +40,8 @@ enum HostEvent: Sendable {
     case ccrpcLs(String)
     /// The Host's `ccrpc ls --watch` stopped, and why.
     case ccrpcLsEnded(message: String)
+    /// The 「已完成」 Sessions, all of them.
+    case attention(done: [String])
     /// An event this version of the app does not use (later additions).
     case other(String)
 
@@ -49,6 +51,7 @@ enum HostEvent: Sendable {
     private struct Removed: Decodable { var conn: String }
     private struct Ls: Decodable { var ls: String }
     private struct LsEnded: Decodable { var message: String }
+    private struct Attention: Decodable { var done: [String] }
 
     static func decode(_ data: Data) throws -> HostEvent {
         let decoder = JSONDecoder()
@@ -72,6 +75,8 @@ enum HostEvent: Sendable {
             return .ccrpcLs(try decoder.decode(Payload<Ls>.self, from: data).payload.ls)
         case "ccrpc-ls-ended-event":
             return .ccrpcLsEnded(message: try decoder.decode(Payload<LsEnded>.self, from: data).payload.message)
+        case "attention-event":
+            return .attention(done: try decoder.decode(Payload<Attention>.self, from: data).payload.done)
         default:
             return .other(name)
         }

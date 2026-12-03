@@ -104,7 +104,6 @@ pub fn event_channel() -> (broadcast::Sender<Utf8Bytes>, EventSink) {
                     | HostEvent::HaaWorkers { .. }
                     | HostEvent::HaaWatchEnded { .. }
                     | HostEvent::KeepAlive { .. }
-                    | HostEvent::Attention { .. }
                     | HostEvent::WorkerFilesChanged { .. }
                     | HostEvent::LanDevices { .. }
             )
@@ -979,6 +978,9 @@ mod tests {
             paired_device: None,
         });
         sink(HostEvent::CcrpcLs { ls: "[]".into() });
+        sink(HostEvent::Attention {
+            done: vec!["s1".into()],
+        });
         let got: Vec<Value> = std::iter::from_fn(|| rx.try_recv().ok())
             .map(|t| serde_json::from_str(t.as_str()).unwrap())
             .collect();
@@ -988,9 +990,11 @@ mod tests {
             [
                 "connect-state-event",
                 "connect-removed-event",
-                "ccrpc-ls-event"
+                "ccrpc-ls-event",
+                "attention-event"
             ]
         );
+        assert_eq!(got[3]["payload"], json!({ "done": ["s1"] }));
         assert_eq!(got[0]["payload"]["holderId"], "H1");
         assert_eq!(got[0]["payload"]["state"], "starting");
         assert_eq!(got[1]["payload"], json!({ "conn": "c1" }));

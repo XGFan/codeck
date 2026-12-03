@@ -48,7 +48,10 @@ export const commands = {
 	 *  iPhone's Session page while the app is (ADR-0019).
 	 */
 	setViewing: (sessionId: string | null) => __TAURI_INVOKE<null>("set_viewing", { sessionId }),
-	/**  The 「已完成」 Sessions now (a reloaded window; later ones come as `AttentionEvent`). */
+	/**
+	 *  The 「已完成」 Sessions now (a reloaded window, a client that just connected; later ones come as
+	 *  `AttentionEvent`).
+	 */
 	attentionDone: () => __TAURI_INVOKE<string[]>("attention_done"),
 	/**  「设置 › 通用」 的通知 and how the last push to the iPhone went. */
 	notifySettings: () => __TAURI_INVOKE<NotifyInfo>("notify_settings"),

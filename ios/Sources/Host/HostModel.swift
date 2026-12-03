@@ -35,6 +35,8 @@ final class HostModel {
     var address: HostAddress? { host?.address }
     private(set) var sessions: [SessionSummary] = []
     private(set) var projects: [String: ProjectSummary] = [:]
+    /// 「已完成」: a round of these ended and no one has looked yet (the Host decides, ADR-0019).
+    private(set) var done: Set<String> = []
     private(set) var hasLoaded = false
     private(set) var isLoading = false
     /// What went wrong with the Host; shown as the offline banner.
@@ -363,6 +365,7 @@ final class HostModel {
         needsPairing = false
         sessions = []
         projects = [:]
+        done = []
         hasLoaded = false
         problem = nil
         helloCount = 0
@@ -547,6 +550,7 @@ final class HostModel {
             if helloCount > 1 { resyncGeneration += 1 }
             Task { await refresh() }
             Task { await connect.resync() }
+            Task { await loadDone() }
         case .sessionsChanged:
             // list_sessions has no id filter; the whole list is one call.
             eventRefresh.fire()
@@ -560,9 +564,18 @@ final class HostModel {
             connect.applyLs(text)
         case .ccrpcLsEnded(let message):
             connect.lsEnded(message)
+        case .attention(let ids):
+            done = Set(ids)
         case .indexStatus, .pricesChanged, .other:
             break
         }
+    }
+
+    private func loadDone() async {
+        guard let client else { return }
+        let gen = generation
+        guard let ids = try? await client.attentionDone(), generation == gen else { return }
+        done = Set(ids)
     }
 
     /// Applies a full Live snapshot; a Live Session missing from the list means the list is stale.

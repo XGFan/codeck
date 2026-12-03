@@ -17,12 +17,13 @@ struct SessionRunningCard: View {
 
     var body: some View {
         let status = session.live?.status ?? .unknown
+        let done = model.done.contains(session.id)
         let c = model.connect.conn(for: session.id).flatMap { $0.isLive ? $0 : nil }
         NavigationLink(value: SessionRoute(id: session.id)) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Circle().fill(status.color).frame(width: 7, height: 7)
-                    Text(status.label).foregroundStyle(status.wordColor)
+                    Circle().fill(done ? Palette.accent : status.color).frame(width: 7, height: 7)
+                    Text(done ? "已完成" : status.label).foregroundStyle(done ? Palette.accentText : status.wordColor)
                     Spacer(minLength: 0)
                     Text(time(c)).foregroundStyle(.secondary).monospacedDigit()
                 }

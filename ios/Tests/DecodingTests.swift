@@ -26,6 +26,12 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(s.lastActive, Date(timeIntervalSince1970: 1_762_653_600))
     }
 
+    func testAttentionEvent() throws {
+        let text = #"{"event": "attention-event", "payload": {"done": ["s1", "s2"]}}"#
+        guard case .attention(let done) = try HostEvent.decode(Data(text.utf8)) else { return XCTFail() }
+        XCTAssertEqual(done, ["s1", "s2"])
+    }
+
     func testRPCEnvelopeWithSessionList() throws {
         let body = Data(#"{"result": [\#(sessionJSON)]}"#.utf8)
         let list: [SessionSummary] = try HostClient.decodeRPC(body, status: 200)
