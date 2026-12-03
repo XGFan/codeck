@@ -35,9 +35,9 @@ struct AgentView: View {
             )
             .id(model.generation)
             .ignoresSafeArea()
-            .opacity(phase == .ready ? 1 : 0)
+            if phase != .ready { Palette.transcriptGround.ignoresSafeArea() }
             switch phase {
-            case .loading: ProgressView()
+            case .loading: LateProgress()
             case .failed(let message): TranscriptFailure(message: message, onRetry: reload)
             case .ready: EmptyView()
             }
@@ -64,6 +64,20 @@ struct AgentView: View {
     private func reload() {
         phase = .loading
         reloadToken += 1
+    }
+}
+
+/// Only for a wait long enough to notice.
+struct LateProgress: View {
+    @State private var late = false
+
+    var body: some View {
+        ProgressView()
+            .opacity(late ? 1 : 0)
+            .task {
+                try? await Task.sleep(for: .seconds(0.4))
+                late = true
+            }
     }
 }
 

@@ -157,19 +157,28 @@ struct Composer<Footer: View>: View {
         let (keptText, keptImages) = (text, images)
         // A command may leave no prompt (a panel, a local command).
         let shown = type == "prompt" && (!body.hasPrefix("/") || body.contains("\n") || !paths.isEmpty)
-        if shown { model.connect.sentPrompts[c.conn] = SentPrompt() }
+        if shown {
+            model.connect.sentPrompts[c.conn] = SentPrompt(
+                text: body.isEmpty ? "图片" : body,
+                at: (Date().timeIntervalSince1970 * 1000).rounded()
+            )
+        }
         sending = true
-        text = ""
-        images = []
+        // One that joins Claude Code's queue stays in the box until it is there: it shows above the box then.
+        if type != "steer" { (text, images) = ("", []) }
         let r = await model.connect.command(c.conn, .object(cmd))
         sending = false
         if shown { model.connect.promptAnswered(c, r) }
         if r.success {
+            if type == "steer" {
+                if text.hasPrefix(keptText) { text.removeFirst(keptText.count) }
+                images.removeAll { i in keptImages.contains { $0.id == i.id } }
+            }
             sent += 1
             model.connect.setError(sessionId, nil)
         } else {
             // Back in the box, unless something new was typed meanwhile.
-            if text.isEmpty, images.isEmpty { (text, images) = (keptText, keptImages) }
+            if type != "steer", text.isEmpty, images.isEmpty { (text, images) = (keptText, keptImages) }
             model.connect.setError(sessionId, "发送失败：\(r.errorText)")
         }
     }

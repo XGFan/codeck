@@ -170,7 +170,7 @@ test("在 App 里，提示词下的「回退」「Fork」按 App 给的状态显
   await setConnect({ canFork: true, connected: true, idle: true });
   await expect(page.getByTestId("rewind-button")).toHaveCount(2);
   await metas.nth(1).getByTestId("rewind-button").click();
-  expect((await posted()).filter((m) => m.type !== "ready")).toEqual([
+  expect((await posted()).filter((m) => m.type !== "ready" && m.type !== "content")).toEqual([
     { type: "fork", nodeId: "91d5-u1" },
     { type: "rewind", nodeId: "91d5-u1" },
   ]);
@@ -205,7 +205,9 @@ async function inApp(page: Page, query: string) {
   return {
     posted: () =>
       page.evaluate(() =>
-        (window as unknown as { __posted: { type: string }[] }).__posted.filter((m) => m.type !== "ready"),
+        (window as unknown as { __posted: { type: string }[] }).__posted.filter(
+          (m) => m.type !== "ready" && m.type !== "content",
+        ),
       ),
     setConnect: (c: Record<string, unknown>) => page.evaluate((c) => window.codeckPage!.setConnect(c), c),
   };
@@ -233,26 +235,46 @@ test("在 App 里，点 Subagent 的「查看完整过程」交给 App 打开；
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test("在 App 里，刚发出的提示词先在末尾占位，对话里有了就去掉并告诉 App", async ({ page }) => {
+test("在 App 里，刚发出的提示词立刻是末尾的一条消息，对话里有了就换成它并告诉 App", async ({ page }) => {
   const app = await inApp(page, `sessionId=${REDIS_ID}`);
-  await expect(page.getByTestId("prompt-meta")).toHaveCount(2);
-  const pending = page.getByTestId("pending-prompt");
-  await app.setConnect({ connected: true, pending: {} });
-  await expect(pending).toBeVisible();
-  await app.setConnect({ connected: true, pending: { uuid: "not-there-yet" } });
-  await expect(pending).toBeVisible();
+  const bubbles = page.getByTestId("user-bubble");
+  await expect(bubbles).toHaveCount(2);
+  const sent = { text: "再补一个压测", at: Date.now() };
+  await app.setConnect({ connected: true, idle: true, pending: sent });
+  await expect(bubbles).toHaveCount(3);
+  await expect(bubbles.last()).toHaveText(sent.text);
+  // Not in the transcript yet: nothing to rewind to.
+  await expect(page.getByTestId("rewind-button")).toHaveCount(2);
+  await app.setConnect({ connected: true, idle: true, pending: { ...sent, uuid: "not-there-yet" } });
+  await expect(bubbles.last()).toHaveText(sent.text);
   expect(await app.posted()).toEqual([]);
-  await app.setConnect({ connected: true, pending: { uuid: "91d5-u1" } });
-  await expect(pending).toHaveCount(0);
+  await app.setConnect({ connected: true, idle: true, pending: { ...sent, uuid: "91d5-u1" } });
+  await expect(bubbles).toHaveCount(2);
   expect(await app.posted()).toEqual([{ type: "promptShown", nodeId: "91d5-u1" }]);
 });
 
-test("在 App 里，新 Session 的第一条提示词在进索引之前就占位，不报读不到", async ({ page }) => {
+test("在 App 里，先加载好的页面由 App 换上 Session", async ({ page }) => {
+  await inApp(page, "");
+  const contents = () =>
+    page.evaluate(() =>
+      (window as unknown as { __posted: { type: string }[] }).__posted.filter((m) => m.type === "content"),
+    );
+  expect(await contents()).toEqual([]);
+  await page.evaluate((id) => window.codeckPage!.open!(id, []), REDIS_ID);
+  await expect(page.getByTestId("user-bubble")).toHaveCount(2);
+  await expect.poll(contents).toEqual([{ type: "content", sessionId: REDIS_ID }]);
+});
+
+test("在 App 里，新 Session 的第一条提示词在进索引之前就显示，不报读不到", async ({ page }) => {
   const app = await inApp(page, "sessionId=00000000-0000-4000-8000-00000000dead");
   await app.setConnect({ connected: true, idle: true, unindexed: true });
-  await expect(page.getByTestId("transcript-new")).toBeVisible();
+  await expect(page.getByTestId("transcript")).toBeVisible();
   await expect(page.getByTestId("transcript-error")).toHaveCount(0);
-  await app.setConnect({ connected: true, unindexed: true, pending: {}, busy: true });
-  await expect(page.getByTestId("pending-prompt")).toBeVisible();
+  const pending = { text: "第一条", at: Date.now() };
+  await app.setConnect({ connected: true, unindexed: true, pending, busy: true });
+  await expect(page.getByTestId("user-bubble")).toHaveText("第一条");
+  // Indexed, its transcript still on its way: the message stays.
+  await app.setConnect({ connected: true, pending: { ...pending, uuid: "u" }, busy: true });
+  await expect(page.getByTestId("user-bubble")).toHaveText("第一条");
   await expect(page.getByTestId("progress")).toBeVisible();
 });

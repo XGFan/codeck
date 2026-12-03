@@ -1,7 +1,7 @@
 import { ArrowUp, ChevronDown, ChevronRight, Clock } from "lucide-react";
 import type { ReactNode } from "react";
 import { CopyButton } from "@/components/ui/copy-button";
-import { arrived, ForkButton, isFresh, RewindButton } from "@/features/connect";
+import { arrived, ForkButton, isFresh, RewindButton, SENT_PROMPT_NODE } from "@/features/connect";
 import type { BranchPoint, Node } from "@/ipc/bindings";
 import { stripAnsi } from "@/lib/ansi";
 import { cn } from "@/lib/cn";
@@ -75,7 +75,12 @@ export function UserPromptView({ node, body, branch }: { node: Node; body: UserB
       {/* Under the bubble, as in Codex: time, rewind, fork and copy on hover, the branch switcher at a branch head. */}
       <div
         data-testid="prompt-meta"
-        className={cn("flex items-center gap-1.5 text-[11.5px] text-secondary", fresh && "prompt-arrive-meta")}
+        className={cn(
+          "flex items-center gap-1.5 text-[11.5px] text-secondary",
+          fresh && "prompt-arrive-meta",
+          // Room for the buttons its own entry brings (`NATIVE_ACTION`).
+          node.id === SENT_PROMPT_NODE && "min-h-[30px]",
+        )}
       >
         {rewindable.has(node.id) && <RewindButton nodeId={node.id} />}
         {forkable.has(node.id) && <ForkButton sessionId={sessionId} nodeId={node.id} />}

@@ -6,6 +6,7 @@ import { OverlayScrollbar } from "@/components/OverlayScrollbar";
 import {
   ConnectTail,
   RewoundDivider,
+  SENT_PROMPT_NODE,
   useNativeConnect,
   useRewindView,
   useShownTranscript,
@@ -54,7 +55,9 @@ export function TranscriptView() {
   const unindexed = useUnindexed(error);
   // A link may name a Session the scan has not reached yet (just started, or the app launched by the link).
   const scanning = useIndexStatus().data?.phase === "scanning";
-  const inApp = useNativeConnect((s) => s.c != null);
+  // In the app a new Session has its list from the start: the first prompt sent is drawn into it and stays there.
+  const starting = useNativeConnect((s) => s.c != null && (s.c.unindexed || s.c.pending != null));
+  const empty = useMemo(() => emptyTranscript(sessionId ?? ""), [sessionId]);
   usePendingJump();
 
   if (!sessionId) {
@@ -67,19 +70,21 @@ export function TranscriptView() {
       </div>
     );
   }
-  if (unindexed && inApp && data?.sessionId !== sessionId) {
-    // The app says 「新 Session」 over this page until the first prompt goes out: that one shows where it will stay.
+  const shown = data?.sessionId === sessionId ? data : starting ? empty : null;
+  if (shown) {
     return (
-      <div
-        data-testid="transcript-new"
-        className="flex-1 px-6"
-        style={{ paddingTop: "calc(var(--transcript-top, 0px) + 2px)" }}
-      >
-        <ConnectTail promptIds={NO_PROMPTS} />
-      </div>
+      <TranscriptList
+        key={sessionId}
+        transcript={shown}
+        ready={shown === data && !isPlaceholderData}
+        scope={MAIN_SCOPE}
+        follow
+        haaTasks={detail?.summary.id === sessionId ? detail.haaTasks : undefined}
+        testId="transcript"
+      />
     );
   }
-  if (unindexed && data?.sessionId !== sessionId) {
+  if (unindexed) {
     return (
       <div
         data-testid="transcript-new"
@@ -90,7 +95,7 @@ export function TranscriptView() {
       </div>
     );
   }
-  if (scanning && isNotFound(error) && data?.sessionId !== sessionId) {
+  if (scanning && isNotFound(error)) {
     return (
       <div
         data-testid="transcript-scanning"
@@ -100,7 +105,7 @@ export function TranscriptView() {
       </div>
     );
   }
-  if (error && data?.sessionId !== sessionId) {
+  if (error) {
     const message = errorText(error);
     return (
       <div
@@ -113,21 +118,21 @@ export function TranscriptView() {
     );
   }
   // keepPreviousData may still hold the previous session's transcript while the new one loads.
-  if (!data || data.sessionId !== sessionId) {
-    return <div data-testid="transcript" className="flex-1" />;
-  }
-  return (
-    <TranscriptList
-      key={sessionId}
-      transcript={data}
-      ready={!isPlaceholderData}
-      scope={MAIN_SCOPE}
-      follow
-      haaTasks={detail?.summary.id === sessionId ? detail.haaTasks : undefined}
-      testId="transcript"
-    />
-  );
+  return <div data-testid="transcript" className="flex-1" />;
 }
+
+const emptyTranscript = (sessionId: string): Transcript => ({
+  sessionId,
+  scope: MAIN_SCOPE,
+  revision: 0,
+  nodes: [],
+  branchPoints: [],
+  hiddenCount: 0,
+  inherited: null,
+  subagents: [],
+  workflows: [],
+  orphanSubagentIds: [],
+});
 
 /**
  * A2/A4 pendingJump consumer: applies the target's branch choices / hidden flag / panel stack, then queues the
@@ -285,7 +290,7 @@ export function TranscriptList({
               const row = rows[v.index]!;
               // Rewound (conversation restored, no prompt since): dimmed under a divider, until the next prompt.
               const dimFrom = rewind?.dimFrom ?? null;
-              const rewound = dimFrom != null && v.index >= dimFrom;
+              const rewound = dimFrom != null && v.index >= dimFrom && row.key !== SENT_PROMPT_NODE;
               return (
                 <div
                   key={v.key}

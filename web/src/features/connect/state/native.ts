@@ -3,7 +3,7 @@
 // to the app, which asks and acts natively.
 import { create } from "zustand";
 import type { CodeCall, PendingText } from "./conn";
-import { markFresh } from "./pending";
+import type { SentPrompt } from "./sentPrompt";
 
 /** The app's Connect of the Session on the page, as much as the buttons need. */
 export interface NativeConnect {
@@ -29,8 +29,8 @@ export interface NativeConnect {
   progress: string | null;
   /** Connected and not in the index yet: its transcript appears with the first prompt. */
   unindexed: boolean;
-  /** A prompt just sent, until the page says it shows (`promptShown`); no `uuid` before ccrpc answers. */
-  pending: { uuid?: string } | null;
+  /** A prompt just sent, until the page says the transcript has it (`promptShown`). */
+  pending: SentPrompt | null;
 }
 
 // No `window` where the unit tests load this module.
@@ -59,10 +59,7 @@ export function installNativeConnect() {
   if (!app()) return;
   const page = (window.codeckPage ??= {} as NonNullable<Window["codeckPage"]>);
   page.setConnect = (value) => {
-    const c = { ...NONE, ...(value as Partial<NativeConnect>) };
-    const uuid = c.pending?.uuid;
-    if (uuid && uuid !== useNativeConnect.getState().c?.pending?.uuid) markFresh(uuid);
-    useNativeConnect.setState({ c });
+    useNativeConnect.setState({ c: { ...NONE, ...(value as Partial<NativeConnect>) } });
   };
 }
 

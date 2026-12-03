@@ -5,6 +5,10 @@ import Observation
 struct SentPrompt: Encodable, Equatable {
     /// Its transcript entry; nil until ccrpc answers.
     var uuid: String?
+    /// The page shows it as it will be in the transcript.
+    var text = ""
+    /// When it was sent, in ms.
+    var at = 0.0
 }
 
 /// The Host's Connects and `ccrpc ls` list, kept in step with its events. The Host holds the state; this only
@@ -324,7 +328,7 @@ final class ConnectStore {
             sentPrompts[c.conn] = nil
             return
         }
-        sentPrompts[c.conn] = SentPrompt(uuid: uuid)
+        sentPrompts[c.conn, default: SentPrompt()].uuid = uuid
         Task {
             // Indexed at once, not after the Host's watcher has waited for more changes.
             if let client, let id = c.sessionId {

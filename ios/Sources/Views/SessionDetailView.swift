@@ -108,8 +108,9 @@ struct SessionDetailView: View {
                 )
                 .id(model.generation)
                 .ignoresSafeArea()
-                .opacity(phase == .ready && !blank ? 1 : 0)
             }
+            // Not a transparent page: WebKit would not draw it.
+            if phase != .ready || blank { Palette.transcriptGround.ignoresSafeArea() }
             if blank {
                 ContentUnavailableView("新 Session", systemImage: "text.bubble", description: Text("发送第一条提示词后显示对话"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -118,7 +119,7 @@ struct SessionDetailView: View {
             }
             switch blank ? .ready : phase {
             case .loading:
-                ProgressView()
+                LateProgress()
             case .failed(let message):
                 TranscriptFailure(message: message, onRetry: reload)
             case .ready:

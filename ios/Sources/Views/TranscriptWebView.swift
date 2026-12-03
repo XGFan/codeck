@@ -77,70 +77,68 @@ struct TranscriptWebView: UIViewRepresentable {
 
     static let handlerName = "codeck"
 
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeCoordinator() -> Coordinator { TranscriptPages.shared.take(url, model: model) }
 
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        // Isolate WebKit cache/storage per WebView/Host generation.
-        config.websiteDataStore = .nonPersistent()
-        config.setURLSchemeHandler(context.coordinator.schemeHandler, forURLScheme: HostWebBridge.scheme)
-        config.userContentController.add(WeakHandler(context.coordinator), contentWorld: .page, name: Self.handlerName)
-        config.userContentController.addScriptMessageHandler(
-            WeakReplyHandler(context.coordinator.rpcHandler),
-            contentWorld: .page,
-            name: HostWebBridge.rpcHandlerName
-        )
-        config.allowsInlineMediaPlayback = true
-        let web = WKWebView(frame: .zero, configuration: config)
-        web.isOpaque = false
-        web.backgroundColor = .clear
-        web.scrollView.backgroundColor = .clear
-        web.scrollView.contentInsetAdjustmentBehavior = .never
-        web.allowsBackForwardNavigationGestures = false
-        web.navigationDelegate = context.coordinator
-        context.coordinator.attach(web)
-        // Beside the page's own handling of the touch: the app puts its keyboard away.
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.touched))
-        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.touched))
-        for g in [tap, pan] as [UIGestureRecognizer] {
-            g.cancelsTouchesInView = false
-            g.delegate = context.coordinator
-            web.addGestureRecognizer(g)
-        }
-        #if DEBUG
-        web.isInspectable = true
-        #endif
-        context.coordinator.load(web, url: url, token: reloadToken)
-        return web
+    func makeUIView(context: Context) -> Holder {
+        let page = context.coordinator
+        page.parent = self
+        page.appear(url, token: reloadToken)
+        return Holder(page.web)
     }
 
-    func updateUIView(_ web: WKWebView, context: Context) {
-        context.coordinator.parent = self
-        guard context.coordinator.boundGeneration == model.generation else {
+    func updateUIView(_: Holder, context: Context) {
+        let page = context.coordinator
+        page.parent = self
+        guard page.boundGeneration == model.generation else {
             // Host changed: revoke this WebView; SessionDetailView recreates a fresh one via `.id(model.generation)`.
-            context.coordinator.teardown()
+            page.teardown()
             return
         }
-        if context.coordinator.loadedURL != url || context.coordinator.loadedToken != reloadToken {
-            context.coordinator.load(web, url: url, token: reloadToken)
+        page.show(url, token: reloadToken)
+        page.writeInsets()
+        page.writeConnect()
+    }
+
+    static func dismantleUIView(_: Holder, coordinator: Coordinator) {
+        TranscriptPages.shared.leave(coordinator)
+    }
+
+    /// Fills itself with the page, which keeps its size while this has none yet: laid out at no width, it would lose
+    /// its place.
+    final class Holder: UIView {
+        private let web: WKWebView
+
+        init(_ web: WKWebView) {
+            self.web = web
+            super.init(frame: .zero)
+            web.accessibilityElementsHidden = false
+            addSubview(web)
         }
-        context.coordinator.writeInsets(web)
-        context.coordinator.writeConnect(web)
+
+        @available(*, unavailable)
+        required init?(coder _: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if web.superview === self, !bounds.isEmpty { web.frame = bounds }
+        }
     }
 
-    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
-        web.configuration.userContentController.removeScriptMessageHandler(forName: handlerName, contentWorld: .page)
-        web.configuration.userContentController.removeScriptMessageHandler(
-            forName: HostWebBridge.rpcHandlerName,
-            contentWorld: .page
-        )
-        coordinator.teardown()
-    }
-
+    /// A Transcript page: its web view and what is between it and the app. It outlives the view showing it, so a
+    /// Session opens in a page already loaded (`TranscriptPages`).
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, UIGestureRecognizerDelegate {
-        var parent: TranscriptWebView
+        /// The view showing it; nil while it is kept for later.
+        var parent: TranscriptWebView?
+        let model: HostModel
         let boundGeneration: Int
+        /// What the Host served when the page was made.
+        let build = TranscriptPages.shared.build
+        let web: WKWebView
+        /// What the page shows, or is about to: nil for one loaded ahead.
+        private(set) var target: URL?
+        /// There is something to see.
+        private(set) var shown = false
         var loadedURL: URL?
         var loadedToken = 0
         var readyFallback: Task<Void, Never>?
@@ -148,24 +146,29 @@ struct TranscriptWebView: UIViewRepresentable {
         let rpcHandler: HostRPCMessageHandler
         let eventBridge: TranscriptEventBridge
 
-        private weak var webView: WKWebView?
         private var activeNavigation: WKNavigation?
         private var startingLoad = false
         private var pendingNavID: String?
         private var pendingNavURL: URL?
         private var committedURL: URL?
+        /// The page takes `open` and `setConnect`.
         private var ready = false
         private var writtenInsets: [CGFloat]?
         private var writtenConnect: PageConnect?
 
-        init(parent: TranscriptWebView) {
-            let model = parent.model
+        init(model: HostModel) {
             let boundGen = model.generation
-            self.parent = parent
+            self.model = model
             self.boundGeneration = boundGen
             self.schemeHandler = HostSchemeHandler(model: model)
             self.rpcHandler = HostRPCMessageHandler(model: model)
-            var pushRef: ((String) -> Void)?
+            let config = WKWebViewConfiguration()
+            // Isolate WebKit cache/storage per WebView/Host generation.
+            config.websiteDataStore = .nonPersistent()
+            config.setURLSchemeHandler(schemeHandler, forURLScheme: HostWebBridge.scheme)
+            config.allowsInlineMediaPlayback = true
+            let web = WKWebView(frame: .zero, configuration: config)
+            self.web = web
             self.eventBridge = TranscriptEventBridge(
                 boundHostGeneration: boundGen,
                 currentHostGeneration: { [weak model] in model?.generation ?? -1 },
@@ -173,26 +176,43 @@ struct TranscriptWebView: UIViewRepresentable {
                     guard let model, model.generation == boundGen else { return {} }
                     return model.subscribeRawEvents(handler)
                 },
-                push: { text in
-                    pushRef?(text)
+                push: { [weak model, weak web] text in
+                    guard model?.generation == boundGen else { return }
+                    web?.callAsyncJavaScript(
+                        "window.codeckPage?.event?.(e)",
+                        arguments: ["e": text],
+                        in: nil,
+                        in: .page,
+                        completionHandler: nil
+                    )
                 }
             )
             super.init()
-            pushRef = { [weak self] text in
-                guard let self, self.parent.model.generation == self.boundGeneration else { return }
-                self.webView?.callAsyncJavaScript(
-                    "window.codeckPage?.event?.(e)",
-                    arguments: ["e": text],
-                    in: nil,
-                    in: .page,
-                    completionHandler: nil
-                )
+            rpcHandler.expectedWebView = web
+            let content = web.configuration.userContentController
+            content.add(WeakHandler(self), contentWorld: .page, name: TranscriptWebView.handlerName)
+            content.addScriptMessageHandler(
+                WeakReplyHandler(rpcHandler),
+                contentWorld: .page,
+                name: HostWebBridge.rpcHandlerName
+            )
+            web.isOpaque = false
+            web.backgroundColor = .clear
+            web.scrollView.backgroundColor = .clear
+            web.scrollView.contentInsetAdjustmentBehavior = .never
+            web.allowsBackForwardNavigationGestures = false
+            web.navigationDelegate = self
+            // Beside the page's own handling of the touch: the app puts its keyboard away.
+            let tap = UITapGestureRecognizer(target: self, action: #selector(touched))
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(touched))
+            for g in [tap, pan] as [UIGestureRecognizer] {
+                g.cancelsTouchesInView = false
+                g.delegate = self
+                web.addGestureRecognizer(g)
             }
-        }
-
-        func attach(_ web: WKWebView) {
-            self.webView = web
-            self.rpcHandler.expectedWebView = web
+            #if DEBUG
+            web.isInspectable = true
+            #endif
         }
 
         func teardown() {
@@ -206,14 +226,71 @@ struct TranscriptWebView: UIViewRepresentable {
             eventBridge.didStartNavigation()
         }
 
-        func load(_ web: WKWebView, url: URL, token: Int) {
-            guard parent.model.generation == boundGeneration else {
+        /// For good: nothing uses this page again.
+        func close() {
+            let content = web.configuration.userContentController
+            content.removeScriptMessageHandler(forName: TranscriptWebView.handlerName, contentWorld: .page)
+            content.removeScriptMessageHandler(forName: HostWebBridge.rpcHandlerName, contentWorld: .page)
+            parent = nil
+            web.removeFromSuperview()
+            teardown()
+        }
+
+        // MARK: What it shows
+
+        /// Loads the page without a Session, for the next one opened.
+        func loadAhead() {
+            load(HostWebBridge.emptyPageURL, token: 0)
+        }
+
+        /// A view begins to show it.
+        func appear(_ url: URL, token: Int) {
+            if loadedURL != nil { loadedToken = token }
+            eventBridge.resume()
+            show(url, token: token)
+            // Left with this conversation on it: there is something to see at once.
+            if shown { Task { parent?.onReady() } }
+        }
+
+        /// Shows `url`: in the page as it is when it can, else by loading it. A new `token` loads it again.
+        func show(_ url: URL, token: Int) {
+            guard boundGeneration == model.generation else { return teardown() }
+            if loadedURL == nil || loadedToken != token {
+                target = url
+                load(url, token: token)
+            } else if target != url {
+                target = url
+                shown = false
+                if ready { open(url) }
+            }
+        }
+
+        private func open(_ url: URL) {
+            let (sessionId, agents) = HostWebBridge.shown(by: url)
+            web.callAsyncJavaScript(
+                "const p = window.codeckPage; p?.open?.(id, agents); return p?.open != null",
+                arguments: ["id": sessionId, "agents": agents],
+                in: nil,
+                in: .page
+            ) { [weak self] result in
+                // An older Host's page takes the Session from its address only.
+                guard let self, self.target == url, (try? result.get()) as? Bool != true else { return }
+                self.load(url, token: self.loadedToken)
+            }
+            writeInsets(force: true)
+            writeConnect(force: true)
+            showAnyway()
+        }
+
+        private func load(_ url: URL, token: Int) {
+            guard model.generation == boundGeneration else {
                 teardown()
                 return
             }
             loadedURL = url
             loadedToken = token
             ready = false
+            shown = false
             committedURL = nil
             writtenInsets = nil
             writtenConnect = nil
@@ -235,8 +312,8 @@ struct TranscriptWebView: UIViewRepresentable {
         }
 
         /// Sets the page's two CSS variables when they changed; a new page starts without them (`force`).
-        func writeInsets(_ web: WKWebView, force: Bool = false) {
-            guard parent.model.generation == boundGeneration else { return }
+        func writeInsets(force: Bool = false) {
+            guard let parent, model.generation == boundGeneration else { return }
             let insets = [parent.bottomInset, parent.topInset].map { $0.rounded() }
             guard force || insets != writtenInsets else { return }
             writtenInsets = insets
@@ -248,33 +325,42 @@ struct TranscriptWebView: UIViewRepresentable {
 
         /// Tells the page what its 「回退」 and 「Fork」 buttons show, when that changed; a page takes it only once it
         /// said `ready` (it has `window.codeckPage` from then on), which writes it again (`force`).
-        func writeConnect(_ web: WKWebView, force: Bool = false) {
-            guard parent.model.generation == boundGeneration else { return }
+        func writeConnect(force: Bool = false) {
+            guard let parent, model.generation == boundGeneration else { return }
             guard force || parent.connect != writtenConnect, let json = try? JSONEncoder().encode(parent.connect) else { return }
             writtenConnect = parent.connect
             web.evaluateJavaScript("window.codeckPage?.setConnect(\(String(decoding: json, as: UTF8.self)))", completionHandler: nil)
         }
 
         @objc func touched(_ g: UIGestureRecognizer) {
-            if g.state == .ended || g.state == .began { parent.onTouch() }
+            if g.state == .ended || g.state == .began { parent?.onTouch() }
         }
 
         nonisolated func gestureRecognizer(_: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer) -> Bool {
             true
         }
 
-        private func markReady() {
-            guard parent.model.generation == boundGeneration, !ready else { return }
-            ready = true
+        private func markShown() {
+            guard let parent, model.generation == boundGeneration, !shown else { return }
+            shown = true
             readyFallback?.cancel()
             parent.onReady()
+        }
+
+        /// A page that does not say when there is something to see is shown after a while.
+        private func showAnyway() {
+            readyFallback?.cancel()
+            readyFallback = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.5))
+                guard !Task.isCancelled else { return }
+                self?.markShown()
+            }
         }
 
         // MARK: WKScriptMessageHandler
 
         func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
-            if let webView, message.webView !== webView { return }
-            guard parent.model.generation == boundGeneration else { return }
+            guard message.webView === web, model.generation == boundGeneration else { return }
             let frame = message.frameInfo
             guard HostWebBridge.isAllowedOrigin(
                 isMainFrame: frame.isMainFrame,
@@ -288,28 +374,31 @@ struct TranscriptWebView: UIViewRepresentable {
             case "ready":
                 // Only accept `ready` after `didCommit` for the current committed page URL.
                 guard eventBridge.pageDidReady(frameURL: frame.request.url) else { return }
-                if let web = message.webView {
-                    writeInsets(web, force: true)
-                    writeConnect(web, force: true)
-                }
-                markReady()
+                ready = true
+                guard parent != nil, let target else { return eventBridge.pause() }
+                if target != loadedURL { return open(target) }
+                writeInsets(force: true)
+                writeConnect(force: true)
+            case "content":
+                guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
+                if let target, body["sessionId"] as? String == HostWebBridge.shown(by: target).sessionId { markShown() }
             case "rewind":
                 guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
-                if let id = body["nodeId"] as? String { parent.onRewind(id) }
+                if let id = body["nodeId"] as? String { parent?.onRewind(id) }
             case "fork":
                 guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
-                if let id = body["nodeId"] as? String { parent.onFork(id) }
+                if let id = body["nodeId"] as? String { parent?.onFork(id) }
             case "promptShown":
                 guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
-                if let id = body["nodeId"] as? String { parent.model.connect.promptShown(id) }
+                if let id = body["nodeId"] as? String { model.connect.promptShown(id) }
             case "openAgent":
                 guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
                 if let stack = body["stack"] as? [String], let title = body["title"] as? String {
-                    parent.onOpenAgent(stack, title)
+                    parent?.onOpenAgent(stack, title)
                 }
             case "copyText":
                 guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
-                if let text = body["text"] as? String { parent.onCopy(text) }
+                if let text = body["text"] as? String { parent?.onCopy(text) }
             default: break
             }
         }
@@ -331,7 +420,7 @@ struct TranscriptWebView: UIViewRepresentable {
         }
 
         func webView(_ web: WKWebView, didCommit navigation: WKNavigation!) {
-            guard parent.model.generation == boundGeneration else {
+            guard model.generation == boundGeneration else {
                 teardown()
                 return
             }
@@ -346,16 +435,10 @@ struct TranscriptWebView: UIViewRepresentable {
         }
 
         func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
-            guard parent.model.generation == boundGeneration else { return }
+            guard model.generation == boundGeneration else { return }
             guard activeNavigation == nil || activeNavigation === navigation else { return }
-            writeInsets(web, force: true)
-            // A page that never posts `ready` is shown shortly after it loads, but does NOT start event pushing.
-            readyFallback?.cancel()
-            readyFallback = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1.5))
-                guard !Task.isCancelled else { return }
-                self?.markReady()
-            }
+            writeInsets(force: true)
+            showAnyway()
         }
 
         func webView(_: WKWebView, didFail _: WKNavigation!, withError error: Error) {
@@ -366,24 +449,28 @@ struct TranscriptWebView: UIViewRepresentable {
             fail(error)
         }
 
+        private func failed(_ message: String) {
+            if let parent { parent.onFailure(message) } else { TranscriptPages.shared.drop(self) }
+        }
+
         private func fail(_ error: Error) {
             if (error as NSError).code == NSURLErrorCancelled { return }
             readyFallback?.cancel()
             eventBridge.didStartNavigation()
             committedURL = nil
-            guard parent.model.generation == boundGeneration else { return }
-            parent.onFailure("Transcript 加载失败：\(error.localizedDescription)")
+            guard model.generation == boundGeneration else { return }
+            failed("Transcript 加载失败：\(error.localizedDescription)")
         }
 
         func webView(
             _: WKWebView,
             decidePolicyFor response: WKNavigationResponse
         ) async -> WKNavigationResponsePolicy {
-            guard parent.model.generation == boundGeneration else { return .cancel }
+            guard model.generation == boundGeneration else { return .cancel }
             if response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 400 {
                 eventBridge.didStartNavigation()
                 committedURL = nil
-                parent.onFailure("Host 没有返回 Transcript 页面（HTTP \(http.statusCode)）。")
+                failed("Host 没有返回 Transcript 页面（HTTP \(http.statusCode)）。")
                 return .cancel
             }
             return .allow
@@ -393,7 +480,7 @@ struct TranscriptWebView: UIViewRepresentable {
             _: WKWebView,
             decidePolicyFor action: WKNavigationAction
         ) async -> WKNavigationActionPolicy {
-            guard parent.model.generation == boundGeneration else { return .cancel }
+            guard model.generation == boundGeneration else { return .cancel }
             let decision = HostWebBridge.navigationDecision(
                 url: action.request.url,
                 isMainFrame: action.targetFrame?.isMainFrame ?? true,
@@ -410,10 +497,106 @@ struct TranscriptWebView: UIViewRepresentable {
             }
         }
 
-        func webViewWebContentProcessDidTerminate(_ web: WKWebView) {
-            guard parent.model.generation == boundGeneration else { return }
-            if let loadedURL { load(web, url: loadedURL, token: loadedToken) }
+        func webViewWebContentProcessDidTerminate(_: WKWebView) {
+            guard model.generation == boundGeneration else { return }
+            guard parent != nil, let url = target ?? loadedURL else { return TranscriptPages.shared.drop(self) }
+            load(url, token: loadedToken)
         }
+    }
+}
+
+/// The Transcript pages kept loaded, so opening a Session does not wait for WebKit to start one (over a second): one
+/// loaded ahead, with no Session yet, and the ones just left, as they were.
+@MainActor
+final class TranscriptPages {
+    static let shared = TranscriptPages()
+
+    /// The Host's `transcript.html`, which names the scripts: another one is another build.
+    fileprivate private(set) var build: Data?
+    private var ahead: TranscriptWebView.Coordinator?
+    /// The latest last.
+    private var left: [TranscriptWebView.Coordinator] = []
+    private static let leftMax = 2
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { TranscriptPages.shared.dropAll() }
+        }
+    }
+
+    /// The page to show `url` on; the next one is loaded once this one had its time.
+    func take(_ url: URL, model: HostModel) -> TranscriptWebView.Coordinator {
+        dropUnfit(model)
+        let page: TranscriptWebView.Coordinator
+        if let i = left.lastIndex(where: { $0.target == url }) {
+            page = left.remove(at: i)
+        } else {
+            page = ahead ?? TranscriptWebView.Coordinator(model: model)
+            ahead = nil
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            prepare(model)
+        }
+        return page
+    }
+
+    /// On every connect to the Host: pages of an older build go, and the next one is loaded.
+    func refresh(_ model: HostModel) async {
+        guard let client = model.client,
+              let (data, http) = try? await client.get(path: HostWebBridge.transcriptPath),
+              http.statusCode == 200
+        else { return }
+        build = data
+        dropUnfit(model)
+        prepare(model)
+    }
+
+    /// Loads a page for the next Session opened.
+    private func prepare(_ model: HostModel) {
+        guard ahead == nil, model.client != nil, !model.needsPairing else { return }
+        let page = TranscriptWebView.Coordinator(model: model)
+        ahead = page
+        // Under everything else: a page on no window draws nothing, and its first drawing takes long.
+        page.web.accessibilityElementsHidden = true
+        if let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first {
+            page.web.frame = window.bounds
+            window.insertSubview(page.web, at: 0)
+        }
+        page.loadAhead()
+    }
+
+    /// Its view went away.
+    func leave(_ page: TranscriptWebView.Coordinator) {
+        page.parent = nil
+        guard page.shown, fits(page, page.model) else { return page.close() }
+        page.eventBridge.pause()
+        for c in left where c.target == page.target { drop(c) }
+        left.append(page)
+        if left.count > Self.leftMax { drop(left[0]) }
+    }
+
+    func drop(_ page: TranscriptWebView.Coordinator) {
+        left.removeAll { $0 === page }
+        if ahead === page { ahead = nil }
+        page.close()
+    }
+
+    func dropAll() {
+        for c in left + [ahead].compactMap(\.self) { drop(c) }
+    }
+
+    private func dropUnfit(_ model: HostModel) {
+        for c in left + [ahead].compactMap(\.self) where !fits(c, model) { drop(c) }
+    }
+
+    /// Of this Host, and of the build it serves now (a page stays on screen through the Host's update).
+    private func fits(_ page: TranscriptWebView.Coordinator, _ model: HostModel) -> Bool {
+        page.model === model && page.boundGeneration == model.generation && page.build == build
     }
 }
 

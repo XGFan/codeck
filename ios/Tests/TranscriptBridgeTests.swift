@@ -695,6 +695,16 @@ final class TranscriptBridgeTests: XCTestCase {
         XCTAssertEqual(otherReceived, [msg2])
         unsubOther()
 
+        // Out of sight nothing is pushed; back on screen the page takes everything again.
+        bridge.pause()
+        model.emitRawEvent(msg2)
+        XCTAssertEqual(pushed.count, 3)
+        bridge.resume()
+        bridge.resume()
+        XCTAssertEqual(pushed.suffix(1), [HostWebBridge.syntheticHello])
+        XCTAssertEqual(pushed.count, 4)
+        pushed.removeLast()
+
         // Starting a provisional navigation stops pushing immediately and rejects `ready` until `didCommit`.
         bridge.didStartNavigation()
         model.emitRawEvent(#"{"event":"prices-changed-event","payload":null}"#)
@@ -725,6 +735,10 @@ final class TranscriptBridgeTests: XCTestCase {
         let base = HostWebBridge.transcriptURL(sessionId: "s1")
         let nav1URL = HostWebBridge.withNavID(base, navID: "nav-1")
         let nav2URL = HostWebBridge.withNavID(base, navID: "nav-2")
+        let agent = HostWebBridge.shown(by: HostWebBridge.transcriptURL(sessionId: "s1", agents: ["a", "b"]))
+        XCTAssertEqual(agent.sessionId, "s1")
+        XCTAssertEqual(agent.agents, ["a", "b"])
+        XCTAssertEqual(HostWebBridge.shown(by: HostWebBridge.emptyPageURL).sessionId, "")
         let replacedNavURL = HostWebBridge.withNavID(nav1URL, navID: "nav-2")
         XCTAssertEqual(HostWebBridge.navID(of: nav1URL), "nav-1")
         XCTAssertEqual(HostWebBridge.navID(of: nav2URL), "nav-2")

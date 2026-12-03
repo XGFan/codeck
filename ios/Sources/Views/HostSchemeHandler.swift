@@ -39,6 +39,18 @@ enum HostWebBridge {
         return c.url!
     }
 
+    /// The page with no Session yet.
+    static let emptyPageURL = URL(string: "\(scheme)://\(authority)\(transcriptPath)")!
+
+    /// What a `transcriptURL` shows.
+    static func shown(by url: URL) -> (sessionId: String, agents: [String]) {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return (
+            items.first { $0.name == "sessionId" }?.value ?? "",
+            items.filter { $0.name == "agent" }.compactMap(\.value)
+        )
+    }
+
     /// Appends (or replaces) a per-navigation `nav=<navID>` query item so reloading the same
     /// logical URL produces a distinct document URL for `ready` and message matching.
     static func withNavID(_ url: URL, navID: String = UUID().uuidString) -> URL {
@@ -478,8 +490,24 @@ final class TranscriptEventBridge {
             return false
         }
         ready = true
+        start()
+        return true
+    }
+
+    /// The page is out of sight: nothing is forwarded until `resume`.
+    func pause() {
+        unsubscribe?()
+        unsubscribe = nil
+    }
+
+    func resume() {
+        if ready, unsubscribe == nil { start() }
+    }
+
+    private func start() {
         let pageGen = pageGeneration
-        // Push a synthetic hello first so the page runs its initial resync after mounting subscriptions.
+        // Push a synthetic hello first so the page runs its initial resync after mounting subscriptions (and takes
+        // what it missed while paused).
         push(HostWebBridge.syntheticHello)
         unsubscribe = subscribe { [weak self] text in
             guard let self else { return }
@@ -492,7 +520,6 @@ final class TranscriptEventBridge {
             }
             self.push(text)
         }
-        return true
     }
 
     /// Stops forwarding events and invalidates the current page generation.

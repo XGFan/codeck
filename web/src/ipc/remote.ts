@@ -6,6 +6,8 @@ declare global {
     codeckPage?: {
       event?: (text: string) => void;
       setConnect(c: unknown): void;
+      /** Shows this Session (or the last of `agents`, a Subagent Run and the runs it was launched inside). */
+      open?: (sessionId: string, agents: string[]) => void;
     };
     webkit?: {
       messageHandlers?: {

@@ -54,11 +54,13 @@ struct SessionListView: View {
                 Button("好", role: .cancel) {}
             }
             .onChange(of: model.generation) { _, _ in
+                TranscriptPages.shared.dropAll()
                 creating = false
                 path = NavigationPath()
             }
             .onChange(of: model.needsPairing) { _, needsPairing in
                 if PairingPresentation.shouldReturnToSessionList(needsPairing: needsPairing) {
+                    TranscriptPages.shared.dropAll()
                     creating = false
                     path = NavigationPath()
                 }
@@ -70,6 +72,9 @@ struct SessionListView: View {
                     }
                 }
             }
+        }
+        .task(id: model.hasLoaded ? [model.generation, model.resyncGeneration] : []) {
+            if model.hasLoaded { await TranscriptPages.shared.refresh(model) }
         }
         // On the stack, not on the list: the list's tasks do not run while a Session page covers it.
         .task(id: model.sessionOpenRequest.map { "\($0)|\(model.hasLoaded)" }) { await openRequestedSession() }

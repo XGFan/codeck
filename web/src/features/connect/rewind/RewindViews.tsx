@@ -11,6 +11,7 @@ import { MAIN_SCOPE, selectOverlayOpen, useUi } from "@/state/ui";
 import { withCodeCalls } from "../state/codeCalls";
 import type { CodeCall, ConnState, PendingText } from "../state/conn";
 import { withPendingTexts } from "../state/pendingTexts";
+import { withSentPrompt } from "../state/sentPrompt";
 import { askApp, NATIVE_ACTION, type NativeConnect, useNativeConnect } from "../state/native";
 import { NoticeCard } from "../Notice";
 import { mainLinePrompts, rewindable, rewoundLabel } from "./rewind";
@@ -86,7 +87,8 @@ const NO_TEXTS: PendingText[] = [];
 /**
  * The main transcript as shown: the prompts taken back (Esc before any reply, by the uuid ccrpc reported) hidden.
  * And (Code Mode) with the calls the running code made that the transcript does not have yet (`state/codeCalls.ts`),
- * and at its end the text the terminal showed that it does not have yet (`state/pendingTexts.ts`).
+ * and at its end, on the phone, the prompt just sent (`state/sentPrompt.ts`), then the text the terminal showed that it
+ * does not have yet (`state/pendingTexts.ts`).
  */
 export function useShownTranscript(transcript: Transcript, main: boolean): Transcript {
   const sessionId = main ? transcript.sessionId : null;
@@ -102,11 +104,14 @@ export function useShownTranscript(transcript: Transcript, main: boolean): Trans
     () => withCodeCalls(hideNodes(transcript.nodes, ids), calls),
     [transcript.nodes, ids, calls],
   );
+  // Not the object: each thing the app says brings a new one.
+  const { uuid, text = "", at = 0 } = (main && native?.pending) || {};
+  const withSent = useMemo(() => withSentPrompt(withCalls, { uuid, text, at }), [withCalls, uuid, text, at]);
   // Texts come every few lines shown: only they are added again.
   return useMemo(() => {
-    const nodes = withPendingTexts(withCalls, texts);
+    const nodes = withPendingTexts(withSent, texts);
     return nodes === transcript.nodes ? transcript : { ...transcript, nodes };
-  }, [transcript, withCalls, texts]);
+  }, [transcript, withSent, texts]);
 }
 
 /** 「回退」 under a Main Line prompt: on hover, always while picking; only while the Session is idle. */

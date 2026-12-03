@@ -44,6 +44,7 @@ export { QuestionForm } from "./requests/QuestionForm";
 export { RewindButton, RewoundDivider, useRewindView, useShownTranscript, type RewindView } from "./rewind/RewindViews";
 export { ForkButton, ForkMenuItem, ForkPending } from "./rewind/ForkViews";
 export { installNativeConnect, openAgentInApp, useNativeConnect } from "./state/native";
+export { SENT_PROMPT_NODE } from "./state/sentPrompt";
 export { CcrpcSettings } from "./Settings";
 export { connFor, isLive, lsEntryFor, useConnect } from "./state/store";
 
@@ -404,7 +405,7 @@ export function ConnectTail({ promptIds }: { promptIds?: ReadonlySet<string> }) 
   if (!c) {
     return (
       <>
-        {native?.pending && promptIds && <NativePendingPrompt uuid={native.pending.uuid} promptIds={promptIds} />}
+        {native?.pending && promptIds && <NativeSentPrompt {...native.pending} promptIds={promptIds} />}
         {native?.busy && <Progress text={native.progress} />}
       </>
     );
@@ -446,15 +447,17 @@ function PendingPrompt({ c, promptIds }: { c: ConnState; promptIds: ReadonlySet<
   return shown ? null : <PendingBubble />;
 }
 
-/** The same on the phone, where the app keeps the prompt sent until told that it shows. */
-function NativePendingPrompt({ uuid, promptIds }: { uuid: string | undefined; promptIds: ReadonlySet<string> }) {
+/**
+ * The prompt sent on the phone is in the transcript from the start (`withSentPrompt`): the view goes to it, and the app
+ * is told once its own entry is there.
+ */
+function NativeSentPrompt({ uuid, at, promptIds }: { uuid?: string; at: number; promptIds: ReadonlySet<string> }) {
   const shown = !!uuid && promptIds.has(uuid);
-  // Sent: to the end of the transcript, as on the desktop.
-  useEffect(() => scrollToBottom(), []);
+  useEffect(() => scrollToBottom(), [at]);
   useEffect(() => {
     if (shown) askApp("promptShown", uuid);
   }, [shown, uuid]);
-  return shown ? null : <PendingBubble />;
+  return null;
 }
 
 function PendingBubble() {

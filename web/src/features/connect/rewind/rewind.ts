@@ -2,6 +2,7 @@
 // of the confirm card and the transcript's marker.
 import type { BranchPoint, Node } from "@/ipc/bindings";
 import type { RewindCode, RewindOption } from "@/ipc/protocol/ccrpc";
+import { SENT_PROMPT_NODE } from "../state/sentPrompt";
 
 /** The card's buttons, in this order (only those the confirm page offers). */
 export const REWIND_LABELS: Record<RewindOption, string> = {
@@ -51,7 +52,7 @@ export function mainLinePrompts(nodes: Node[], branchPoints: BranchPoint[]): { i
   for (const n of nodes) {
     if (offMain.has(n.id)) return { ids, wholeMain: false };
     // Hidden (shown with the hidden entries): a prompt taken back is not in the terminal's picker.
-    if (n.hidden) continue;
+    if (n.hidden || n.id === SENT_PROMPT_NODE) continue;
     // Typed prompts and slash / `!` commands the terminal's Rewind picker lists; not the local commands Claude Code
     // records as system entries (`/context`, `/rename`).
     if (n.body.kind !== "userPrompt") continue;
