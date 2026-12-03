@@ -28,12 +28,14 @@ enum HostWebBridge {
         case cancel
     }
 
-    static func transcriptURL(sessionId: String) -> URL {
+    /// `agents`: the Subagent Run to show instead of the conversation, after the runs it was launched inside.
+    static func transcriptURL(sessionId: String, agents: [String] = []) -> URL {
         var c = URLComponents()
         c.scheme = scheme
         c.host = authority
         c.path = transcriptPath
         c.queryItems = [URLQueryItem(name: "sessionId", value: sessionId)]
+            + agents.map { URLQueryItem(name: "agent", value: $0) }
         return c.url!
     }
 

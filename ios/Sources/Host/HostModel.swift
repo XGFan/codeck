@@ -57,8 +57,9 @@ final class HostModel {
     private(set) var client: HostClient?
     /// A Session a `codeck://session` link asked to open; the Session list takes it once the list has loaded.
     var sessionOpenRequest: String?
-    /// The Session last reported as on screen (`set_viewing`), and the report in flight: reports go out in order.
-    @ObservationIgnored private var viewing: String?
+    /// The page that last reported its Session as on screen (`set_viewing`), and the report in flight: reports go out
+    /// in order.
+    @ObservationIgnored private var viewing: UUID?
     @ObservationIgnored private var viewingReport: Task<Void, Never>?
     /// The Host's Connects and `ccrpc ls`.
     let connect = ConnectStore()
@@ -580,9 +581,9 @@ final class HostModel {
 
     /// Tells the Host which Session is on screen (nil: none), so it stops notifying about it. Each report waits for
     /// the one before it, so the Host gets the last one last. Failures are ignored.
-    func reportViewing(_ sessionId: String?) {
+    func reportViewing(_ sessionId: String?, page: UUID?) {
         guard let client, !needsPairing else { return }
-        viewing = sessionId
+        viewing = page
         let gen = generation
         let previous = viewingReport
         viewingReport = Task {
@@ -592,10 +593,10 @@ final class HostModel {
         }
     }
 
-    /// `sessionId`'s page went away: none is on screen, unless another page reported itself meanwhile (a page pushed
-    /// over this one appears before this one disappears).
-    func stopViewing(_ sessionId: String) {
-        if viewing == sessionId { reportViewing(nil) }
+    /// A page went away: no Session is on screen, unless another page reported itself meanwhile (a page pushed over
+    /// this one appears before this one disappears).
+    func stopViewing(page: UUID) {
+        if viewing == page { reportViewing(nil, page: nil) }
     }
 
     func project(of session: SessionSummary) -> ProjectSummary? { projects[session.projectId] }

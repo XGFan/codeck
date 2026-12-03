@@ -105,6 +105,19 @@ extension StartFlow {
         return out
     }
 
+    /// What 「新建 Session」 lists: the Projects added to the sidebar (all of them while none is); typing searches every
+    /// Project by name and path.
+    static func targets(sidebar: [SidebarProject]?, projects: [ProjectSummary], query: String) -> [Directory] {
+        let all = directories(sidebar: sidebar, projects: projects)
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            return all.filter { $0.name.localizedCaseInsensitiveContains(q) || $0.path.localizedCaseInsensitiveContains(q) }
+        }
+        let added = Set((sidebar ?? []).map(\.path))
+        let listed = all.filter { added.contains($0.path) }
+        return listed.isEmpty ? all : listed
+    }
+
     /// The directory typed, as `ccrpc_new` takes it: trimmed, without a trailing `/`.
     static func cwd(from typed: String) -> String {
         var s = typed.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1,4 +1,4 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { reveal } from "./helpers";
 import { unfoldAll } from "./unfold";
 
@@ -188,4 +188,71 @@ test("在 App 里，提示词下的「回退」「Fork」按 App 给的状态显
   await expect(page.getByTestId("rewound-divider")).toContainText("已回退到这里");
   await expect(page.getByTestId("rewind-button")).toHaveCount(1);
   await expect(metas.nth(0).getByTestId("rewind-button")).toBeEnabled();
+});
+
+/** The page in the app: what it posts is kept. */
+async function inApp(page: Page, query: string) {
+  await page.addInitScript(() => {
+    const posted: unknown[] = [];
+    Object.assign(window, {
+      __posted: posted,
+      webkit: { messageHandlers: { codeck: { postMessage: (m: unknown) => posted.push(m) } } },
+    });
+  });
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.goto(`/transcript.html?${query}`);
+  await expect(page.getByTestId("transcript-page")).toBeVisible();
+  return {
+    posted: () =>
+      page.evaluate(() =>
+        (window as unknown as { __posted: { type: string }[] }).__posted.filter((m) => m.type !== "ready"),
+      ),
+    setConnect: (c: Record<string, unknown>) => page.evaluate((c) => window.codeckPage!.setConnect(c), c),
+  };
+}
+
+test("在 App 里，点 Subagent 的「查看完整过程」交给 App 打开；它自己的一页显示完整过程，没有面包屑", async ({
+  page,
+}) => {
+  const app = await inApp(page, `sessionId=${RICH_ID}`);
+  await expect(page.getByTestId("prompt-meta").first()).toBeVisible();
+  await unfoldAll(page);
+  const open = page.getByRole("button", { name: "查看完整过程" }).first();
+  await reveal(page.getByTestId("transcript"), open);
+  await open.click();
+  const [m] = (await app.posted()) as unknown as { type: string; stack: string[]; title: string }[];
+  expect(m).toMatchObject({ type: "openAgent", stack: [expect.any(String)], title: expect.stringContaining(" · ") });
+  // This page stays on the conversation.
+  await expect(page.getByTestId("subagent-panel")).toHaveCount(0);
+
+  await page.goto(`/transcript.html?sessionId=${RICH_ID}&agent=${m!.stack[0]}`);
+  const panel = page.getByTestId("subagent-panel");
+  await expect(panel.getByTestId("panel-transcript").locator("[data-row]").first()).toBeVisible();
+  await expect(panel.getByTestId("panel-breadcrumb")).toBeHidden();
+  expect((await panel.boundingBox())!.width).toBe(393);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("在 App 里，刚发出的提示词先在末尾占位，对话里有了就去掉并告诉 App", async ({ page }) => {
+  const app = await inApp(page, `sessionId=${REDIS_ID}`);
+  await expect(page.getByTestId("prompt-meta")).toHaveCount(2);
+  const pending = page.getByTestId("pending-prompt");
+  await app.setConnect({ connected: true, pending: {} });
+  await expect(pending).toBeVisible();
+  await app.setConnect({ connected: true, pending: { uuid: "not-there-yet" } });
+  await expect(pending).toBeVisible();
+  expect(await app.posted()).toEqual([]);
+  await app.setConnect({ connected: true, pending: { uuid: "91d5-u1" } });
+  await expect(pending).toHaveCount(0);
+  expect(await app.posted()).toEqual([{ type: "promptShown", nodeId: "91d5-u1" }]);
+});
+
+test("在 App 里，新 Session 的第一条提示词在进索引之前就占位，不报读不到", async ({ page }) => {
+  const app = await inApp(page, "sessionId=00000000-0000-4000-8000-00000000dead");
+  await app.setConnect({ connected: true, idle: true, unindexed: true });
+  await expect(page.getByTestId("transcript-new")).toBeVisible();
+  await expect(page.getByTestId("transcript-error")).toHaveCount(0);
+  await app.setConnect({ connected: true, unindexed: true, pending: {}, busy: true });
+  await expect(page.getByTestId("pending-prompt")).toBeVisible();
+  await expect(page.getByTestId("progress")).toBeVisible();
 });

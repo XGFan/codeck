@@ -26,9 +26,16 @@ struct PageConnect: Encodable, Equatable {
     var busy = false
     /// What it is doing (Claude Code's spinner line), while busy.
     var progress: String?
+    /// Connected and not indexed yet: its transcript appears with the first prompt.
+    var unindexed = false
+    /// A prompt just sent: the page holds its place until the transcript has it.
+    var pending: SentPrompt?
 
     /// `c`: the Session's Connect while it takes commands.
-    static func of(_ c: ConnState?, rewinding: String?, rewound: CoDeck.Rewound?, fork: StartOffer, forking: Bool) -> PageConnect {
+    static func of(
+        _ c: ConnState?, rewinding: String?, rewound: CoDeck.Rewound?, fork: StartOffer, forking: Bool,
+        unindexed: Bool = false, pending: SentPrompt? = nil
+    ) -> PageConnect {
         PageConnect(
             connected: c != nil,
             idle: c?.state == .idle,
@@ -39,7 +46,9 @@ struct PageConnect: Encodable, Equatable {
             codeCalls: c?.codeCalls ?? [],
             pendingTexts: c?.pendingTexts ?? [],
             busy: c?.state == .busy,
-            progress: c?.state == .busy ? c?.progress.flatMap { $0.text ?? $0.verb } : nil
+            progress: c?.state == .busy ? c?.progress.flatMap { $0.text ?? $0.verb } : nil,
+            unindexed: unindexed,
+            pending: pending
         )
     }
 }
@@ -61,6 +70,8 @@ struct TranscriptWebView: UIViewRepresentable {
     var onRewind: (String) -> Void = { _ in }
     /// 「Fork」 was tapped under the prompt with this uuid.
     var onFork: (String) -> Void = { _ in }
+    /// A Subagent Run was opened: the runs it was launched inside, then itself, and its title.
+    var onOpenAgent: ([String], String) -> Void = { _, _ in }
     /// The page was tapped or dragged.
     var onTouch: () -> Void = {}
 
@@ -288,6 +299,14 @@ struct TranscriptWebView: UIViewRepresentable {
             case "fork":
                 guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
                 if let id = body["nodeId"] as? String { parent.onFork(id) }
+            case "promptShown":
+                guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
+                if let id = body["nodeId"] as? String { parent.model.connect.promptShown(id) }
+            case "openAgent":
+                guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
+                if let stack = body["stack"] as? [String], let title = body["title"] as? String {
+                    parent.onOpenAgent(stack, title)
+                }
             case "copyText":
                 guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
                 if let text = body["text"] as? String { parent.onCopy(text) }

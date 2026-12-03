@@ -29,6 +29,9 @@ final class TranscriptBridgeTests: XCTestCase {
             HostWebBridge.SchemeTarget(path: "/web/transcript.html", query: "")
         )
         XCTAssertEqual(
+            HostWebBridge.transcriptURL(sessionId: "s", agents: ["a1", "a2"]).query, "sessionId=s&agent=a1&agent=a2"
+        )
+        XCTAssertEqual(
             HostWebBridge.transcriptURL(sessionId: "abc-1").absoluteString,
             "codeck-web://host/web/transcript.html?sessionId=abc-1"
         )

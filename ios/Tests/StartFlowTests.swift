@@ -109,6 +109,20 @@ final class StartFlowTests: XCTestCase {
         XCTAssertEqual(StartFlow.cwd(from: "/"), "/")
     }
 
+    func testNewSessionListsAddedProjectsAndSearchesAll() {
+        let projects = [
+            ProjectSummary(id: "p1", path: "/w/codeck", displayName: "codeck", missing: false, lastActiveMs: 1),
+            ProjectSummary(id: "p2", path: "/w/toh", displayName: "toh", missing: false, lastActiveMs: 3),
+        ]
+        let paths = { (sidebar: [SidebarProject]?, q: String) in
+            StartFlow.targets(sidebar: sidebar, projects: projects, query: q).map(\.path)
+        }
+        XCTAssertEqual(paths([.init(path: "/w/codeck")], ""), ["/w/codeck"])
+        XCTAssertEqual(paths([.init(path: "/w/codeck")], " TOH "), ["/w/toh"])
+        XCTAssertEqual(paths([.init(path: "/w/codeck")], "/w/"), ["/w/codeck", "/w/toh"])
+        XCTAssertEqual(paths(nil, ""), ["/w/toh", "/w/codeck"])
+    }
+
     func testOnlyFullPathsCanStartASession() {
         XCTAssertNil(StartFlow.cwdProblem(""))
         XCTAssertNil(StartFlow.cwdProblem("  /work/app/ "))

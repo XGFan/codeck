@@ -3,6 +3,7 @@
 // to the app, which asks and acts natively.
 import { create } from "zustand";
 import type { CodeCall, PendingText } from "./conn";
+import { markFresh } from "./pending";
 
 /** The app's Connect of the Session on the page, as much as the buttons need. */
 export interface NativeConnect {
@@ -26,6 +27,10 @@ export interface NativeConnect {
   busy: boolean;
   /** What it is doing (Claude Code's spinner line), while busy. */
   progress: string | null;
+  /** Connected and not in the index yet: its transcript appears with the first prompt. */
+  unindexed: boolean;
+  /** A prompt just sent, until the page says it shows (`promptShown`); no `uuid` before ccrpc answers. */
+  pending: { uuid?: string } | null;
 }
 
 // No `window` where the unit tests load this module.
@@ -42,6 +47,8 @@ const NONE: NativeConnect = {
   pendingTexts: [],
   busy: false,
   progress: null,
+  unindexed: false,
+  pending: null,
 };
 
 /** `c` is null outside the app. */
@@ -51,11 +58,20 @@ export const useNativeConnect = create<{ c: NativeConnect | null }>(() => ({ c: 
 export function installNativeConnect() {
   if (!app()) return;
   const page = (window.codeckPage ??= {} as NonNullable<Window["codeckPage"]>);
-  page.setConnect = (c) => useNativeConnect.setState({ c: { ...NONE, ...(c as Partial<NativeConnect>) } });
+  page.setConnect = (value) => {
+    const c = { ...NONE, ...(value as Partial<NativeConnect>) };
+    const uuid = c.pending?.uuid;
+    if (uuid && uuid !== useNativeConnect.getState().c?.pending?.uuid) markFresh(uuid);
+    useNativeConnect.setState({ c });
+  };
 }
 
-/** 「回退」 or 「Fork」 was tapped under the prompt `nodeId`. */
-export const askApp = (type: "rewind" | "fork", nodeId: string) => app()?.postMessage({ type, nodeId });
+/** 「回退」 or 「Fork」 was tapped under the prompt `nodeId`, or the prompt just sent shows in the transcript. */
+export const askApp = (type: "rewind" | "fork" | "promptShown", nodeId: string) => app()?.postMessage({ type, nodeId });
+
+/** Opens a Subagent Run (the last of `stack`, inside the ones that launched it) as a page of the app's. */
+export const openAgentInApp = (stack: string[], title: string) =>
+  app()?.postMessage({ type: "openAgent", stack, title });
 
 /** A button under a prompt on the phone: always shown (nothing hovers), tall enough for a finger. */
 export const NATIVE_ACTION =

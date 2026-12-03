@@ -6,6 +6,9 @@ struct SessionDetailView: View {
     @Environment(HostModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var sessionId: String
+    private let openAgent: (AgentRoute) -> Void
+    /// Tells this page from others reporting what is on screen.
+    @State private var page = UUID()
     @State private var detail: SessionDetail?
     @State private var phase = Phase.loading
     @State private var reloadToken = 0
@@ -26,14 +29,21 @@ struct SessionDetailView: View {
         case failed(String)
     }
 
-    init(sessionId: String) {
+    init(sessionId: String, openAgent: @escaping (AgentRoute) -> Void) {
         _sessionId = State(initialValue: sessionId)
+        self.openAgent = openAgent
     }
 
     private var summary: SessionSummary? { model.session(id: sessionId) ?? detail?.summary }
 
     /// Started from here and not indexed yet: no transcript before its first prompt.
     private var unindexed: Bool { summary == nil && model.connect.conn(for: sessionId) != nil }
+
+    /// Nothing sent yet: there is no conversation to show.
+    private var blank: Bool {
+        guard unindexed, let c = model.connect.conn(for: sessionId) else { return false }
+        return model.connect.sentPrompts[c.conn] == nil && !c.isBusy && c.lastTurn == nil
+    }
 
     private var title: String { summary?.title ?? (unindexed ? "新 Session" : "Session") }
 
@@ -64,7 +74,9 @@ struct SessionDetailView: View {
             rewinding: c.flatMap { store.rewinding[$0.conn] },
             rewound: c.flatMap(store.rewound(of:)),
             fork: forkOffer,
-            forking: store.isForking(sessionId)
+            forking: store.isForking(sessionId),
+            unindexed: unindexed,
+            pending: c.flatMap { store.sentPrompts[$0.conn] }
         )
     }
 
@@ -77,12 +89,8 @@ struct SessionDetailView: View {
                 // Inside `ignoresSafeArea`: outside it this would be the area left by the safe areas and the keyboard.
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }, action: { screen = $0 })
                 .ignoresSafeArea()
-            if unindexed {
-                ContentUnavailableView("新 Session", systemImage: "text.bubble", description: Text("发送第一条提示词后显示对话"))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: hideKeyboard)
-            } else if let url = transcriptURL {
+            // Loaded for a new Session too, so its first prompt shows as soon as it is sent.
+            if let url = transcriptURL {
                 TranscriptWebView(
                     url: url,
                     reloadToken: reloadToken,
@@ -95,25 +103,24 @@ struct SessionDetailView: View {
                     connect: pageConnect,
                     onRewind: rewind,
                     onFork: { forkAt = $0 },
+                    onOpenAgent: { openAgent(AgentRoute(sessionId: sessionId, stack: $0, title: $1)) },
                     onTouch: hideKeyboard
                 )
                 .id(model.generation)
                 .ignoresSafeArea()
-                .opacity(phase == .ready ? 1 : 0)
+                .opacity(phase == .ready && !blank ? 1 : 0)
             }
-            switch unindexed ? .ready : phase {
+            if blank {
+                ContentUnavailableView("新 Session", systemImage: "text.bubble", description: Text("发送第一条提示词后显示对话"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: hideKeyboard)
+            }
+            switch blank ? .ready : phase {
             case .loading:
                 ProgressView()
             case .failed(let message):
-                ContentUnavailableView {
-                    Label("Transcript 加载失败", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(message)
-                } actions: {
-                    Button("重试", action: reload)
-                        .buttonStyle(PillButtonStyle(height: 50))
-                        .frame(width: 220)
-                }
+                TranscriptFailure(message: message, onRetry: reload)
             case .ready:
                 EmptyView()
             }
@@ -177,9 +184,9 @@ struct SessionDetailView: View {
         }
         .task(id: sessionId) { await loadDetail() }
         .onChange(of: unindexed) { was, now in
-            // Indexed after its first prompt: show its transcript.
+            // Indexed after its first prompt: the page refetches by itself.
             if was, !now {
-                reload()
+                if case .failed = phase { reload() } else { Task { await loadDetail() } }
                 reportViewing()
             }
         }
@@ -195,7 +202,7 @@ struct SessionDetailView: View {
         }
         .onDisappear {
             model.connect.pageClosed(sessionId)
-            model.stopViewing(sessionId)
+            model.stopViewing(page: page)
         }
         .onChange(of: sessionId) { old, new in
             model.connect.pageClosed(old)
@@ -222,7 +229,7 @@ struct SessionDetailView: View {
     /// A new Session has no Session ID yet; nothing to report until it is indexed.
     private func reportViewing() {
         guard scenePhase == .active, !unindexed else { return }
-        model.reportViewing(sessionId)
+        model.reportViewing(sessionId, page: page)
     }
 
     private var transcriptURL: URL? {

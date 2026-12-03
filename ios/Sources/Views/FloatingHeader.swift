@@ -25,6 +25,7 @@ struct HeaderStatus: Equatable {
 struct FloatingHeader<Trailing: View>: View {
     let title: String
     var status: HeaderStatus?
+    var backLabel = "返回 Session 列表"
     @ViewBuilder let trailing: Trailing
     @Environment(\.dismiss) private var dismiss
 
@@ -36,7 +37,7 @@ struct FloatingHeader<Trailing: View>: View {
                 Image(systemName: "chevron.left")
             }
             .buttonStyle(GlassCircleButtonStyle())
-            .accessibilityLabel("返回 Session 列表")
+            .accessibilityLabel(backLabel)
             VStack(spacing: 1) {
                 Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
                 if let status {

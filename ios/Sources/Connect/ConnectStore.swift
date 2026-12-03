@@ -1,6 +1,12 @@
 import Foundation
 import Observation
 
+/// A prompt sent that the transcript does not have yet.
+struct SentPrompt: Encodable, Equatable {
+    /// Its transcript entry; nil until ccrpc answers.
+    var uuid: String?
+}
+
 /// The Host's Connects and `ccrpc ls` list, kept in step with its events. The Host holds the state; this only
 /// mirrors it, sends commands, and remembers what is local to this app (errors shown, answers just sent).
 @MainActor
@@ -37,6 +43,8 @@ final class ConnectStore {
     /// A prompt for the input box of a Connect (a rewind or a Fork put it back into Claude Code's), by conn id, until
     /// the box takes it.
     var restoredPrompts: [String: String] = [:]
+    /// A prompt just sent, by conn id, until the Transcript page shows it.
+    var sentPrompts: [String: SentPrompt] = [:]
     /// Something to say briefly on a Connect's page, by conn id, until shown.
     var notes: [String: String] = [:]
     /// `/clear` and the like took the Connect of an open page to another Session: the new id, by the old one, until
@@ -76,6 +84,7 @@ final class ConnectStore {
         rewinding = [:]
         rewounds = [:]
         restoredPrompts = [:]
+        sentPrompts = [:]
         notes = [:]
     }
 
@@ -177,6 +186,7 @@ final class ConnectStore {
         forkCardsOpened.remove(conn)
         rewounds[conn] = nil
         restoredPrompts[conn] = nil
+        sentPrompts[conn] = nil
         notes[conn] = nil
         if let c = conns[conn], Self.endedByItself(c, ending: ending) {
             return
@@ -305,6 +315,30 @@ final class ConnectStore {
             if case .host(let c, _) = error as? HostError { code = c }
             return .failed(Self.text(error), code: code)
         }
+    }
+
+    /// ccrpc answered a prompt shown as sent: from now on it is known by its transcript entry. One that failed, or went
+    /// into Claude Code's queue, does not come into the transcript now.
+    func promptAnswered(_ c: ConnState, _ r: CommandResponse) {
+        guard r.success, r.data?["delivered_as"]?.stringValue != "queued", let uuid = r.data?["uuid"]?.stringValue else {
+            sentPrompts[c.conn] = nil
+            return
+        }
+        sentPrompts[c.conn] = SentPrompt(uuid: uuid)
+        Task {
+            // Indexed at once, not after the Host's watcher has waited for more changes.
+            if let client, let id = c.sessionId {
+                let _: JSONValue? = try? await client.call("sync_session", args: ["sessionId": id])
+            }
+            // Its entry may never be a prompt the page shows.
+            try? await Task.sleep(for: .seconds(20))
+            promptShown(uuid)
+        }
+    }
+
+    /// The Transcript page shows this prompt.
+    func promptShown(_ uuid: String) {
+        for (conn, p) in sentPrompts where p.uuid == uuid { sentPrompts[conn] = nil }
     }
 
     /// The slash commands available in `cwd`; nil when the Host cannot say (the text then goes as a prompt).

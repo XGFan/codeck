@@ -26,9 +26,11 @@ struct SessionListView: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索标题或 Project")
             .toolbar { toolbar }
             .navigationDestination(for: SessionRoute.self) { route in
-                SessionDetailView(sessionId: route.id)
+                // A link may put another Session where this page is: a page of its own, not this one's state.
+                SessionDetailView(sessionId: route.id, openAgent: { path.append($0) }).id(route)
             }
-            .navigationDestination(for: StartingRoute.self) { StartingView(route: $0) }
+            .navigationDestination(for: StartingRoute.self) { StartingView(route: $0, openAgent: { path.append($0) }) }
+            .navigationDestination(for: AgentRoute.self) { AgentView(route: $0, openAgent: { path.append($0) }) }
             .sheet(isPresented: $creating) {
                 let gen = model.generation
                 NewSessionSheet(hostGeneration: gen) { conn, cwd in
@@ -42,7 +44,6 @@ struct SessionListView: View {
                 model.connect.openRequest = nil
                 path.append(SessionRoute(id: request.sessionId))
             }
-            .task(id: model.sessionOpenRequest.map { "\($0)|\(model.hasLoaded)" }) { await openRequestedSession() }
             .alert(
                 openError ?? "",
                 isPresented: Binding(get: { openError != nil }, set: { if !$0 { openError = nil } })
@@ -67,9 +68,12 @@ struct SessionListView: View {
                 }
             }
         }
+        // On the stack, not on the list: the list's tasks do not run while a Session page covers it.
+        .task(id: model.sessionOpenRequest.map { "\($0)|\(model.hasLoaded)" }) { await openRequestedSession() }
     }
 
-    /// Opens the Session a `codeck://session` link named, once the list has loaded.
+    /// Opens the Session a `codeck://session` link named, once the list has loaded: in place of whatever is open, so
+    /// going back leads to the list. One already on screen stays as it is.
     private func openRequestedSession() async {
         guard let id = model.sessionOpenRequest, model.hasLoaded, let client = model.client else { return }
         let gen = model.generation
@@ -78,7 +82,9 @@ struct SessionListView: View {
         guard model.generation == gen, model.sessionOpenRequest == id else { return }
         model.sessionOpenRequest = nil
         if found {
-            path.append(SessionRoute(id: id))
+            guard model.connect.openPages[id] == nil else { return }
+            creating = false
+            path = NavigationPath([SessionRoute(id: id)])
         } else {
             openError = "找不到这个 Session。"
         }

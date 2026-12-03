@@ -3,7 +3,14 @@ import { ArrowDown } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
 import type { HaaTask, SubagentRun, Transcript, TranscriptScope } from "@/ipc/bindings";
 import { OverlayScrollbar } from "@/components/OverlayScrollbar";
-import { ConnectTail, RewoundDivider, useRewindView, useShownTranscript, useUnindexed } from "@/features/connect";
+import {
+  ConnectTail,
+  RewoundDivider,
+  useNativeConnect,
+  useRewindView,
+  useShownTranscript,
+  useUnindexed,
+} from "@/features/connect";
 import { cn } from "@/lib/cn";
 import { useCurrentTranscript, useIndexStatus, useSession } from "@/queries";
 import { MAIN_SCOPE, parseWorkerPanelId, useUi, workerPanelId } from "@/state/ui";
@@ -47,6 +54,7 @@ export function TranscriptView() {
   const unindexed = useUnindexed(error);
   // A link may name a Session the scan has not reached yet (just started, or the app launched by the link).
   const scanning = useIndexStatus().data?.phase === "scanning";
+  const inApp = useNativeConnect((s) => s.c != null);
   usePendingJump();
 
   if (!sessionId) {
@@ -56,6 +64,18 @@ export function TranscriptView() {
         className="flex flex-1 items-center justify-center text-[13px] text-secondary"
       >
         选择一个 Session 查看对话
+      </div>
+    );
+  }
+  if (unindexed && inApp && data?.sessionId !== sessionId) {
+    // The app says 「新 Session」 over this page until the first prompt goes out: that one shows where it will stay.
+    return (
+      <div
+        data-testid="transcript-new"
+        className="flex-1 px-6"
+        style={{ paddingTop: "calc(var(--transcript-top, 0px) + 2px)" }}
+      >
+        <ConnectTail promptIds={NO_PROMPTS} />
       </div>
     );
   }

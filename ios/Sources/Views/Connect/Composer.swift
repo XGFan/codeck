@@ -155,11 +155,15 @@ struct Composer<Footer: View>: View {
         }
         let cmd = Composer<EmptyView>.command(type: type, text: body, paths: paths)
         let (keptText, keptImages) = (text, images)
+        // A command may leave no prompt (a panel, a local command).
+        let shown = type == "prompt" && (!body.hasPrefix("/") || body.contains("\n") || !paths.isEmpty)
+        if shown { model.connect.sentPrompts[c.conn] = SentPrompt() }
         sending = true
         text = ""
         images = []
         let r = await model.connect.command(c.conn, .object(cmd))
         sending = false
+        if shown { model.connect.promptAnswered(c, r) }
         if r.success {
             sent += 1
             model.connect.setError(sessionId, nil)

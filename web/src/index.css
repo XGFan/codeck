@@ -248,6 +248,23 @@ body {
 .transcript-page [data-scope] {
   padding-top: var(--transcript-top, 0px);
 }
+/* A Subagent Run takes the whole page; in the app its header has the way back. */
+.transcript-page [data-testid="subagent-panel"] {
+  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding-top: var(--transcript-top, 0px);
+  border: 0;
+  box-shadow: none;
+  background: none;
+}
+.transcript-page [data-testid="subagent-panel"] [data-scope] {
+  padding-top: 0;
+}
+.transcript-page[data-app] [data-testid="panel-breadcrumb"] {
+  display: none;
+}
 .transcript-page pre,
 .transcript-page table {
   max-width: 100%;

@@ -11,7 +11,7 @@ import { runState } from "@/features/transcript/runState";
 import { useHaa } from "@/features/haa/store";
 import { isActiveWorker, shortModelName, workerBackend } from "@/features/haa/view";
 
-const crumbLabel = (run: SubagentRun | undefined, id: string) =>
+export const crumbLabel = (run: SubagentRun | undefined, id: string) =>
   run ? [run.agentType ?? run.name, run.description].filter(Boolean).join(" · ") || id : id;
 
 /** Right-side panel showing either the innermost Subagent Run or a haa Worker conversation from `panelStack`. */

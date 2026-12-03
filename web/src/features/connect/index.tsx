@@ -20,7 +20,8 @@ import type { LiveStatus } from "@/ipc/bindings";
 import { Composer } from "./composer/Composer";
 import type { ConnState } from "./state/conn";
 import type { QuestionEvent, TurnEndEvent } from "@/ipc/protocol/ccrpc";
-import { useNativeConnect } from "./state/native";
+import { scrollToBottom } from "@/features/transcript/nodes/scroll";
+import { askApp, useNativeConnect } from "./state/native";
 import { ErrorNotice, NoticeCard } from "./Notice";
 import { arrived, PENDING_MAX_MS } from "./state/pending";
 import { ownCard, Requests } from "./requests/Requests";
@@ -42,7 +43,7 @@ export { hasPreview, OptionPreview } from "./requests/OptionPreview";
 export { QuestionForm } from "./requests/QuestionForm";
 export { RewindButton, RewoundDivider, useRewindView, useShownTranscript, type RewindView } from "./rewind/RewindViews";
 export { ForkButton, ForkMenuItem, ForkPending } from "./rewind/ForkViews";
-export { installNativeConnect } from "./state/native";
+export { installNativeConnect, openAgentInApp, useNativeConnect } from "./state/native";
 export { CcrpcSettings } from "./Settings";
 export { connFor, isLive, lsEntryFor, useConnect } from "./state/store";
 
@@ -202,7 +203,9 @@ export function useUnindexed(error: unknown): boolean {
     const c = connFor(s, sessionId);
     return !!c && isNewUnprompted(c);
   });
-  return fresh || (known && isNotFound(error));
+  // On the phone the app knows.
+  const native = useNativeConnect((s) => s.c?.unindexed ?? false);
+  return fresh || ((known || native) && isNotFound(error));
 }
 
 /**
@@ -396,9 +399,16 @@ function SessionExited({ c }: { c: ConnState }) {
 export function ConnectTail({ promptIds }: { promptIds?: ReadonlySet<string> }) {
   const sessionId = useUi((s) => s.sessionId);
   const c = useConnect((s) => connFor(s, sessionId));
-  // On the phone the app holds the Connect and says whether it works.
+  // On the phone the app holds the Connect: it says whether it works, and what was just sent.
   const native = useNativeConnect((s) => s.c);
-  if (!c) return native?.busy ? <Progress text={native.progress} /> : null;
+  if (!c) {
+    return (
+      <>
+        {native?.pending && promptIds && <NativePendingPrompt uuid={native.pending.uuid} promptIds={promptIds} />}
+        {native?.busy && <Progress text={native.progress} />}
+      </>
+    );
+  }
   if (c.procExit && !c.sessionExited) return null;
   return (
     <>
@@ -433,7 +443,21 @@ function PendingPrompt({ c, promptIds }: { c: ConnState; promptIds: ReadonlySet<
     }, PENDING_MAX_MS);
     return () => window.clearTimeout(t);
   }, [p.uuid, conn, setPending]);
-  if (shown) return null;
+  return shown ? null : <PendingBubble />;
+}
+
+/** The same on the phone, where the app keeps the prompt sent until told that it shows. */
+function NativePendingPrompt({ uuid, promptIds }: { uuid: string | undefined; promptIds: ReadonlySet<string> }) {
+  const shown = !!uuid && promptIds.has(uuid);
+  // Sent: to the end of the transcript, as on the desktop.
+  useEffect(() => scrollToBottom(), []);
+  useEffect(() => {
+    if (shown) askApp("promptShown", uuid);
+  }, [shown, uuid]);
+  return shown ? null : <PendingBubble />;
+}
+
+function PendingBubble() {
   return (
     <div data-testid="pending-prompt" className="flex flex-col items-end gap-1 pt-[18px]">
       <div

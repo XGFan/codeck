@@ -240,7 +240,7 @@ final class RewindTests: XCTestCase {
         encoder.outputFormatting = .sortedKeys
         XCTAssertEqual(
             String(decoding: try! encoder.encode(busy), as: UTF8.self),
-            #"{"busy":true,"canFork":true,"codeCalls":[],"connected":true,"forking":true,"idle":false,"pendingTexts":[]}"#
+            #"{"busy":true,"canFork":true,"codeCalls":[],"connected":true,"forking":true,"idle":false,"pendingTexts":[],"unindexed":false}"#
         )
         // Working: what it is doing, for the progress line at the end of the conversation (the verb when no text).
         c.state = .busy
@@ -263,6 +263,26 @@ final class RewindTests: XCTestCase {
         c.pendingTexts = [["messageId": "m1", "text": "Plan:\n"]]
         let shown = PageConnect.of(c, rewinding: nil, rewound: nil, fork: .hidden, forking: false)
         XCTAssertEqual(shown.pendingTexts.first?["text"], .string("Plan:\n"))
+    }
+
+    func testAPromptSentIsKeptUntilThePageShowsIt() {
+        let store = ConnectStore()
+        let c = ConnState(conn: "c1")
+        let answer = { (data: JSONValue) in CommandResponse(command: "prompt", success: true, data: data, error: nil) }
+        store.sentPrompts["c1"] = SentPrompt()
+        store.promptAnswered(c, answer(["delivered_as": "prompt", "uuid": "u1"]))
+        XCTAssertEqual(store.sentPrompts["c1"], SentPrompt(uuid: "u1"))
+        store.promptShown("u0")
+        XCTAssertEqual(store.sentPrompts["c1"], SentPrompt(uuid: "u1"))
+        store.promptShown("u1")
+        XCTAssertNil(store.sentPrompts["c1"])
+        // Into Claude Code's queue, or not sent at all: nothing comes into the transcript now.
+        store.sentPrompts["c1"] = SentPrompt()
+        store.promptAnswered(c, answer(["delivered_as": "queued", "uuid": "u2"]))
+        XCTAssertNil(store.sentPrompts["c1"])
+        store.sentPrompts["c1"] = SentPrompt()
+        store.promptAnswered(c, .failed("连不上 Host"))
+        XCTAssertNil(store.sentPrompts["c1"])
     }
 
     func testTheRewoundMarkEndsWithItsSessionOrConnect() {

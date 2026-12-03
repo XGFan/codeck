@@ -45,6 +45,7 @@
 		B01B4E83E5F20E9804AA7E17 /* RelativeTimeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB20BFCAD7AB4EE656952F61 /* RelativeTimeTests.swift */; };
 		B3DFB6219D044186E42EB1AB /* Project.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84BF9B8CBEE42F801BF476E4 /* Project.swift */; };
 		B59A7667F69CD08C5033B492 /* RequestPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22FACA7A2E2AD6560FED8D7D /* RequestPanel.swift */; };
+		B65D78B415F3B79A162DE0B8 /* AgentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE9D039D4225300E03D20F31 /* AgentView.swift */; };
 		B8113637D035BB1C3B3D7F86 /* Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B3A8451752F4BB45C132619 /* Session.swift */; };
 		BE460F907B40877D45AFE9BE /* RelativeTime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0341A600DEC7096DEE8E6038 /* RelativeTime.swift */; };
 		BF816CAC50F7DE0DFD2ABE60 /* SessionListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 426363E591C7CE4F384DCB16 /* SessionListView.swift */; };
@@ -123,6 +124,7 @@
 		ABF4984C94385CD578038FDA /* SessionRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionRow.swift; sourceTree = "<group>"; };
 		B1247D6DAC8CD2C9CB91CABF /* ConnectBarSlot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectBarSlot.swift; sourceTree = "<group>"; };
 		BDC28B44B483AAE488BC4B91 /* FloatingHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingHeader.swift; sourceTree = "<group>"; };
+		BE9D039D4225300E03D20F31 /* AgentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentView.swift; sourceTree = "<group>"; };
 		C5BC876F88367B5C3A25016A /* Composer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Composer.swift; sourceTree = "<group>"; };
 		C79F1256815348AAE120A702 /* PairingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingLink.swift; sourceTree = "<group>"; };
 		C8195217CFB4E4A08344A079 /* HostModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostModel.swift; sourceTree = "<group>"; };
@@ -227,6 +229,7 @@
 		942DF37D65D99A89C56101BF /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				BE9D039D4225300E03D20F31 /* AgentView.swift */,
 				B1247D6DAC8CD2C9CB91CABF /* ConnectBarSlot.swift */,
 				BDC28B44B483AAE488BC4B91 /* FloatingHeader.swift */,
 				0C7FBC29DA188FF58022DCE2 /* HostSchemeHandler.swift */,
@@ -422,6 +425,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B65D78B415F3B79A162DE0B8 /* AgentView.swift in Sources */,
 				EDA3EF5BAAFC38CD1989DC81 /* CoDeckApp.swift in Sources */,
 				27047514635C00E1C2D9B284 /* Composer.swift in Sources */,
 				9F637D86EF2A501C9DAA44FC /* ConnRequest.swift in Sources */,
