@@ -20,6 +20,8 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
+use tower_http::CompressionLevel;
+use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -352,7 +354,9 @@ pub fn router_with_pair_timeout(ctx: Ctx, subnet: Subnet, pair_timeout: Duration
         .merge(
             Router::new()
                 .route("/v1/rpc", post(rpc))
-                .layer(DefaultBodyLimit::max(BODY_LIMIT)),
+                .layer(DefaultBodyLimit::max(BODY_LIMIT))
+                // A long Transcript is a few MB of JSON, a third of it compressed.
+                .layer(CompressionLayer::new().quality(CompressionLevel::Fastest)),
         )
         .route("/v1/events", get(events))
         .nest_service("/web", web(&ctx.web_dir));

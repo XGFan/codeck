@@ -1,7 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { api } from "@/ipc";
 import type { HaaWorkerRef, TranscriptRequest } from "@/ipc/bindings";
-import { queryKeys } from "@/queries";
+import { loadTranscript, queryKeys } from "@/queries";
 import { MAIN_SCOPE, useUi } from "@/state/ui";
 import { launchTarget } from "@/features/transcript/haaTasks";
 
@@ -18,7 +17,7 @@ export async function openWorkerLaunch(qc: QueryClient, ownerId: string, w: HaaW
   const req: TranscriptRequest = { sessionId: ownerId, scope: MAIN_SCOPE, branchChoices: [], includeHidden: false };
   let target: ReturnType<typeof launchTarget> = null;
   try {
-    const t = await qc.fetchQuery({ queryKey: queryKeys.transcript(req), queryFn: () => api.getTranscript(req) });
+    const t = await qc.fetchQuery({ queryKey: queryKeys.transcript(req), queryFn: () => loadTranscript(qc, req) });
     target = launchTarget(t.nodes, w.startedMs);
   } catch {
     target = null;

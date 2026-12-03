@@ -27,6 +27,7 @@ import type {
   ToolCall,
   ToolDetail,
   Transcript,
+  TranscriptChanges,
   TranscriptRequest,
   TranscriptScope,
 } from "@/ipc/bindings";
@@ -294,6 +295,29 @@ function buildTranscript(req: {
     subagents: isRich ? richSubagents : [],
     workflows: isRich ? richWorkflows : [],
     orphanSubagentIds: isRich ? ["ag-orphan"] : [],
+  };
+}
+
+/** What `getTranscript` and `getTranscriptChanges` answered with, by request and revision. */
+const served = new Map<string, Transcript>();
+
+function serveTranscript(req: TranscriptRequest): Transcript {
+  const t = buildTranscript(req);
+  served.set(JSON.stringify([req, t.revision]), t);
+  return t;
+}
+
+function transcriptChanges(req: TranscriptRequest, since: number): TranscriptChanges | null {
+  const base = served.get(JSON.stringify([req, since]));
+  if (!base) return null;
+  const { nodes, ...rest } = serveTranscript(req);
+  const cut = nodes.findIndex((n, i) => n.id !== base.nodes[i]?.id);
+  const keep = cut < 0 ? nodes.length : cut;
+  return {
+    ...rest,
+    keep,
+    changed: nodes.slice(0, keep).flatMap((n, i): [number, Node][] => (n === base.nodes[i] ? [] : [[i, n]])),
+    added: nodes.slice(keep),
   };
 }
 
@@ -694,7 +718,8 @@ export function createMockApi(): Api {
       }),
     listSessions: (q) => later(() => listSessions(q)),
     getSession: (id) => later(() => sessionDetail(id)),
-    getTranscript: (req: TranscriptRequest) => later(() => buildTranscript(req)),
+    getTranscript: (req: TranscriptRequest) => later(() => serveTranscript(req)),
+    getTranscriptChanges: (req, since) => later(() => transcriptChanges(req, since)),
     getToolDetail: (req) => later(() => toolDetail(req.sessionId, req.toolUseId, req.part)),
     getImage: (req) => later(() => ({ mediaType: req.image.mediaType, dataBase64: TINY_PNG_BASE64 })),
     search: (req) =>

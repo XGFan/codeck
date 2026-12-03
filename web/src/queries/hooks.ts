@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/ipc";
 import type {
   FindRequest,
@@ -7,9 +7,11 @@ import type {
   SessionQuery,
   StatsRequest,
   ToolDetailRequest,
+  Transcript,
   TranscriptRequest,
 } from "@/ipc/bindings";
 import { MAIN_SCOPE, useUi } from "@/state/ui";
+import { applyChanges } from "./transcript";
 
 export const queryKeys = {
   appInfo: ["appInfo"] as const,
@@ -88,14 +90,23 @@ export const useSession = (sessionId: string | null) =>
  */
 const TRANSCRIPT_GC_MS = 10_000;
 
-export const useTranscript = (req: TranscriptRequest | null) =>
-  useQuery({
+/** What changed since the one already here; the whole Transcript when there is none, or the Host forgot it (ADR-0022). */
+export async function loadTranscript(qc: QueryClient, req: TranscriptRequest): Promise<Transcript> {
+  const have = qc.getQueryData<Transcript>(queryKeys.transcript(req));
+  const changes = have ? await api.getTranscriptChanges(req, have.revision) : null;
+  return have && changes ? applyChanges(have, changes) : api.getTranscript(req);
+}
+
+export function useTranscript(req: TranscriptRequest | null) {
+  const qc = useQueryClient();
+  return useQuery({
     queryKey: req ? queryKeys.transcript(req) : ["transcript", null],
-    queryFn: () => api.getTranscript(req!),
+    queryFn: () => loadTranscript(qc, req!),
     enabled: req != null,
     placeholderData: keepPreviousData,
     gcTime: TRANSCRIPT_GC_MS,
   });
+}
 
 /** Transcript of the open session using the scope / branch / hidden state from the UI store. */
 export function useCurrentTranscript() {

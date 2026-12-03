@@ -400,11 +400,8 @@ final class HostRPCMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
                 if http.statusCode == 401 {
                     self.onUnauthorized()
                 }
-                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    replyHandler(obj, nil)
-                } else {
-                    replyHandler(Self.httpErrorReply, nil)
-                }
+                // As text, for the page to parse: a long Transcript is a few MB, and this is the main thread.
+                replyHandler(String(decoding: data, as: UTF8.self), nil)
             } catch {
                 guard let self, self.currentGeneration() == self.boundGeneration else {
                     replyHandler(Self.hostChangedReply, nil)

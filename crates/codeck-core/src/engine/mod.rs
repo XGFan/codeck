@@ -12,6 +12,7 @@
 //!
 //! Source files are only ever opened with `File::open` (read-only, ADR-0002).
 
+mod changes;
 mod session_cache;
 mod sync;
 
@@ -36,10 +37,11 @@ use crate::model::{
     ImageRequest, IndexPhase, IndexStatus, JumpRequest, JumpTarget, LiveChanged, LiveEntry,
     LiveState, ProjectSummary, SearchRequest, SearchResponse, SessionDetail, SessionQuery,
     SessionSummary, SourceFile, Stats, StatsRequest, TokenTotals, ToolDetail, ToolDetailRequest,
-    Transcript, TranscriptRequest, TranscriptScope,
+    Transcript, TranscriptChanges, TranscriptRequest, TranscriptScope,
 };
 use crate::paths::{index_db_path, prices_cache_path, projects_dir, sessions_dir};
 use crate::{diag, haa, search, stats};
+use changes::Fingerprint;
 use session_cache::{CachedSession, FileState, Lru};
 use sync::SyncScope;
 
@@ -47,6 +49,9 @@ use sync::SyncScope;
 const SESSION_CACHE_CAP: usize = 4;
 /// Parsed Subagent Run files kept for the Subagent scope.
 const AGENT_CACHE_CAP: usize = 4;
+/// Transcripts clients may still have, as fingerprints (tens of KB for a long one). A working Session makes about
+/// one a second.
+const SEEN_CAP: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -89,6 +94,8 @@ pub struct Engine {
     haa: Mutex<haa::HaaCache>,
     sessions: Mutex<Lru<String, CachedSession>>,
     agents: Mutex<Lru<(String, String), (FileState, LoadedFile)>>,
+    /// By request and revision.
+    seen: Mutex<Lru<(TranscriptRequest, f64), Arc<Fingerprint>>>,
     /// Sidecar (size, mtime, session) seen by the last sync; `None` before the first one.
     sidecar_state: Mutex<Option<SidecarState>>,
     /// A sync failed: the next one scans the whole root, whatever its batch names (the sessions
@@ -200,6 +207,7 @@ impl Engine {
             haa: Mutex::new(haa::HaaCache::default()),
             sessions: Mutex::new(Lru::new(SESSION_CACHE_CAP)),
             agents: Mutex::new(Lru::new(AGENT_CACHE_CAP)),
+            seen: Mutex::new(Lru::new(SEEN_CAP)),
             sidecar_state: Mutex::new(None),
             full_scan_next: AtomicBool::new(false),
             ignore_live_cwd: None,
@@ -460,11 +468,37 @@ impl Engine {
     }
 
     pub fn get_transcript(&self, r: &TranscriptRequest) -> CoreResult<Transcript> {
-        self.with_session(&r.session_id, &r.scope, |s, agent| {
-            let mut t = assemble::transcript(s, r, agent)?;
-            t.revision = s.revision;
-            Ok(t)
-        })
+        Ok(self.transcript(r)?.0)
+    }
+
+    /// What changed since the Transcript with revision `since`; `None` when that one is not known (any more).
+    pub fn get_transcript_changes(
+        &self,
+        r: &TranscriptRequest,
+        since: f64,
+    ) -> CoreResult<Option<TranscriptChanges>> {
+        let base = {
+            let key = (r.clone(), since);
+            let mut seen = self.seen.lock();
+            let Some(base) = seen.take(&key) else {
+                return Ok(None);
+            };
+            // Back in front: other clients may have it too.
+            seen.put(key, Arc::clone(&base));
+            base
+        };
+        let (t, now) = self.transcript(r)?;
+        Ok(Some(now.changes_since(&base, t)))
+    }
+
+    fn transcript(&self, r: &TranscriptRequest) -> CoreResult<(Transcript, Arc<Fingerprint>)> {
+        let mut t = self.with_session(&r.session_id, &r.scope, |s, agent| {
+            Ok(assemble::transcript(s, r, agent)?)
+        })?;
+        let now = Arc::new(Fingerprint::of(&t));
+        t.revision = now.revision();
+        (self.seen.lock()).put((r.clone(), t.revision), Arc::clone(&now));
+        Ok((t, now))
     }
 
     pub fn get_tool_detail(&self, r: &ToolDetailRequest) -> CoreResult<ToolDetail> {

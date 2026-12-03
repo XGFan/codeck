@@ -6,7 +6,7 @@ import { createRemoteApi } from "./remote";
 vi.stubGlobal("document", { addEventListener: () => {}, visibilityState: "visible" });
 
 const bindings = readFileSync(new URL("./bindings.ts", import.meta.url), "utf8");
-const re = /^\t(\w+): \(([^)]*)\) => __TAURI_INVOKE<.*?>\("(\w+)"(?:, \{ ([^}]*) \})?\)/gm;
+const re = /^\t(\w+): \(([^)]*)\) => __TAURI_INVOKE<[^]*?>\("(\w+)"(?:, \{ ([^}]*) \})?\)/gm;
 const commands = [...bindings.matchAll(re)].map((m) => ({
   name: m[1],
   arity: m[2].trim() ? m[2].split(",").length : 0,

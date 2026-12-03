@@ -141,8 +141,10 @@ export function nativeTransport(): RemoteTransport {
     const bridge = typeof window === "undefined" ? undefined : window.webkit?.messageHandlers?.codeckRpc;
     if (!bridge) return unreachableReply();
     try {
+      // The Host's answer as it came, or what the app answers itself.
       const reply = await bridge.postMessage({ method, args });
-      return reply && typeof reply === "object" ? (reply as RpcReply) : unreachableReply();
+      const body: unknown = typeof reply === "string" ? JSON.parse(reply) : reply;
+      return body && typeof body === "object" ? (body as RpcReply) : unreachableReply();
     } catch {
       return unreachableReply();
     }
@@ -224,6 +226,7 @@ export function createRemoteApi(target: string | RemoteTransport): RemoteApi {
     listSessions: (query) => rpc("list_sessions", { query }),
     getSession: (sessionId) => rpc("get_session", { sessionId }),
     getTranscript: (req) => rpc("get_transcript", { req }),
+    getTranscriptChanges: (req, since) => rpc("get_transcript_changes", { req, since }),
     getToolDetail: (req) => rpc("get_tool_detail", { req }),
     getImage: (req) => rpc("get_image", { req }),
     search: (req) => rpc("search", { req }),

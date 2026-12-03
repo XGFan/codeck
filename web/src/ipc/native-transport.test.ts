@@ -49,7 +49,8 @@ describe("native bridge transport", () => {
     await expect(api.listProjects()).resolves.toEqual(["p1"]);
     expect(postMessage).toHaveBeenCalledWith({ method: "list_projects", args: {} });
 
-    postMessage.mockResolvedValueOnce({ result: { id: "s1" } });
+    // The Host's JSON, not parsed by the app.
+    postMessage.mockResolvedValueOnce('{"result":{"id":"s1"}}');
     await expect(api.getSession("s1")).resolves.toEqual({ id: "s1" });
     expect(postMessage).toHaveBeenLastCalledWith({ method: "get_session", args: { sessionId: "s1" } });
   });

@@ -19,7 +19,7 @@ pub struct TranscriptRequest {
 pub struct Transcript {
     pub session_id: SessionId,
     pub scope: TranscriptScope,
-    /// Changes whenever any source file of the Session changes.
+    /// A fingerprint of what is shown: the same revision, the same content (`TranscriptChanges`).
     #[specta(type = Number)]
     pub revision: f64,
     pub nodes: Vec<Node>,
@@ -29,6 +29,25 @@ pub struct Transcript {
     pub subagents: Vec<SubagentRun>,
     pub workflows: Vec<WorkflowRun>,
     pub orphan_subagent_ids: Vec<AgentId>,
+}
+
+/// What makes a `Transcript` the client has the current one (ADR-0022): its first `keep` nodes stay, but for
+/// `changed`, and `added` come after them. `None`: that field is as it was.
+#[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptChanges {
+    #[specta(type = Number)]
+    pub revision: f64,
+    pub keep: u32,
+    /// By their index.
+    pub changed: Vec<(u32, Node)>,
+    pub added: Vec<Node>,
+    pub hidden_count: u32,
+    pub inherited: Option<InheritedRange>,
+    pub branch_points: Option<Vec<BranchPoint>>,
+    pub subagents: Option<Vec<SubagentRun>>,
+    pub workflows: Option<Vec<WorkflowRun>>,
+    pub orphan_subagent_ids: Option<Vec<AgentId>>,
 }
 
 /// Fork-inherited prefix of the transcript.

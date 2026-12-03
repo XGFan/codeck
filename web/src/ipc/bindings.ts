@@ -17,6 +17,23 @@ export const commands = {
 	listSessions: (query: SessionQuery) => __TAURI_INVOKE<SessionSummary[]>("list_sessions", { query }),
 	getSession: (sessionId: string) => __TAURI_INVOKE<SessionDetail>("get_session", { sessionId }),
 	getTranscript: (req: TranscriptRequest) => __TAURI_INVOKE<Transcript>("get_transcript", { req }),
+	/**
+	 *  What changed since the Transcript with revision `since`; `None` when the Host does not know that one (any
+	 *  more): `get_transcript` then.
+	 */
+	getTranscriptChanges: (req: TranscriptRequest, since: number | null) => __TAURI_INVOKE<{
+	revision: number,
+	keep: number,
+	/**  By their index. */
+	changed: ([number, Node])[],
+	added: Node[],
+	hiddenCount: number,
+	inherited: InheritedRange | null,
+	branchPoints: BranchPoint[] | null,
+	subagents: SubagentRun[] | null,
+	workflows: WorkflowRun[] | null,
+	orphanSubagentIds: string[] | null,
+} | null>("get_transcript_changes", { req, since }),
 	getToolDetail: (req: ToolDetailRequest) => __TAURI_INVOKE<ToolDetail>("get_tool_detail", { req }),
 	getImage: (req: ImageRequest) => __TAURI_INVOKE<ImageData>("get_image", { req }),
 	search: (req: SearchRequest) => __TAURI_INVOKE<SearchResponse>("search", { req }),
@@ -1147,7 +1164,7 @@ export type ToolResult = {
 export type Transcript = {
 	sessionId: string,
 	scope: TranscriptScope,
-	/**  Changes whenever any source file of the Session changes. */
+	/**  A fingerprint of what is shown: the same revision, the same content (`TranscriptChanges`). */
 	revision: number,
 	nodes: Node[],
 	branchPoints: BranchPoint[],
@@ -1156,6 +1173,24 @@ export type Transcript = {
 	subagents: SubagentRun[],
 	workflows: WorkflowRun[],
 	orphanSubagentIds: string[],
+};
+
+/**
+ *  What makes a `Transcript` the client has the current one (ADR-0022): its first `keep` nodes stay, but for
+ *  `changed`, and `added` come after them. `None`: that field is as it was.
+ */
+export type TranscriptChanges = {
+	revision: number,
+	keep: number,
+	/**  By their index. */
+	changed: ([number, Node])[],
+	added: Node[],
+	hiddenCount: number,
+	inherited: InheritedRange | null,
+	branchPoints: BranchPoint[] | null,
+	subagents: SubagentRun[] | null,
+	workflows: WorkflowRun[] | null,
+	orphanSubagentIds: string[] | null,
 };
 
 export type TranscriptRequest = {

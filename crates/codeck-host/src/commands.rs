@@ -5,7 +5,7 @@ use codeck_core::model::{
     AppError, AppInfo, Diagnostics, ErrorCode, FindRequest, FindResult, ImageData, ImageRequest,
     IndexStatus, JumpRequest, JumpTarget, ProjectSummary, SearchRequest, SearchResponse,
     SessionDetail, SessionQuery, SessionSummary, SlashCommand, Stats, StatsRequest, ToolDetail,
-    ToolDetailRequest, Transcript, TranscriptRequest,
+    ToolDetailRequest, Transcript, TranscriptChanges, TranscriptRequest,
 };
 use codeck_core::{CoreError, CoreResult, Engine};
 
@@ -88,6 +88,15 @@ impl Host {
 
     pub async fn get_transcript(&self, req: TranscriptRequest) -> CmdResult<Transcript> {
         self.with_engine(move |e| e.get_transcript(&req)).await
+    }
+
+    pub async fn get_transcript_changes(
+        &self,
+        req: TranscriptRequest,
+        since: f64,
+    ) -> CmdResult<Option<TranscriptChanges>> {
+        self.with_engine(move |e| e.get_transcript_changes(&req, since))
+            .await
     }
 
     pub async fn get_tool_detail(&self, req: ToolDetailRequest) -> CmdResult<ToolDetail> {

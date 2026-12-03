@@ -283,7 +283,7 @@ final class TranscriptBridgeTests: XCTestCase {
           });
           (async () => {
             const ok = await window.webkit.messageHandlers.codeckRpc.postMessage({ method: "get_session", args: { sessionId: "s1" } });
-            report("ok", ok);
+            report("ok", JSON.parse(ok));
             const fail = await window.webkit.messageHandlers.codeckRpc.postMessage({ method: "fail_net", args: {} });
             report("fail", fail);
           })();
@@ -411,7 +411,8 @@ final class TranscriptBridgeTests: XCTestCase {
         <html><body><script>
           window.runRPC = async function(tag) {
             const reply = await window.webkit.messageHandlers.codeckRpc.postMessage({ method: "get_session", args: { sessionId: tag } });
-            window.webkit.messageHandlers.testReport.postMessage({ item: tag, payload: JSON.stringify(reply) });
+            const payload = typeof reply === "string" ? reply : JSON.stringify(reply);
+            window.webkit.messageHandlers.testReport.postMessage({ item: tag, payload });
           };
           window.webkit.messageHandlers.testReport.postMessage({ item: "loaded", payload: "{}" });
         </script></body></html>
@@ -581,7 +582,7 @@ final class TranscriptBridgeTests: XCTestCase {
         <html><body><script>
           (async () => {
             const reply = await window.webkit.messageHandlers.codeckRpc.postMessage({ method: "get_session", args: { sessionId: "s1" } });
-            window.webkit.messageHandlers.testReport.postMessage({ item: "rpc401", payload: JSON.stringify(reply) });
+            window.webkit.messageHandlers.testReport.postMessage({ item: "rpc401", payload: reply });
           })();
         </script></body></html>
         """

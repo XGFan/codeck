@@ -496,6 +496,70 @@ fn transcript_follows_appends() {
     assert_eq!(t2.nodes.last().unwrap().id, "t-a4");
 }
 
+/// What a client has plus the changes since is the current Transcript: after an append, when a call's result comes in
+/// later, and when the Main Line leaves earlier nodes (a rewind).
+#[test]
+fn transcript_changes_bring_a_client_up_to_date() {
+    use codeck_core::model::{Transcript, TranscriptChanges, TranscriptRequest, TranscriptScope};
+    fn apply(mut t: Transcript, c: TranscriptChanges) -> Transcript {
+        t.nodes.truncate(c.keep as usize);
+        for (i, n) in c.changed {
+            t.nodes[i as usize] = n;
+        }
+        t.nodes.extend(c.added);
+        Transcript {
+            revision: c.revision,
+            hidden_count: c.hidden_count,
+            inherited: c.inherited,
+            branch_points: c.branch_points.unwrap_or(t.branch_points),
+            subagents: c.subagents.unwrap_or(t.subagents),
+            workflows: c.workflows.unwrap_or(t.workflows),
+            orphan_subagent_ids: c.orphan_subagent_ids.unwrap_or(t.orphan_subagent_ids),
+            ..t
+        }
+    }
+    let env = scanned("basic");
+    let req = TranscriptRequest {
+        session_id: ids::BASIC.into(),
+        scope: TranscriptScope::Main,
+        branch_choices: vec![],
+        include_hidden: false,
+    };
+    let path = env.main_file(ids::BASIC_DIR, ids::BASIC);
+    let leaf = "0bd99c42-5d43-5421-bf13-548ddfe11016";
+    let call = assistant_line("t-a5", "t-u5", "msg_t5").replace(
+        r#"{"type":"text","text":"ok"}"#,
+        r#"{"type":"tool_use","id":"toolu_t5","name":"Read","input":{"file_path":"/r/a.rs"}}"#,
+    );
+    let result = prompt_line("t-r5", "t-a5", "").replace(
+        r#""content":"""#,
+        r#""content":[{"type":"tool_result","tool_use_id":"toolu_t5","content":"fn main() {}"}]"#,
+    );
+    let first = env.engine.get_transcript(&req).unwrap();
+    let n = first.nodes.len();
+    let mut have = first.clone();
+    // (lines written, then: nodes kept, changed, added)
+    for (lines, expected) in [
+        (prompt_line("t-u5", leaf, "read it") + &call, (n, 0, 2)),
+        (result, (n + 2, 1, 0)),
+        (prompt_line("t-u6", leaf, "something else"), (n, 0, 1)),
+        (String::new(), (n + 1, 0, 0)),
+    ] {
+        append(&path, &lines);
+        env.apply(&path);
+        let c = (env.engine.get_transcript_changes(&req, have.revision))
+            .unwrap()
+            .expect("the client's Transcript is known");
+        assert_eq!((c.keep as usize, c.changed.len(), c.added.len()), expected);
+        have = apply(have, c);
+        assert_eq!(have, env.engine.get_transcript(&req).unwrap());
+    }
+    // Another client, still at the first.
+    let c = env.engine.get_transcript_changes(&req, first.revision);
+    assert_eq!(apply(first, c.unwrap().unwrap()), have);
+    assert_eq!(env.engine.get_transcript_changes(&req, 1.0).unwrap(), None);
+}
+
 /// Rebuild rescans with progress and reports everything as changed (no second scan needed).
 #[test]
 fn rebuild_rescans_and_reports_changes() {

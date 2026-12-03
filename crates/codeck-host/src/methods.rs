@@ -26,6 +26,9 @@ macro_rules! for_each_method {
             remote fn list_sessions(query: $crate::types::SessionQuery) -> Vec<$crate::types::SessionSummary>;
             remote fn get_session(session_id: String) -> $crate::types::SessionDetail;
             remote fn get_transcript(req: $crate::types::TranscriptRequest) -> $crate::types::Transcript;
+            /// What changed since the Transcript with revision `since`; `None` when the Host does not know that one (any
+            /// more): `get_transcript` then.
+            remote fn get_transcript_changes(req: $crate::types::TranscriptRequest, since: f64) -> Option<$crate::types::TranscriptChanges>;
             remote fn get_tool_detail(req: $crate::types::ToolDetailRequest) -> $crate::types::ToolDetail;
             remote fn get_image(req: $crate::types::ImageRequest) -> $crate::types::ImageData;
             remote fn search(req: $crate::types::SearchRequest) -> $crate::types::SearchResponse;

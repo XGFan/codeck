@@ -36,6 +36,7 @@ import type {
   ToolDetail,
   ToolDetailRequest,
   Transcript,
+  TranscriptChanges,
   TranscriptRequest,
 } from "./bindings";
 import type { InMsg, LsEntry } from "@/ipc/protocol/ccrpc";
@@ -57,6 +58,8 @@ export interface Api {
   listSessions(query: SessionQuery): Promise<SessionSummary[]>;
   getSession(sessionId: string): Promise<SessionDetail>;
   getTranscript(req: TranscriptRequest): Promise<Transcript>;
+  /** From the Transcript with revision `since` to the current one; null when the Host no longer knows that one. */
+  getTranscriptChanges(req: TranscriptRequest, since: number): Promise<TranscriptChanges | null>;
   getToolDetail(req: ToolDetailRequest): Promise<ToolDetail>;
   getImage(req: ImageRequest): Promise<ImageData>;
   search(req: SearchRequest): Promise<SearchResponse>;

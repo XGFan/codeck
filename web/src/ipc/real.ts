@@ -19,6 +19,7 @@ export function createRealApi(): Api {
     listSessions: commands.listSessions,
     getSession: commands.getSession,
     getTranscript: commands.getTranscript,
+    getTranscriptChanges: commands.getTranscriptChanges,
     getToolDetail: commands.getToolDetail,
     getImage: commands.getImage,
     search: commands.search,
