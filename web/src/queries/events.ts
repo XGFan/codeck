@@ -32,12 +32,16 @@ function createThrottle(fn: () => void, ms: number) {
 }
 
 /** Trailing-edge throttle per session so live appends refetch the transcript at most once per second. */
-function createFollower(qc: QueryClient) {
+export function createFollower(qc: QueryClient) {
   const last = new Map<string, number>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const refetch = (id: string) => {
     last.set(id, Date.now());
-    void qc.invalidateQueries({ queryKey: ["transcript", id] });
+    const queryKey = ["transcript", id];
+    // The first read is not started over: one under way may miss this change, so read again after it.
+    const first = qc.isFetching({ queryKey, predicate: (q) => q.state.data === undefined }) > 0;
+    const read = qc.invalidateQueries({ queryKey });
+    if (first) void read.then(() => qc.invalidateQueries({ queryKey }));
     void qc.invalidateQueries({ queryKey: ["find", id] });
   };
   return {
