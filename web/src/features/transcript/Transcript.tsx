@@ -9,6 +9,7 @@ import {
   SENT_PROMPT_NODE,
   useNativeConnect,
   useRewindView,
+  useSessionRunning,
   useShownTranscript,
   useUnindexed,
 } from "@/features/connect";
@@ -192,7 +193,14 @@ export function TranscriptList({
   const sessionId = transcript.sessionId;
   const panelStack = useUi((s) => s.panelStack);
   const setPanelStack = useUi((s) => s.setPanelStack);
-  const { input, grouping, inheritedExpanded } = useRows(transcript, agent, isMain ? haaTasks : undefined);
+  const active = useSessionRunning(isMain ? sessionId : null);
+  const { input, grouping, inheritedExpanded } = useRows(
+    transcript,
+    agent,
+    // A Worker's conversation is followed while it works.
+    isMain ? active : follow,
+    isMain ? haaTasks : undefined,
+  );
   const rows = grouping.rows;
   const rewind = useRewindView(isMain ? transcript : null, rows);
   const rewindable = rewind?.rewindable ?? NO_PROMPTS;

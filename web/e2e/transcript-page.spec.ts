@@ -278,3 +278,46 @@ test("在 App 里，新 Session 的第一条提示词在进索引之前就显示
   await expect(page.getByTestId("user-bubble")).toHaveText("第一条");
   await expect(page.getByTestId("progress")).toBeVisible();
 });
+
+test("在 App 里，进行中的一轮在两次工具调用之间说话时不收起，停在底部；结束后才收起", async ({ page }) => {
+  const app = await inApp(page, `sessionId=${REDIS_ID}`);
+  const t = page.getByTestId("transcript");
+  await expect(page.getByTestId("user-bubble")).toHaveCount(2);
+  const add = (id: string, body: Record<string, unknown>) =>
+    page.evaluate(
+      ({ sid, id, body }) => {
+        const node = { id, timestampMs: Date.now(), hidden: false, inherited: false, body };
+        window.__cvMock!.appendNode(sid, node as never);
+        window.__cvMock!.emit("sessionsChanged", { changed: [sid], removed: [], projectsChanged: false });
+      },
+      { sid: REDIS_ID, id, body },
+    );
+  const said = (text: string) => ({ kind: "text", text });
+  const read = (id: string) => ({
+    kind: "toolCall",
+    toolUseId: id,
+    name: "Read",
+    inputJson: JSON.stringify({ file_path: `/r/${id}.rs` }),
+    inputTruncated: false,
+    result: { text: "ok", images: [], isError: false },
+  });
+  const assistant = (id: string, ...blocks: unknown[]) =>
+    add(id, { kind: "assistant", messageId: id, model: null, usage: null, isApiError: false, blocks });
+  const fromBottom = () => t.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight);
+
+  await app.setConnect({ connected: true, idle: true });
+  await add("w-u", { kind: "userPrompt", text: "接着做", images: [], origin: { kind: "human" }, relayed: [] });
+  await app.setConnect({ connected: true, busy: true });
+  for (let i = 0; i < 8; i++)
+    await assistant(`w-a${i}`, said(`第 ${i} 步。\n\n${"说明做了什么。".repeat(30)}`), read(`w-t${i}`));
+  const fold = page.getByTestId("turn-fold").last();
+  await assistant("w-say", said("再看一个文件"));
+  await expect(t.getByText("再看一个文件")).toBeInViewport();
+  await expect(t.getByText("第 7 步。")).toBeVisible();
+  await expect.poll(fromBottom).toBeLessThan(4);
+
+  await app.setConnect({ connected: true, idle: true });
+  await expect(t.getByText("第 7 步。")).toHaveCount(0);
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(t.getByText("再看一个文件")).toBeInViewport();
+});

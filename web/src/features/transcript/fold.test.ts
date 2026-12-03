@@ -39,6 +39,14 @@ describe("进行中的一轮", () => {
     expect(rowIndexOf(g, "a1", "t2")).toBe(3);
   });
 
+  it("stays open through what Claude says between its calls, until the turn is over", () => {
+    const said = [...running, asstNode("a2", 9_000, [text("接着看看")])];
+    const going = buildRows(input(said, { running: true }));
+    expect(going.liveFold).toBe("fold:u1");
+    expect(foldTurns(going, {}).rows.map((r) => r.kind)).toEqual(["prompt", "fold", "text", "group", "text"]);
+    expect(foldTurns(buildRows(input(said)), {}).rows.map((r) => r.kind)).toEqual(["prompt", "fold", "text"]);
+  });
+
   it("once it has an answer, an opened process lists the calls one by one again", () => {
     const done = buildRows(input([...running, asstNode("a2", 9_000, [text("好了")])]));
     const g = foldTurns(done, { "fold:u1": true });

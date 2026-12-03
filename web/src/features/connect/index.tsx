@@ -184,6 +184,19 @@ export function NewSessionError() {
   );
 }
 
+/** Whether the Session works or waits for an answer; undefined while not known. */
+export function useSessionRunning(sessionId: string | null): boolean | undefined {
+  const own = useConnect((s) => {
+    const c = connFor(s, sessionId);
+    return c && isLive(c) && c.ready ? c.state === "busy" || c.state === "waiting" : undefined;
+  });
+  // On the phone the app has the Connect.
+  const native = useNativeConnect((s) => (s.c?.connected ? !s.c.idle : undefined));
+  const { data } = useSession(sessionId);
+  const live = data?.summary.live?.status;
+  return own ?? native ?? (data && (live === "busy" || live === "waiting"));
+}
+
 /** The open Session's connection when it waits on this main-line AskUserQuestion (answered on its transcript card). */
 export function useQuestionRequest(toolUseId: string): { r: QuestionEvent; c: ConnState } | null {
   const sessionId = useUi((s) => s.sessionId);

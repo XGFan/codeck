@@ -117,6 +117,8 @@ export interface GroupingInput {
   inheritedExpanded: boolean;
   /** Subagent scope: the first prompt renders as the task card and the run's final text closes the list. */
   agent?: SubagentRun | null;
+  /** The last turn is still going: text at its end is what Claude says between its work, no answer yet. */
+  running?: boolean;
 }
 
 export interface Grouping {
@@ -477,7 +479,7 @@ export function buildRows(input: GroupingInput): Grouping {
   if (agent?.finalText)
     push({ kind: "finalResult", key: `final:${agent.agentId}`, turn, run: agent, text: agent.finalText });
 
-  const liveFold = markAnswers(rows);
+  const liveFold = markAnswers(rows, input.running ?? false);
   return { rows, index, groupOf, toolNode, cardCalls, inheritedIds, compactKeyOf, liveFold };
 }
 
@@ -488,9 +490,10 @@ const WORK = new Set<Row["kind"]>(["thinking", "tool", "group", "subagent", "par
  * Each turn's answer — the text rows after its last bit of work (tool call, thinking, Subagent, Workflow) — gets
  * `answer` on its last row: copy (all of the answer) and its time go under it, as replies carry no role line.
  * Text rows get their `layer`. The rows before the answer, when they hold any work, are the turn's process and
- * get its `fold` key (folded into one line, `fold.ts`). Returns the fold key of a last turn with no answer yet.
+ * get its `fold` key (folded into one line, `fold.ts`). Returns the fold key of a last turn with no answer yet;
+ * one still `running` has none, whatever it ends in.
  */
-function markAnswers(rows: Row[]): string | null {
+function markAnswers(rows: Row[], running: boolean): string | null {
   let live: string | null = null;
   let i = 0;
   while (i < rows.length) {
@@ -503,7 +506,8 @@ function markAnswers(rows: Row[]): string | null {
     let lastWork = i;
     for (let j = i + 1; j < end; j++) if (WORK.has(rows[j]!.kind)) lastWork = j;
     const answer: number[] = [];
-    for (let j = lastWork + 1; j < end; j++) {
+    const going = running && end === rows.length;
+    for (let j = lastWork + 1; j < end && !going; j++) {
       const r = rows[j]!;
       if (r.kind === "text" && r.text.trim()) answer.push(j);
     }

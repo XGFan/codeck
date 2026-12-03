@@ -25,8 +25,29 @@ const foldState = (expanded: Record<string, boolean>) =>
     .map((k) => `${k}=${expanded[k] ? 1 : 0}`)
     .join(",");
 
+/**
+ * Whether the last turn is the one `running` (undefined: not known yet). From idle, not before something new is in the
+ * transcript: until then its last turn is the finished one.
+ */
+function useLastTurnRunning(nodes: Transcript["nodes"], running: boolean | undefined): boolean {
+  const last = nodes.at(-1)?.id;
+  const [seen, setSeen] = useState<{ running?: boolean; before?: string }>({ running });
+  let before = seen.before;
+  if (seen.running !== running) {
+    before = running && seen.running === false ? last : undefined;
+    setSeen({ running, before });
+  }
+  return running === true && (before === undefined || last !== before);
+}
+
 /** The transcript's rows: grouped (`buildRows`), folded by turn, then top-level haa Worker Task cards inserted. */
-export function useRows(transcript: Transcript, agent: SubagentRun | null, haaTasks?: readonly HaaTask[]) {
+export function useRows(
+  transcript: Transcript,
+  agent: SubagentRun | null,
+  active: boolean | undefined,
+  haaTasks?: readonly HaaTask[],
+) {
+  const running = useLastTurnRunning(transcript.nodes, active);
   const showHidden = useUi((s) => s.showHidden);
   const inheritedExpanded = useUi((s) => s.expanded[INHERITED_KEY] ?? false);
   const input = useMemo<GroupingInput>(
@@ -40,8 +61,9 @@ export function useRows(transcript: Transcript, agent: SubagentRun | null, haaTa
       showHidden,
       inheritedExpanded,
       agent,
+      running,
     }),
-    [transcript, showHidden, inheritedExpanded, agent],
+    [transcript, showHidden, inheritedExpanded, agent, running],
   );
   const built = useMemo(() => buildRows(input), [input]);
   // Only the fold keys' state: expanding a tool call or a group does not fold the rows again.
@@ -134,12 +156,15 @@ export function useFollowBottom(
     if (el) el.scrollTop = el.scrollHeight;
   }, [scrollRef]);
 
+  const top = useRef(0);
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     publishTurn();
     const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= PIN_THRESHOLD;
-    pinned.current = follow && atBottom;
+    // Scrolling up leaves the bottom; what grew below since the last scroll does not.
+    pinned.current = follow && (atBottom || (pinned.current && el.scrollTop >= top.current));
+    top.current = el.scrollTop;
     if (atBottom) setUnread(false);
   }, [follow, publishTurn, scrollRef]);
 
