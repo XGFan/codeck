@@ -248,8 +248,8 @@ body {
 .transcript-page [data-scope] {
   padding-top: var(--transcript-top, 0px);
 }
-/* A Subagent Run takes the whole page; in the app its header has the way back. */
-.transcript-page [data-testid="subagent-panel"] {
+/* A Subagent Run or a haa Worker takes the whole page; in the app its header has the way back. */
+.transcript-page :is([data-testid="subagent-panel"], [data-testid="worker-panel"]) {
   flex: 1 1 0;
   width: 100%;
   min-width: 0;
@@ -259,7 +259,7 @@ body {
   box-shadow: none;
   background: none;
 }
-.transcript-page [data-testid="subagent-panel"] [data-scope] {
+.transcript-page :is([data-testid="subagent-panel"], [data-testid="worker-panel"]) [data-scope] {
   padding-top: 0;
 }
 .transcript-page[data-app] [data-testid="panel-breadcrumb"] {

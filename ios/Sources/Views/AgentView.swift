@@ -1,14 +1,14 @@
 import SwiftUI
 
-/// Pushed route to a Subagent Run, opened from the Transcript that launched it.
+/// Pushed route to a Subagent Run or a haa Worker's conversation, opened from the Transcript that launched it.
 struct AgentRoute: Hashable {
     var sessionId: String
-    /// The runs it was launched inside, then itself.
+    /// The runs it was launched inside, then itself (`haa:<id>` for a Worker).
     var stack: [String]
     var title: String
 }
 
-/// A Subagent Run's own conversation (the same Transcript page), over the one it was opened from.
+/// Its own conversation (the same Transcript page), over the one it was opened from.
 struct AgentView: View {
     let route: AgentRoute
     let openAgent: (AgentRoute) -> Void

@@ -5,9 +5,6 @@ import { formatDuration } from "@/lib/format";
 import { isReadById } from "@/features/haa/view";
 import { useTranscriptCtx } from "./scroll";
 
-/** The read-only iPhone Transcript page (`VITE_IPC=remote`) has no right panel, so open buttons stay hidden. */
-const canOpenPanel = import.meta.env.VITE_IPC !== "remote";
-
 function lastModelSegment(model: string | null | undefined): string {
   if (!model) return "";
   const i = model.lastIndexOf("/");
@@ -85,27 +82,25 @@ export function HaaTaskCard({ task }: { task: HaaTask }) {
           <span className="ml-3">{task.task}</span>
         </div>
       )}
-      {canOpenPanel && (
-        <div className="flex items-center gap-3 text-[12px]">
-          <span className="flex-1" />
-          {sessionId ? (
-            active ? (
-              <span className="font-semibold text-accent">正在右侧查看</span>
-            ) : (
-              <button
-                type="button"
-                data-testid="haa-task-open"
-                onClick={() => openWorker(sessionId)}
-                className="font-semibold text-accent hover:underline"
-              >
-                查看完整过程 →
-              </button>
-            )
+      <div className="flex items-center gap-3 text-[12px]">
+        <span className="flex-1" />
+        {sessionId ? (
+          active ? (
+            <span className="font-semibold text-accent">正在右侧查看</span>
           ) : (
-            <span className="text-secondary">对话未关联</span>
-          )}
-        </div>
-      )}
+            <button
+              type="button"
+              data-testid="haa-task-open"
+              onClick={() => openWorker(sessionId)}
+              className="font-semibold text-accent hover:underline"
+            >
+              查看完整过程 →
+            </button>
+          )
+        ) : (
+          <span className="text-secondary">对话未关联</span>
+        )}
+      </div>
     </div>
   );
 }

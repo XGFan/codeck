@@ -321,3 +321,26 @@ test("在 App 里，进行中的一轮在两次工具调用之间说话时不收
   await expect(fold).toHaveAttribute("aria-expanded", "false");
   await expect(t.getByText("再看一个文件")).toBeInViewport();
 });
+
+test("在 App 里，点 haa Worker 卡片的「查看完整过程」交给 App 打开；它自己的一页显示完整对话，没有面包屑", async ({
+  page,
+}) => {
+  const ORIGIN_ID = "2b8d41e5-0002-4000-8000-000000000002";
+  const app = await inApp(page, `sessionId=${ORIGIN_ID}`);
+  const open = page.getByTestId("haa-task-card").filter({ hasText: "agy-web" }).getByTestId("haa-task-open");
+  await reveal(page.getByTestId("transcript"), open);
+  await open.click();
+  const [m] = (await app.posted()) as unknown as { type: string; stack: string[]; title: string }[];
+  expect(m).toMatchObject({ type: "openAgent", stack: [expect.any(String)], title: "haa Worker · agy-web" });
+  // This page stays on the conversation.
+  await expect(page.getByTestId("worker-panel")).toHaveCount(0);
+
+  await page.goto(`/transcript.html?sessionId=${ORIGIN_ID}&agent=${encodeURIComponent(m!.stack[0]!)}`);
+  const panel = page.getByTestId("worker-panel");
+  await expect(panel.getByTestId("panel-transcript")).toContainText(
+    "已完成侧栏分组、头部返回行与 E2E 用例，所有测试通过。",
+  );
+  await expect(panel.getByTestId("panel-breadcrumb")).toBeHidden();
+  expect((await panel.boundingBox())!.width).toBe(393);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

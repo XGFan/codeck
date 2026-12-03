@@ -14,6 +14,8 @@ import { isActiveWorker, shortModelName, workerBackend } from "@/features/haa/vi
 export const crumbLabel = (run: SubagentRun | undefined, id: string) =>
   run ? [run.agentType ?? run.name, run.description].filter(Boolean).join(" · ") || id : id;
 
+export const workerLabel = (name: string | null | undefined) => (name ? `haa Worker · ${name}` : "haa Worker");
+
 /** Right-side panel showing either the innermost Subagent Run or a haa Worker conversation from `panelStack`. */
 export function SubagentPanel() {
   const stack = useUi((s) => s.panelStack);
@@ -81,7 +83,7 @@ function WorkerPanel({ ownerSessionId, workerSessionId }: { ownerSessionId: stri
           </button>
           <span className="text-secondary/70">›</span>
           <span data-testid="crumb" aria-current="page" className="font-semibold">
-            {workerName ? `haa Worker · ${workerName}` : "haa Worker"}
+            {workerLabel(workerName)}
           </span>
           <span className="flex-1" />
           <button
