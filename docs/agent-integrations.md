@@ -48,4 +48,4 @@ CoDeck 读 Claude Code 之外三个 Agent 的对话，只为在派活的 Session
 4. **haa 归属**：`codeck-core/src/haa.rs` 的 `task_backend` 认识新后端的名字；前端 `features/haa/view.ts` 的 `isReadById` 加上它。状态条的行与 Task 卡片据此判断能不能打开。
 5. **haa 那边**：`ls --json` 与 `usage.jsonl` 的 Task 记录带上这个后端的会话 id；之前的旧记录照 `scripts/backfill-codex-pi-session-ids.ts` 按 Task 内容补。
 6. **mock 与 E2E**：`web/src/mocks/data/haaWorkers.ts` 加一份它的对话，haa 的 E2E 补上「可点」与面板的用例。
-7. **文档**：本文的对照表；spec「数据模型」与「已知限制」；README（读哪些目录、环境变量）；根目录与各 crate 的 CLAUDE.md。
+7. **文档**：本文的对照表；spec「数据模型」与「已知限制」；[usage.md](usage.md)（读哪些目录、环境变量）；根目录与各 crate 的 CLAUDE.md。

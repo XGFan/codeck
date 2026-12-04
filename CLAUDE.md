@@ -23,7 +23,7 @@ CoDeck：macOS 桌面应用（Tauri 2 + React 19），搜索和阅读 `~/.claude
 一个 Cargo workspace（`cargo test --workspace` 覆盖全部 crate）；前端在 `web/`，`package.json` 与锁文件留在根目录，`pnpm` 的命令都在根目录跑。原 cc-gui 已并入 viewer 的 Connect 功能（ADR-0007）。Connect E2E 的 wire fixture 在 `web/src/mocks/data/connect/`，`tools.jsonl` 用 `scripts/record-connect-fixtures.sh` 从 ccrpc 的 mock 端到端测试重录。
 
 - 术语以 [CONTEXT.md](CONTEXT.md) 为准（Session / Project / Live Session / Subagent Run / Workflow Run / Branch / Main Line / Fork / Teammate Message / Connect / Connected Session / Disconnect / Resume），代码、注释、文案都用这些词，避开其中列出的 _Avoid_ 词。
-- 行为规格见 [docs/spec.md](docs/spec.md)（计数口径、用户输入判定、Main Line 规则等都在这里），关键取舍见 [docs/adr/](docs/adr/)。改动对外行为时同步更新 spec / README / CONTEXT。
+- 行为规格见 [docs/spec.md](docs/spec.md)（计数口径、用户输入判定、Main Line 规则等都在这里），关键取舍见 [docs/adr/](docs/adr/)。改动对外行为时同步更新 spec / CONTEXT，用法变了改 [docs/usage.md](docs/usage.md) 或 [docs/iphone.md](docs/iphone.md)；README 只放简介、安装与开发入口，不往里加细节。
 
 ## 常用命令
 
