@@ -34,7 +34,7 @@ pnpm dev:mock           # 只启动前端，使用 mock 数据
 scripts/check.sh        # 推送前的检查
 ```
 
-给 Agent 的说明见 [CLAUDE.md](CLAUDE.md)。
+给 Agent 的说明见 [CLAUDE.md](CLAUDE.md)，现行的设计决定见 [docs/decisions.md](docs/decisions.md)。
 
 ## 许可证
 

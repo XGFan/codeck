@@ -16,3 +16,18 @@ if [ -n "$src" ] && ! echo "$src" | tr '\n' '\0' | xargs -0 pnpm exec eslint >/d
   echo "pre-commit: 前端代码违反 React hooks 规则。运行 pnpm lint 查看。" >&2
   exit 1
 fi
+# Every ADR the code names is in its decisions file: the repo's, or ccrpc's for crates/ccrpc and "ccrpc ADR-…". ToH has its own.
+adrs() { git grep --cached -hoE "((ToH|ccrpc|CoDeck's) )?ADR-[0-9]{4}" -- "$@" ':!*.md'; }
+missing() {
+  have=$(git show ":$1" 2>/dev/null | grep -oE '^## ADR-[0-9]{4}')
+  grep -oE 'ADR-[0-9]{4}' | sort -u | while read -r n; do echo "$have" | grep -q "$n" || echo "$1 没有 $n"; done
+}
+gone=$(
+  { adrs . ':!crates/ccrpc' | grep -vE '^(ToH|ccrpc) '; adrs crates/ccrpc | grep "^CoDeck's "; } | missing docs/decisions.md
+  { adrs crates/ccrpc | grep '^ADR'; adrs . ':!crates/ccrpc' | grep '^ccrpc '; } | missing crates/ccrpc/docs/decisions.md
+)
+if [ -n "$gone" ]; then
+  echo "pre-commit: 代码里引用的决定已不在文档里：" >&2
+  echo "$gone" >&2
+  exit 1
+fi
