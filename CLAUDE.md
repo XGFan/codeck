@@ -7,4 +7,4 @@ CoDeck：搜索、阅读并 Connect 本机 Claude Code Session 的 macOS 应用�
 - 本机数据只读：`~/.claude`、`~/.codex`、`~/.pi/agent`、`~/.gemini/antigravity-cli`、`~/.haa`。不提交未脱敏的真实 Session，fixture 用 `crates/codeck-core/examples/sanitize.rs` 生成。
 - 测试不碰用户正在跑的 clay Session：ccrpc 的试验用独立的 `TOH_STATE_DIR`、`CLAUDE_CONFIG_DIR`、`CCRPC_STATE_DIR`。
 - 文案与代码里的词：Session、Project、Live、Connect、Disconnect、Resume、Fork、Cost；不写会话、断开、接管、金额。
-- 注释里的 ADR 见 `docs/decisions.md`（ccrpc 的在 `crates/ccrpc/docs/`），推翻一个决定就在同一个提交里改掉它。spec 已移出，用 `git show 4b8ae68:docs/spec.md` 看。
+- ADR 都写在 `docs/decisions.md`（ccrpc 的在 `crates/ccrpc/docs/decisions.md`），不单独建文件，也不建 `docs/adr/`；推翻一个就在同一个提交里改掉它。spec 已移出，用 `git show 4b8ae68:docs/spec.md` 看。
