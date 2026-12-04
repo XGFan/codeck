@@ -37,9 +37,15 @@ pub struct ConnState {
     /// The code calls Code Mode ran, newest last, at most [`CODE_CALLS_MAX`].
     pub code_calls: Vec<Value>,
     /// The main line's text the terminal showed before the transcript had it (`{messageId, promptId, text}`), oldest
-    /// first, at most [`PENDING_TEXTS_MAX`]: a turn's until the turn after it starts (a client tells by its transcript
-    /// when that has one).
+    /// first, at most [`PENDING_TEXTS_MAX`]: those of the latest turn and of the one just before (a client tells by its
+    /// transcript when that has one).
     pub pending_texts: Vec<Value>,
+    /// The turn that started last (its `prompt_id`).
+    #[serde(skip)]
+    turn_id: Option<String>,
+    /// The pending texts (`messageId`) of before that turn: they go when the next one starts.
+    #[serde(skip)]
+    earlier_texts: Vec<Value>,
     pub tasks: Vec<Value>,
     /// The last turn's end (`turn_end` as ccrpc wrote it).
     pub last_turn: Option<Value>,
@@ -135,6 +141,8 @@ impl ConnState {
             queue: Vec::new(),
             code_calls: Vec::new(),
             pending_texts: Vec::new(),
+            turn_id: None,
+            earlier_texts: Vec::new(),
             tasks: Vec::new(),
             last_turn: None,
             proc_exit: None,
@@ -226,13 +234,34 @@ impl ConnState {
                     self.pending_texts.clear();
                 }
             }
-            // The turns before have long been written, also those ccrpc reported no end of. This one's own texts may be
-            // in already: a turn without a prompt says it started only once it runs.
+            // The turn just before may not be in the client's transcript yet: its texts stay one turn more, those from
+            // before it go. Told by what was there when a turn started, not by `promptId`: narration has none. This
+            // turn's own texts may be in already: a turn without a prompt says it started only once it runs.
             "turn_start" => {
+                let turn = text(&m["prompt_id"]);
+                if turn.is_some() && turn == self.turn_id {
+                    return false;
+                }
+                let own = |p: &Value| turn.is_some() && p["promptId"] == m["prompt_id"];
                 let before = self.pending_texts.len();
+                let earlier = std::mem::take(&mut self.earlier_texts);
                 self.pending_texts
-                    .retain(|p| p["promptId"] == m["prompt_id"]);
+                    .retain(|p| own(p) || !earlier.contains(&p["messageId"]));
+                self.earlier_texts = self
+                    .pending_texts
+                    .iter()
+                    .filter(|p| !own(p))
+                    .map(|p| p["messageId"].clone())
+                    .collect();
+                self.turn_id = turn;
                 return self.pending_texts.len() != before;
+            }
+            // The Main Line moved to another Branch (a prompt after a rewind): the transcript no longer shows the turns
+            // left behind, so nothing would take their texts over.
+            "branch" => {
+                let had = !self.pending_texts.is_empty();
+                self.pending_texts.clear();
+                return had;
             }
             "pending_text" => {
                 let delta = m["delta"].as_str().unwrap_or("");
@@ -334,7 +363,7 @@ impl ConnState {
             }
             "fatal" => self.fatal = text(&m["message"]),
             "fork" => self.fork = Some(m.clone()),
-            // Responses, and content events (block text, branch, workflow): not state.
+            // Responses, and content events (block text, workflow): not state.
             _ => return false,
         }
         true
@@ -755,6 +784,17 @@ mod tests {
         json!({ "type": "pending_text", "message_id": id, "prompt_id": prompt, "delta": delta })
     }
 
+    fn start(prompt: &str) -> Value {
+        json!({ "type": "turn_start", "prompt_id": prompt, "trigger": "prompt" })
+    }
+
+    fn text_ids(s: &ConnState) -> Vec<&str> {
+        s.pending_texts
+            .iter()
+            .filter_map(|p| p["messageId"].as_str())
+            .collect()
+    }
+
     fn ended(prompt: &str) -> Value {
         let mut e = end();
         e["prompt_id"] = json!(prompt);
@@ -762,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_texts_grow_by_their_deltas_until_the_next_turn() {
+    fn pending_texts_grow_by_their_deltas_and_stay_one_turn_more() {
         let mut r = ready();
         r["pending_texts"] = json!([{ "message_id": "m1", "prompt_id": "p1", "text": "a\n" }]);
         let s = fold(&[r, shown("m1", "b\n"), shown("m2", "c")]);
@@ -773,15 +813,22 @@ mod tests {
                 json!({ "messageId": "m2", "promptId": "p1", "text": "c" })
             ]
         );
-        // A turn that ended by itself keeps them (the client's transcript may not have them yet) until the next one
-        // starts. That one's own text may come first (a turn without a prompt says it started once it runs).
+        // They stay as the next turn starts (the client's transcript may not have them yet). That one's own text may
+        // come first (a turn without a prompt says it started once it runs).
         let mut s = fold_on(s, &[ended("p1"), shown_in("p2", "m3", "d")]);
-        assert_eq!(s.pending_texts.len(), 3);
-        assert!(s.apply(&json!({ "type": "turn_start", "prompt_id": "p2" })));
+        assert!(!s.apply(&start("p2")));
+        assert_eq!(text_ids(&s), ["m1", "m2", "m3"]);
+        // Said again: nothing goes.
+        assert!(!s.apply(&start("p2")));
+        assert_eq!(text_ids(&s), ["m1", "m2", "m3"]);
+        // The turn after that: only the one just before stays, and none when that one showed nothing.
+        assert!(s.apply(&start("p3")));
         assert_eq!(
             s.pending_texts,
             [json!({ "messageId": "m3", "promptId": "p2", "text": "d" })]
         );
+        assert!(s.apply(&start("p4")));
+        assert!(s.pending_texts.is_empty());
         // A steer of its own that began showing before the turn ended keeps its text; so does a later batch of it.
         let mut s = fold(&[
             ready(),
@@ -789,15 +836,13 @@ mod tests {
             shown("m5", "e"),
             ended("p1"),
         ]);
-        s.apply(&json!({ "type": "turn_start", "prompt_id": "p2" }));
+        s.apply(&start("p2"));
         s.apply(&shown_in("p2", "m4", " more"));
-        assert_eq!(
-            s.pending_texts,
-            [json!({ "messageId": "m4", "promptId": "p2", "text": "steer more" })]
-        );
-        assert!(!s.apply(&json!({ "type": "turn_start", "prompt_id": "p2" })));
+        assert_eq!(s.pending_texts[0]["text"], "steer more");
         // ccrpc reported no end of that turn (background code's result woke claude up): its text goes all the same.
-        assert!(s.apply(&json!({ "type": "turn_start", "prompt_id": "p3" })));
+        s.apply(&start("p3"));
+        assert_eq!(text_ids(&s), ["m4"]);
+        s.apply(&start("p4"));
         assert!(s.pending_texts.is_empty());
         let mut s = fold(&[ready()]);
         for i in 0..=PENDING_TEXTS_MAX {
@@ -805,6 +850,31 @@ mod tests {
         }
         assert_eq!(s.pending_texts.len(), PENDING_TEXTS_MAX);
         assert_eq!(s.pending_texts[0]["messageId"], "m1");
+    }
+
+    #[test]
+    fn pending_narration_stays_one_turn_more_too() {
+        let narration = |id: &str| json!({ "type": "pending_text", "message_id": id, "prompt_id": null, "delta": "n" });
+        let mut s = fold(&[ready(), start("p1"), narration("n1"), ended("p1")]);
+        s.apply(&start("p2"));
+        s.apply(&narration("n2"));
+        assert_eq!(text_ids(&s), ["n1", "n2"]);
+        // A turn whose prompt is not known: none is taken for its own.
+        s.apply(&json!({ "type": "turn_start", "prompt_id": null }));
+        assert_eq!(text_ids(&s), ["n2"]);
+        s.apply(&start("p4"));
+        assert!(s.pending_texts.is_empty());
+    }
+
+    #[test]
+    fn pending_texts_go_when_the_main_line_moves_to_another_branch() {
+        let branch = json!({ "type": "branch", "at_uuid": "u1" });
+        // ccrpc may read the prompt after a rewind before or after it says the turn started.
+        for events in [[branch.clone(), start("p2")], [start("p2"), branch.clone()]] {
+            let s = fold(&[ready(), start("p1"), shown("m1", "a"), ended("p1")]);
+            assert!(fold_on(s, &events).pending_texts.is_empty());
+        }
+        assert!(!fold(&[ready()]).apply(&branch));
     }
 
     #[test]

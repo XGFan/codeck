@@ -283,14 +283,15 @@ describe("conn reducer", () => {
     expect(fold([{ type: "session_exit" }], s).codeCalls).toEqual([]);
   });
 
-  it("grows the texts shown before the transcript had them by their deltas, until the turn after theirs starts", () => {
+  it("grows the texts shown before the transcript had them by their deltas, and keeps them one turn more", () => {
     const shown = (id: string, delta: string, prompt = "p1"): InMsg => ({
       type: "pending_text",
       message_id: id,
       prompt_id: prompt,
       delta,
     });
-    const start: InMsg = { type: "turn_start", prompt_id: "p2", trigger: "prompt" };
+    const start = (prompt_id: string | null): InMsg => ({ type: "turn_start", prompt_id, trigger: "prompt" });
+    const ids = (c: ConnState) => c.pendingTexts.map((p) => p.messageId);
     const ended: InMsg = { ...end, prompt_id: "p1" };
     const s = fold([
       ready({ pending_texts: [{ message_id: "m1", prompt_id: "p1", text: "a\n" }] }),
@@ -303,23 +304,38 @@ describe("conn reducer", () => {
     ]);
     // An older ccrpc's `ready` has none.
     expect(fold([ready(), shown("m1", "x")]).pendingTexts).toEqual([{ messageId: "m1", promptId: "p1", text: "x" }]);
-    // A turn that ended by itself keeps them (the transcript shown may not have them yet) until the next one starts,
-    // whose own text may come first (a turn without a prompt says it started once it runs).
-    const next = fold([ended, shown("m3", "d", "p2"), start], s);
-    expect(next.pendingTexts).toEqual([{ messageId: "m3", promptId: "p2", text: "d" }]);
-    expect(fold([start], next)).toBe(next);
+    // They stay as the next turn starts (the transcript shown may not have them yet), whose own text may come first (a
+    // turn without a prompt says it started once it runs).
+    const next = fold([ended, shown("m3", "d", "p2"), start("p2")], s);
+    expect(ids(next)).toEqual(["m1", "m2", "m3"]);
+    expect(fold([start("p2")], next)).toBe(next);
+    // The turn after that: only the one just before stays, and none when that one showed nothing.
+    const third = fold([start("p3")], next);
+    expect(third.pendingTexts).toEqual([{ messageId: "m3", promptId: "p2", text: "d" }]);
+    expect(ids(fold([start("p4")], third))).toEqual([]);
     // A steer of its own that began showing before the turn ended keeps its text.
     const steer = fold([
       ready(),
       shown("m4", "steer", "p2"),
       shown("m5", "e"),
       ended,
-      start,
+      start("p2"),
       shown("m4", " more", "p2"),
     ]);
-    expect(steer.pendingTexts).toEqual([{ messageId: "m4", promptId: "p2", text: "steer more" }]);
+    expect(steer.pendingTexts[0]).toEqual({ messageId: "m4", promptId: "p2", text: "steer more" });
     // ccrpc reported no end of that turn (background code's result woke claude up): its text goes all the same.
-    expect(fold([{ ...start, prompt_id: "p3" }], steer).pendingTexts).toEqual([]);
+    expect(ids(fold([start("p3")], steer))).toEqual(["m4"]);
+    expect(ids(fold([start("p3"), start("p4")], steer))).toEqual([]);
+    // Narration has no prompt id: it stays as long.
+    const narration = (id: string): InMsg => ({ type: "pending_text", message_id: id, prompt_id: null, delta: "n" });
+    const told = fold([ready(), start("p1"), narration("n1"), ended, start("p2"), narration("n2")]);
+    expect(ids(told)).toEqual(["n1", "n2"]);
+    expect(ids(fold([start(null)], told))).toEqual(["n2"]);
+    expect(ids(fold([start(null), start("p4")], told))).toEqual([]);
+    // After a rewind the transcript no longer has the turns left behind, whichever of the two comes first.
+    const branch: InMsg = { type: "branch", at_uuid: "u1" };
+    expect(ids(fold([ended, branch, start("p2")], s))).toEqual([]);
+    expect(ids(fold([ended, start("p2"), branch], s))).toEqual([]);
     expect(fold([{ ...end, aborted: true }], s).pendingTexts).toEqual([]);
     expect(fold([{ type: "session_exit" }], s).pendingTexts).toEqual([]);
   });

@@ -1,5 +1,5 @@
 // ccrpc JSONL protocol (crates/ccrpc/docs/spec.md §5, docs/protocol.schema.json): the subset Connect uses.
-// Content (blocks, get_messages, branch, workflow) comes from CoDeck's own index, so only the
+// Content (blocks, get_messages, workflow) comes from CoDeck's own index, so only the
 // events that carry state and control are typed here.
 
 /** The protocol version this app speaks: a `ready` with another one is said on the connection. */
@@ -313,6 +313,8 @@ export type EventMsg =
   /** A turn began (one without a prompt says so only once it runs, by its `turn_end` at the latest). */
   | { type: "turn_start"; prompt_id: string | null; trigger: TurnEndEvent["trigger"] }
   | TurnEndEvent
+  /** The Main Line moved to another Branch (a prompt after a rewind). */
+  | { type: "branch"; at_uuid: string | null }
   | RequestEvent
   | RequestEndEvent
   /** The background tasks changed: all of them. */

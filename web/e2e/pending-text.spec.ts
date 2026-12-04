@@ -9,7 +9,7 @@ const PLAN = "先说方案：把重试上限改成 5";
 test.describe("Connect", () => {
   test.beforeEach(({ page }) => disableAutoConnect(page));
 
-  test("终端已显示、transcript 还没写入的正文先接在对话末尾，transcript 写入后只留一份，下一轮开始时清掉上一轮的", async ({
+  test("终端已显示、transcript 还没写入的正文先接在对话末尾，transcript 写入后只留一份，一轮的多留一轮再清掉", async ({
     page,
   }) => {
     await connectTo(page, TOOLS);
@@ -48,7 +48,7 @@ test.describe("Connect", () => {
     await expect(transcript.locator('[data-anchor="pending-texts"]')).toHaveCount(0);
     await expect(transcript.getByText(PLAN)).toHaveCount(1);
 
-    // One the transcript never had (cut off): it stays after its turn ended, and goes when the next turn starts.
+    // One the transcript never had (cut off): it stays through the next turn, and goes when the one after starts.
     await emit({ type: "pending_text", message_id: "m2", prompt_id: "p1", delta: "说到一半" });
     await expect(transcript.getByText("说到一半")).toBeVisible();
     await emit({
@@ -67,7 +67,12 @@ test.describe("Connect", () => {
     });
     await expect(transcript.getByText("说到一半")).toBeVisible();
     await emit({ type: "turn_start", prompt_id: "p2", trigger: "prompt" });
+    await emit({ type: "pending_text", message_id: "m3", prompt_id: "p2", delta: "新一轮的正文" });
+    await expect(transcript.getByText("新一轮的正文")).toBeVisible();
+    await expect(transcript.getByText("说到一半")).toBeVisible();
+    await emit({ type: "turn_start", prompt_id: "p3", trigger: "prompt" });
     await expect(transcript.getByText("说到一半")).toHaveCount(0);
+    await expect(transcript.getByText("新一轮的正文")).toBeVisible();
   });
 });
 

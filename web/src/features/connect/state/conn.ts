@@ -92,10 +92,14 @@ export interface ConnState {
   /** Code Mode: the calls the main line's code made that ccrpc reported, oldest first (not folded by the Host). */
   codeCalls: CodeCall[];
   /**
-   * The main line's text the terminal showed before the transcript had it, oldest first: a turn's until the turn after
-   * it starts (the transcript shown tells when it has one).
+   * The main line's text the terminal showed before the transcript had it, oldest first: those of the latest turn and
+   * of the one just before (the transcript shown tells when it has one).
    */
   pendingTexts: PendingText[];
+  /** The turn that started last (its `prompt_id`). */
+  turnId: string | null;
+  /** The pending texts (`messageId`) of before that turn: they go when the next one starts. */
+  earlierTexts: string[];
   tasks: Task[];
   /** The last turn's end (duration, usage, cost, error, aborted). */
   lastTurn: TurnEndEvent | null;
@@ -159,6 +163,8 @@ export function initial(
     queue: [],
     codeCalls: [],
     pendingTexts: [],
+    turnId: null,
+    earlierTexts: [],
     tasks: [],
     lastTurn: null,
     procExit: null,
@@ -312,11 +318,25 @@ export function apply(s: ConnState, m: InMsg): ConnState {
       return { ...s, pendingTexts: texts.slice(-MAX_PENDING_TEXTS) };
     }
     case "turn_start": {
-      // The turns before have long been written, also those ccrpc reported no end of. This one's own texts may be in
-      // already: a turn without a prompt says it started only once it runs.
-      const pendingTexts = s.pendingTexts.filter((p) => p.promptId === m.prompt_id);
-      return pendingTexts.length === s.pendingTexts.length ? s : { ...s, pendingTexts };
+      // The turn just before may not be in the transcript shown yet: its texts stay one turn more, those from before it
+      // go. Told by what was there when a turn started, not by `promptId`: narration has none. This turn's own texts may
+      // be in already: a turn without a prompt says it started only once it runs.
+      const turnId = m.prompt_id;
+      if (turnId != null && turnId === s.turnId) return s;
+      const own = (p: PendingText) => turnId != null && p.promptId === turnId;
+      const kept = s.pendingTexts.filter((p) => own(p) || !s.earlierTexts.includes(p.messageId));
+      return {
+        ...s,
+        turnId,
+        earlierTexts: kept.filter((p) => !own(p)).map((p) => p.messageId),
+        // The same list when none goes: the transcript shown is not put together again.
+        pendingTexts: kept.length === s.pendingTexts.length ? s.pendingTexts : kept,
+      };
     }
+    case "branch":
+      // The Main Line moved to another Branch (a prompt after a rewind): the transcript no longer shows the turns left
+      // behind, so nothing would take their texts over.
+      return s.pendingTexts.length === 0 ? s : { ...s, pendingTexts: [] };
     case "code_call_end":
       return {
         ...s,
@@ -405,7 +425,7 @@ export function apply(s: ConnState, m: InMsg): ConnState {
         pending: null,
       };
     default:
-      // Responses, and content events (block text, branch, workflow): not state.
+      // Responses, and content events (block text, workflow): not state.
       return s;
   }
 }

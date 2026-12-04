@@ -147,6 +147,11 @@
   ],
   "pendingTexts": [
     {
+      "messageId": "m0",
+      "promptId": "p0",
+      "text": "Earlier.\n"
+    },
+    {
       "messageId": "m1",
       "promptId": "p1",
       "text": "Plan:\n1. fix the build\n"

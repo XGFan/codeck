@@ -17,6 +17,8 @@
   {"type":"session_info","mode":"plan","model":{"id":"claude-opus-4-7","name":"Opus 4.7"},"effort":"xhigh","context_tokens":52000},
   {"type":"code_call","tool_use_id":"toolu_c1","name":"Read","input":{"file_path":"w.txt"},"code":"read('w.txt')"},
   {"type":"code_call_end","tool_use_id":"toolu_c1","is_error":false,"response":{"lines":12}},
+  {"type":"pending_text","message_id":"m00","prompt_id":"p00","delta":"Long ago.\n"},
+  {"type":"turn_start","prompt_id":"p0","trigger":"prompt"},
   {"type":"pending_text","message_id":"m0","prompt_id":"p0","delta":"Earlier.\n"},
   {"type":"turn_start","prompt_id":"p1","trigger":"prompt"},
   {"type":"pending_text","message_id":"m1","prompt_id":"p1","delta":"Plan:\n"},
