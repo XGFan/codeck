@@ -45,4 +45,25 @@ export default tseslint.config(
   { files: [`${lower}/**/*.{ts,tsx}`], ignores: mockUsers, rules: restrict(noFeatures, noMocks) },
   { files: [`${lower}/**/*.test.{ts,tsx}`, "src/ipc/index.ts"], rules: restrict(noFeatures) },
   { files: ["src/features/connect/state/**/*.{ts,tsx}"], ignores: mockUsers, rules: restrict(noMocks, noViews) },
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/lib/theme.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        { selector: "Literal[value=/prefers-color-scheme/]", message: "配色按 <html> 的 data-theme（lib/theme.ts）。" },
+      ],
+    },
+  },
+  {
+    files: ["src/features/transcript/**/*.{ts,tsx}"],
+    ignores: ["src/features/transcript/codeMode.ts", "src/**/*.test.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        { selector: "Literal[value=/prefers-color-scheme/]", message: "配色按 <html> 的 data-theme（lib/theme.ts）。" },
+        { selector: "MemberExpression[property.name='viaCode']", message: "Code Mode 的格式只在 codeMode.ts 里读。" },
+      ],
+    },
+  },
 );

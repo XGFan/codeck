@@ -3,6 +3,8 @@
 //! on the data root (files are only opened read-only); no SQLite, no tauri. Used by
 //! codeck-core (index, search, stats) and by ccrpc (following a running Session).
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 pub mod agy;
 pub mod assemble;
 pub mod codex;

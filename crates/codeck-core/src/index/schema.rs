@@ -106,3 +106,24 @@ DROP TABLE IF EXISTS projects;
 DROP TABLE IF EXISTS files;
 DROP TABLE IF EXISTS meta;
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The index is rebuilt, never migrated: whoever changes the tables raises [`SCHEMA_VERSION`], then both here.
+    #[test]
+    fn a_changed_schema_has_a_new_version() {
+        let hash = DDL
+            .split_whitespace()
+            .flat_map(str::bytes)
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+        assert_eq!(
+            (SCHEMA_VERSION, format!("{hash:016x}")),
+            (16, "7c1a55ab23049bf2".to_string()),
+            "DDL 变了：SCHEMA_VERSION 加一"
+        );
+    }
+}

@@ -1,0 +1,13 @@
+#!/bin/sh
+# The title says what changed, in one line of at most 50 characters. Install: scripts/install-git-hooks.sh
+title=$(head -n 1 "$1")
+case $title in Merge\ * | Revert\ * | fixup!* | squash!*) exit 0 ;; esac
+if ! echo "$title" | grep -qE '^(feat|fix|docs|test|style|refactor|perf|chore|build)(\([^)]+\))?: .'; then
+  echo "commit-msg: 标题写成「feat|fix|docs|test|style|refactor|perf|chore|build: 做了什么」。" >&2
+  exit 1
+fi
+n=$(printf %s "$title" | LC_ALL=en_US.UTF-8 wc -m)
+if [ "$n" -gt 50 ]; then
+  echo "commit-msg: 标题 $((n)) 个字符，最多 50 个；原因写在正文（最多 3 行）。" >&2
+  exit 1
+fi

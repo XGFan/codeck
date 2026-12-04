@@ -1,0 +1,19 @@
+# The data root is read-only (ADR-0002): nothing here writes files. The app's own cache is written under `#[expect]`. Tests are exempt (src/lib.rs).
+disallowed-methods = [
+    "std::fs::write",
+    "std::fs::remove_file",
+    "std::fs::remove_dir",
+    "std::fs::remove_dir_all",
+    "std::fs::rename",
+    "std::fs::create_dir",
+    "std::fs::create_dir_all",
+    "std::fs::copy",
+    "std::fs::hard_link",
+    "std::fs::set_permissions",
+    "std::fs::File::create",
+    "std::fs::File::create_new",
+    "std::fs::File::set_len",
+    "std::fs::OpenOptions::write",
+    "std::fs::OpenOptions::append",
+    "std::os::unix::fs::symlink",
+]

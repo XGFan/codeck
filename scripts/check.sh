@@ -43,6 +43,8 @@ done
 tab=$(printf '\t')
 web_only='web/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.prettier'
 rust_only='crates/|desktop/|Cargo\.(toml|lock)$|\.cargo/'
+# ccrpc's events and the state both the Host and the window fold them into.
+shared='crates/codeck-host/tests/fixtures/conn-events\.json$|ios/Tests/Fixtures/conn-state\.json$'
 host_paths='crates/(codeck-host|codeck-core|transcript)/|Cargo\.(toml|lock)$|\.cargo/|web/(src|public|e2e/host)/|web/(vite|playwright\.host)\.config\.ts$|web/tsconfig[^/]*\.json$|web/transcript\.html$|web/\.env\.|package\.json$|pnpm-lock\.yaml$'
 key_of() {
   tree=$(git ls-tree -r "$2" | grep -vE '\.md$')
@@ -50,7 +52,7 @@ key_of() {
   without() { echo "$tree" | grep -vE "$tab($1)"; }
   case $1 in
     rust) { without "$web_only|ios/"; only 'web/src/ipc/bindings\.ts$|ios/Tests/Fixtures/'; } ;;
-    web) { without "$rust_only|ios/"; only 'crates/ccrpc/docs/protocol\.schema\.json$'; } ;;
+    web) { without "$rust_only|ios/"; only "crates/ccrpc/docs/protocol\.schema\.json$|$shared"; } ;;
     ccrpc) only 'crates/ccrpc/|crates/transcript/|crates/codeck-host/src/ccrpc/|Cargo\.(toml|lock)$|\.cargo/' ;;
     host) only "$host_paths" ;;
   esac | git hash-object --stdin
@@ -82,7 +84,7 @@ trap 'stop; echo; echo "$me: 已中断。" >&2; exit 130' INT TERM HUP
 # Markdown (README, spec, TODO…) never needs a check, wherever it lives.
 has() { echo "$changed" | grep -vE '\.md$' | grep -qE "$1"; }
 rust_re='^(crates/|desktop/|Cargo\.(toml|lock)$|\.cargo/)'
-web_re='^(web/|package\.json$|pnpm-lock\.yaml$|\.prettier)'
+web_re="^(web/|package\.json$|pnpm-lock\.yaml$|\.prettier|$shared)"
 rust=false; ccrpc=false; web=false; host=false
 has "$rust_re" && rust=true
 has '^(crates/ccrpc/|crates/codeck-host/src/ccrpc/)' && ccrpc=true

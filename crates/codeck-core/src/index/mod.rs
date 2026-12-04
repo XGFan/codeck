@@ -206,6 +206,7 @@ fn create(conn: &Connection, root: &str) -> CoreResult<()> {
     Ok(())
 }
 
+#[allow(clippy::disallowed_methods, reason = "the app's own cache")]
 fn delete_db_files(path: &Path) {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut p = path.as_os_str().to_owned();

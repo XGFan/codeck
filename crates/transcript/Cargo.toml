@@ -23,3 +23,7 @@ ruzstd.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints.clippy]
+# Denied in src/lib.rs for what is not a test.
+disallowed_methods = "allow"

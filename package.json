@@ -17,7 +17,7 @@
     "test:e2e": "playwright test -c web/playwright.config.ts",
     "test:e2e:host": "playwright test -c web/playwright.host.config.ts",
     "tauri": "tauri",
-    "bindings": "cargo test -p codeck --lib export_bindings -- --exact"
+    "bindings": "UPDATE_BINDINGS=1 cargo test -p codeck --lib export_bindings -- --exact"
   },
   "dependencies": {
     "@tanstack/react-query": "5.104.1",

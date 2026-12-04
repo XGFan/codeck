@@ -165,6 +165,7 @@ impl fmt::Debug for Engine {
 
 impl Engine {
     /// Creates the cache dir and opens (or recreates) the index. Never writes under the data root.
+    #[allow(clippy::disallowed_methods, reason = "the app's own cache")]
     pub fn open(cfg: EngineConfig) -> CoreResult<Self> {
         std::fs::create_dir_all(&cfg.cache_dir)?;
         let prices = Arc::new(RwLock::new(
@@ -353,6 +354,7 @@ impl Engine {
     /// Adopts a price list fetched online (LiteLLM's JSON): caches its `claude-*` entries and,
     /// when they differ from the current table, re-prices every message. Returns whether costs
     /// may have changed.
+    #[allow(clippy::disallowed_methods, reason = "the app's own cache")]
     pub fn update_prices(&self, litellm_json: &str) -> CoreResult<bool> {
         let Some(table) = PriceTable::from_litellm(litellm_json) else {
             return Err(CoreError::Internal("价格表格式无法识别".into()));

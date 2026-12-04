@@ -212,16 +212,24 @@ fn sink(handle: tauri::AppHandle) -> codeck_host::EventSink {
     })
 }
 
-/// Writes `web/src/ipc/bindings.ts`. Run with `pnpm bindings`.
+/// `web/src/ipc/bindings.ts` is what the IPC types and the method table export; `pnpm bindings` writes it.
 #[cfg(test)]
 #[test]
 fn export_bindings() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../web/src/ipc/bindings.ts");
+    let out = std::env::temp_dir().join(format!("codeck-bindings-{}.ts", std::process::id()));
     specta_builder()
-        .export(
-            specta_typescript::Typescript::default(),
-            concat!(env!("CARGO_MANIFEST_DIR"), "/../web/src/ipc/bindings.ts"),
-        )
+        .export(specta_typescript::Typescript::default(), &out)
         .expect("failed to export typescript bindings");
+    let got = std::fs::read_to_string(&out).unwrap();
+    let _ = std::fs::remove_file(&out);
+    if std::env::var_os("UPDATE_BINDINGS").is_some() {
+        std::fs::write(path, &got).unwrap();
+    }
+    assert!(
+        got == std::fs::read_to_string(path).unwrap_or_default(),
+        "web/src/ipc/bindings.ts 过期了：运行 pnpm bindings"
+    );
 }
 
 /// LAN clients get `HostEvent::name()` / `payload()`: they must be what the typed events emit.
