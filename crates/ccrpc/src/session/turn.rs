@@ -362,7 +362,6 @@ struct PendingStop {
     at: Instant,
     prompt_id: Option<String>,
     last: Option<String>,
-    recovered: bool,
     failure: bool,
 }
 
@@ -412,6 +411,10 @@ impl TurnTracker {
 
     /// A turn already running at connect: its Stop (whatever its prompt id) ends it.
     pub(super) fn adopt_running(&mut self) {
+        // Its Stop was already read in the first look: it ends as any stopped turn.
+        if self.stop_pending.is_some() {
+            return;
+        }
         self.active = true;
         self.stats = TurnStats::start(None, "prompt");
         self.stats.announced = true;
@@ -464,11 +467,7 @@ impl TurnTracker {
                 // A turn opened without UserPromptSubmit (a steer delivered after Stop) learns
                 // its prompt id here.
                 if self.active && self.stats.prompt_id.is_none() && i["agent_id"].is_null() {
-                    let pid = s("prompt_id");
-                    if pid.as_ref().is_some_and(|p| self.ended_prompts.contains(p)) {
-                        return Vec::new();
-                    }
-                    self.stats.prompt_id = pid;
+                    self.stats.prompt_id = s("prompt_id");
                     self.stats.provisional = false;
                     return self.started().into_iter().collect();
                 }
@@ -478,14 +477,6 @@ impl TurnTracker {
         }
     }
 
-    fn already_closed_or_recovered(&self, pid: &str) -> bool {
-        self.ended_prompts.contains(pid)
-            || self
-                .stop_pending
-                .as_ref()
-                .is_some_and(|p| p.recovered && p.prompt_id.as_deref() == Some(pid))
-    }
-
     fn prompt_submitted(
         &mut self,
         pid: String,
@@ -493,13 +484,10 @@ impl TurnTracker {
         now: Instant,
         busy: bool,
     ) -> Vec<TurnOut> {
-        if self.already_closed_or_recovered(&pid) {
-            return Vec::new();
-        }
         let notice = text.trim_start().starts_with("<task-notification>");
-        let mut out = self.finish_stopped(now);
-        if self.already_closed_or_recovered(&pid) {
-            return out;
+        let mut out = Vec::new();
+        while self.stop_pending.is_some() {
+            out.extend(self.finish_stopped(now));
         }
         // A steer's own turn has no UserPromptSubmit: one now is a new prompt.
         if self.active && self.stats.provisional {
@@ -552,9 +540,6 @@ impl TurnTracker {
 
     fn stop(&mut self, stop: Stop, now: Instant) -> Vec<TurnOut> {
         let pid = &stop.prompt_id;
-        if pid.as_ref().is_some_and(|p| self.ended_prompts.contains(p)) {
-            return Vec::new();
-        }
         if let Some(pending) = &mut self.stop_pending {
             if pid.is_none() || pending.prompt_id == *pid || self.stats.prompt_id == *pid {
                 if stop.failure && !pending.failure && pid.is_some() {
@@ -562,6 +547,12 @@ impl TurnTracker {
                     pending.last = None;
                     self.stats.error =
                         Some(json!({"kind": stop.error, "message": stop.last_message}));
+                } else if pid.is_some()
+                    && !stop.failure
+                    && !pending.failure
+                    && stop.last_message.is_some()
+                {
+                    pending.last = stop.last_message;
                 }
             } else if let Some(deferred) =
                 self.deferred_stops.iter_mut().find(|s| s.prompt_id == *pid)
@@ -576,11 +567,13 @@ impl TurnTracker {
             return Vec::new();
         }
         let mut out = Vec::new();
-        let recovered = !self.active;
-        if recovered {
+        if !self.active {
             let Some(id) = pid else {
                 return out; // An uncorrelated Stop does not establish a turn.
             };
+            if self.ended_prompts.contains(id) {
+                return out;
+            }
             self.stats = TurnStats::start(Some(id.clone()), "prompt");
             // A Stop proves the turn ran, not when it began or how much it used.
             self.stats.started = None;
@@ -609,7 +602,6 @@ impl TurnTracker {
             at: now,
             prompt_id: stop.prompt_id,
             last: (!stop.failure).then(|| self.last_text.clone()).flatten(),
-            recovered,
             failure: stop.failure,
         });
         out
@@ -701,11 +693,7 @@ impl TurnTracker {
     pub(super) fn poll(&mut self, now: Instant, mut idle_since: Option<Instant>) -> Vec<TurnOut> {
         let mut out = Vec::new();
         if let Some(pending) = &self.stop_pending
-            && (self.stats.marker_seen
-                || ((!pending.recovered
-                    || idle_since.is_some()
-                    || !self.deferred_stops.is_empty())
-                    && now.duration_since(pending.at) >= STOP_CATCH_UP))
+            && (self.stats.marker_seen || now.duration_since(pending.at) >= STOP_CATCH_UP)
         {
             out = self.finish_stopped(now);
             // A turn opened just now counts its idle afresh.
@@ -1308,17 +1296,6 @@ mod tests {
     }
 
     #[test]
-    fn autonomous_stop_before_a_late_submit_does_not_open_the_same_id_twice() {
-        let (mut t, now) = (TurnTracker::new(), Instant::now());
-        let out = stop(&mut t, now, "wake", "done");
-        assert_eq!(starts(&out).len(), 1);
-        assert!(submit(&mut t, now, "wake", "late").is_empty());
-        let out = marker(&mut t, now, 15);
-        assert_eq!(ends(&out).len(), 1);
-        assert!(submit(&mut t, now, "wake", "later").is_empty());
-    }
-
-    #[test]
     fn autonomous_recovery_requires_a_main_line_hook_with_an_id() {
         let (mut t, now) = (TurnTracker::new(), Instant::now());
         for payload in [
@@ -1329,19 +1306,6 @@ mod tests {
             assert!(hook(&mut t, now, "Stop", payload).is_empty());
         }
         assert!(!t.active());
-    }
-
-    #[test]
-    fn autonomous_stop_waits_for_more_evidence_when_the_transcript_marker_is_missing() {
-        let (mut t, now) = (TurnTracker::new(), Instant::now());
-        // A marker observed before the first correlated hook carries no prompt_id.
-        assert!(marker(&mut t, now, 500).is_empty());
-        stop(&mut t, now, "wake", "done");
-        let at = now + STOP_CATCH_UP;
-        assert!(t.poll(at, None).is_empty(), "still busy");
-        let out = t.poll(at, Some(at));
-        assert_eq!(ends(&out)[0]["prompt_id"], "wake");
-        assert!(ends(&out)[0]["duration_ms"].is_null());
     }
 
     #[test]
@@ -1369,6 +1333,79 @@ mod tests {
             assert_eq!(ends(&out)[0]["prompt_id"], pid);
             assert_eq!(ends(&out)[0]["duration_ms"], ms);
         }
+    }
+
+    #[test]
+    fn autonomous_stop_without_a_marker_ends_after_the_catch_up() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        // Its marker was read before its Stop.
+        assert!(marker(&mut t, now, 500).is_empty());
+        stop(&mut t, now, "wake", "first");
+        // A Stop hook made claude go on: the last text counts, a Stop without an id does not.
+        stop(&mut t, now, "wake", "final");
+        hook(
+            &mut t,
+            now,
+            "Stop",
+            json!({"last_assistant_message": "noise"}),
+        );
+        let out = t.poll(now + STOP_CATCH_UP, None);
+        assert_eq!(ends(&out).len(), 1);
+        assert_eq!(ends(&out)[0]["last_text"], "final");
+        assert!(ends(&out)[0]["duration_ms"].is_null());
+    }
+
+    /// A teammate's message waiting at Stop makes claude go on under the same prompt id, with no
+    /// marker in between (seen in 2.1.327): each stretch is still a turn.
+    #[test]
+    fn a_turn_going_on_under_an_ended_prompt_id_is_reported() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        submit(&mut t, now, "p1", "go");
+        submit(&mut t, now, "p1", "from a teammate");
+        stop(&mut t, now, "p1", "first");
+        let at = now + STOP_CATCH_UP;
+        assert_eq!(ends(&t.poll(at, None)).len(), 1);
+        let tool = json!({"prompt_id": "p1", "tool_name": "Bash"});
+        assert_eq!(starts(&hook(&mut t, at, "PreToolUse", tool)).len(), 1);
+        stop(&mut t, at, "p1", "second");
+        assert_eq!(ends(&marker(&mut t, at, 7))[0]["last_text"], "second");
+        // Likewise when the next message comes only after that.
+        assert_eq!(starts(&submit(&mut t, at, "p1", "more")).len(), 1);
+        stop(&mut t, at, "p1", "third");
+        assert_eq!(ends(&marker(&mut t, at, 8))[0]["last_text"], "third");
+    }
+
+    #[test]
+    fn a_new_prompt_ends_every_stopped_turn_before_it() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        submit(&mut t, now, "p1", "go");
+        stop(&mut t, now, "p1", "first");
+        stop(&mut t, now, "wake", "result");
+        let out = submit(&mut t, now, "p2", "next");
+        let ended: Vec<_> = ends(&out)
+            .iter()
+            .map(|e| (&e["prompt_id"], &e["aborted"]))
+            .collect();
+        assert_eq!(
+            ended,
+            [
+                (&json!("p1"), &json!(false)),
+                (&json!("wake"), &json!(false))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stop_read_at_connect_ends_the_running_turn() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        let failed =
+            json!({"prompt_id": "p1", "error": "server_error", "last_assistant_message": "failed"});
+        hook(&mut t, now, "StopFailure", failed);
+        t.adopt_running();
+        let out = marker(&mut t, now, 7);
+        assert_eq!(ends(&out).len(), 1);
+        assert_eq!(ends(&out)[0]["aborted"], false);
+        assert_eq!(ends(&out)[0]["error"]["kind"], "server_error");
     }
 
     #[test]
