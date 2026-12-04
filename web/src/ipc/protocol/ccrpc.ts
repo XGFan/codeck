@@ -88,7 +88,7 @@ export interface CodeCallEndEvent {
 export interface PendingTextEvent {
   type: "pending_text";
   message_id: string;
-  /** The turn's (as `turn_start` / `turn_end` give it). */
+  /** The turn's (as `turn_start` / `turn_end` give it); null for narration, which comes whole. */
   prompt_id: string | null;
   delta: string;
 }

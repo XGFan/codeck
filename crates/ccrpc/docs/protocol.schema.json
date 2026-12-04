@@ -382,14 +382,14 @@
       "properties": {
         "message_id": {
           "type": "string",
-          "description": "Claude Code 给这条显示中的消息的 id（既不是 API 的 message id，也不是 transcript 条目的 uuid）。一条消息可以是 transcript 里的几个 text block（夹着工具调用）。"
+          "description": "Claude Code 给这条显示中的消息的 id（既不是 API 的 message id，也不是 transcript 条目的 uuid；narration 例外，是它的条目 uuid）。一条消息可以是 transcript 里的几个 text block（夹着工具调用）。"
         },
         "prompt_id": {
           "type": [
             "string",
             "null"
           ],
-          "description": "这条消息所在一轮的提示词 id（同 turn_start / turn_end 的 prompt_id）。"
+          "description": "这条消息所在一轮的提示词 id（同 turn_start / turn_end 的 prompt_id）；narration 为 null。"
         },
         "text": {
           "type": "string",
@@ -3447,7 +3447,7 @@
               "string",
               "null"
             ],
-            "description": "这条消息所在一轮的提示词 id（同 turn_start / turn_end 的 prompt_id）。"
+            "description": "这条消息所在一轮的提示词 id（同 turn_start / turn_end 的 prompt_id）；narration 为 null。"
           },
           "delta": {
             "type": "string",

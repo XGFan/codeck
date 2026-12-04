@@ -15,6 +15,9 @@ const MOCK_BTW_LONG: [&str; 3] = [
     "L21\n\nL22\n\nL23\n\nL24\n\nL25 end",
 ];
 
+/// A thinking block's signature that says it is narration, shaped like Claude Code's.
+const NARRATION_SIG: &str = "CAQSLwoRCBMYAjgBQgluYXJyYXRpb24SDAABAgMEBQYHCAkKCxoMDA0ODxAREhMUFRYX";
+
 /// The `id` of the option of a `choice` whose label is `label`.
 fn option_id(choice: &Value, label: &str) -> Value {
     choice["options"]
@@ -36,7 +39,7 @@ fn option_id(choice: &Value, label: &str) -> Value {
 /// ends during that reply rather than racing a foreground sleep; its notification is answered as
 /// slowly);
 /// `MOCK-LINES` with three lines of text, 300 ms apart (shown a few lines at a time); `MOCK-SPLIT` with
-/// text, a Glob call and more text in one message;
+/// text, a Glob call and more text in one message; `MOCK-NARRATION` with narration and text;
 /// anything else (tool results too) with text `ok`.
 fn mock_model() -> String {
     use std::net::TcpListener;
@@ -350,31 +353,52 @@ fn mock_model() -> String {
                     "message_start",
                     json!({"type": "message_start", "message": msg}),
                 );
+                let mut at = 0;
+                if text.contains("MOCK-NARRATION") {
+                    ev(
+                        "content_block_start",
+                        json!({"type": "content_block_start", "index": at, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+                    );
+                    for delta in [
+                        json!({"type": "thinking_delta", "thinking": "Looking around.\n\n"}),
+                        json!({"type": "signature_delta", "signature": NARRATION_SIG}),
+                    ] {
+                        ev(
+                            "content_block_delta",
+                            json!({"type": "content_block_delta", "index": at, "delta": delta}),
+                        );
+                    }
+                    ev(
+                        "content_block_stop",
+                        json!({"type": "content_block_stop", "index": at}),
+                    );
+                    at += 1;
+                }
                 if let Some((id, name, input)) = &tool {
                     ev(
                         "content_block_start",
-                        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}),
+                        json!({"type": "content_block_start", "index": at, "content_block": {"type": "tool_use", "id": id, "name": name, "input": {}}}),
                     );
                     ev(
                         "content_block_delta",
-                        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": input.to_string()}}),
+                        json!({"type": "content_block_delta", "index": at, "delta": {"type": "input_json_delta", "partial_json": input.to_string()}}),
                     );
                 } else {
                     ev(
                         "content_block_start",
-                        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                        json!({"type": "content_block_start", "index": at, "content_block": {"type": "text", "text": ""}}),
                     );
                     for w in words {
                         std::thread::sleep(Duration::from_millis(gap));
                         ev(
                             "content_block_delta",
-                            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": w}}),
+                            json!({"type": "content_block_delta", "index": at, "delta": {"type": "text_delta", "text": w}}),
                         );
                     }
                 }
                 ev(
                     "content_block_stop",
-                    json!({"type": "content_block_stop", "index": 0}),
+                    json!({"type": "content_block_stop", "index": at}),
                 );
                 ev(
                     "message_delta",
@@ -3037,6 +3061,7 @@ fn btw_ended(rpc: &mut Rpc) {
 /// The main line's text as it is shown (the plugin's MessageDisplay): `pending_text` batches, in
 /// order and under the turn's prompt id, of the text the transcript then has; none kept after the
 /// turn. One message shown can be several text blocks of the transcript (text, a tool call, text).
+/// Narration, for which MessageDisplay does not come, is told too (the plugin's module).
 #[test]
 #[ignore = "real Claude Code against a local mock model; needs toh and claude"]
 fn mock_model_pending_text() {
@@ -3095,6 +3120,18 @@ fn mock_model_pending_text() {
             "transcript 里没有 {t:?}"
         );
     }
+
+    until_idle(&mut rpc);
+    rpc.forget();
+    rpc.call(
+        "p3",
+        json!({"type": "prompt", "text": "MOCK-NARRATION MOCK-LINES please"}),
+    );
+    // The text after it takes about a second more.
+    rpc.until("narration 的 pending_text", Duration::from_secs(20), |v| {
+        v["type"] == "pending_text" && v["delta"] == "Looking around.\n\n"
+    });
+    rpc.event("turn_end", Duration::from_secs(30));
 }
 
 /// `compact` waits for the compaction: answered with the compact boundary's trigger and context

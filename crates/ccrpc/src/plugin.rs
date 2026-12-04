@@ -1,7 +1,8 @@
 //! The ccrpc Plugin (ADR-0003): generated into ccrpc's data directory as a local marketplace and
 //! installed with Claude Code's own CLI (`claude plugin …`), so ccrpc never writes Claude Code's
 //! configuration itself. The plugin holds hooks only (no skills, agents, commands or MCP servers:
-//! nothing that costs model context); each hook runs `<this ccrpc> hook`.
+//! nothing that costs model context); each hook runs `<this ccrpc> hook`. One is a hooks module
+//! (`plugin_narration.js`), for what no hook event tells.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -35,9 +36,13 @@ const EVENTS: &[(&str, Option<&str>)] = &[
     ("MessageDisplay", None),
 ];
 
-/// Bumped when [`EVENTS`] changes: `claude plugin update` keeps a version it already has, so only a
-/// new version brings new hooks to an installed plugin (1: PreCompact, MessageDisplay).
-const HOOKS_REVISION: u32 = 1;
+/// The hooks module's file, beside hooks.json.
+const MODULE: &str = "narration.js";
+
+/// Bumped when [`EVENTS`] or the module changes: `claude plugin update` keeps a version it already
+/// has, so only a new version brings new hooks to an installed plugin (1: PreCompact, MessageDisplay;
+/// 2: the module).
+const HOOKS_REVISION: u32 = 2;
 
 /// `$XDG_DATA_HOME/ccrpc/plugin`, else `~/.local/share/ccrpc/plugin`: the marketplace root.
 pub fn marketplace_dir() -> PathBuf {
@@ -86,7 +91,16 @@ pub fn hooks_json(exe: &Path) -> Value {
         }
         hooks.insert(event.to_string(), json!([entry]));
     }
-    json!({"hooks": hooks})
+    json!({"hooks": hooks, "modules": [format!("./{MODULE}")]})
+}
+
+/// The hooks module for `exe`: it runs the same command as the hooks.
+fn module_js(exe: &Path) -> String {
+    let argv = json!([exe, "hook", "--protocol", HOOK_PROTOCOL.to_string()]);
+    format!(
+        "const HOOK = {argv};\n\n{}",
+        include_str!("plugin_narration.js")
+    )
 }
 
 /// Writes the marketplace with the plugin into `root`; returns the plugin's own directory (the one
@@ -113,6 +127,7 @@ pub fn generate(root: &Path, exe: &Path) -> Result<PathBuf> {
             "description": "ccrpc 的 hooks：只在 clay Pane 里把事件报告给 ccrpc、代答审批与提问"}),
     )?;
     write(plugin.join("hooks/hooks.json"), hooks_json(exe))?;
+    std::fs::write(plugin.join("hooks").join(MODULE), module_js(exe))?;
     Ok(plugin)
 }
 
@@ -336,6 +351,12 @@ mod tests {
         .unwrap();
         assert_eq!(m["plugins"][0]["source"], "./ccrpc");
         assert!(p.join(".claude-plugin/plugin.json").is_file());
-        assert!(p.join("hooks/hooks.json").is_file());
+        let hooks: Value =
+            serde_json::from_slice(&std::fs::read(p.join("hooks/hooks.json")).unwrap()).unwrap();
+        let module = p.join("hooks").join(hooks["modules"][0].as_str().unwrap());
+        let js = std::fs::read_to_string(module).unwrap();
+        assert!(js.starts_with(&format!(
+            r#"const HOOK = ["/x/ccrpc","hook","--protocol","{HOOK_PROTOCOL}"];"#
+        )));
     }
 }

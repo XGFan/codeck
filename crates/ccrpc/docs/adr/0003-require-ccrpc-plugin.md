@@ -14,4 +14,5 @@ ccrpc 原先对 Claude Code 完全透明，审批、AskUserQuestion、轮次边�
 - 后台 Subagent 的审批在 hook 阻塞期间不显示审批框，因此不能扣住：hook 只报告，ccrpc 仍按屏幕上的审批框按键作答（布局库与分析器照旧覆盖审批类布局）。ExitPlanMode 的“同意”hook 给不了，计划审批仍是按屏幕作答的 choice。
 - hook 作答时 TUI 多一行 `Allowed / Denied by PermissionRequest hook`，transcript 多一条 `hook_permission_decision`；每次 Stop hook 写一条 `stop_hook_summary`。这些不进模型上下文。
 - 一轮改为与 Claude Code 一致：一条提示词一轮，后台任务的结果通知自成一轮。协议升为 2。
+- hook 事件报不出的 narration 由插件里的一个 hooks module（claude 进程内运行）报告；它只读 `session.append` 的行、原样放行，不改写、不加界面。这套接口还在早期，claude 改了它就收不到 narration，其余照常。
 - 写入与读屏幕仍只经 ToH：提示词、按键、其余界面不受影响。

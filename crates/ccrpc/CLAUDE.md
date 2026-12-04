@@ -6,7 +6,7 @@ ccrpc：让 Host 本机的脚本以 JSONL（stdin / stdout）驱动跑在 ToH cl
 
 ## 硬约束
 
-- **ccrpc 插件**（[ADR-0003](docs/adr/0003-require-ccrpc-plugin.md)）：受控 Session 必须装 ccrpc 插件。插件只含 hooks（不加 skills、agents、命令、MCP、channel），只在 clay Pane 里生效；hook 除 PermissionRequest 的决定外不向 stdout 写任何东西（会进上下文）。不用 `claude -p`。
+- **ccrpc 插件**（[ADR-0003](docs/adr/0003-require-ccrpc-plugin.md)）：受控 Session 必须装 ccrpc 插件。插件只含 hooks（不加 skills、agents、命令、MCP、channel；其中一个是在 claude 进程里运行的 hooks module，只报告、不改写），只在 clay Pane 里生效；hook 除 PermissionRequest 的决定外不向 stdout 写任何东西（会进上下文）。不用 `claude -p`。
 - **不改变 Claude Code 的表现**：人在 TUI 上看到的界面与能做的操作与没有插件时一样。只扣住阻塞时界面照常显示的 hook（主线的审批与 AskUserQuestion）；后台 Subagent 的审批、ExitPlanMode 不扣，按屏幕作答。
 - 写只经 Holder 的 PTY 与插件的 PermissionRequest 回复；读用 transcript、进程文件、屏幕与插件报来的 hook 事件。
 - **只读**：Claude Code 配置目录下的文件只用 `File::open` 读，绝不写、移动、删除；插件经 `claude plugin` 命令安装。ToH 状态目录里的文件一律不读、不拼路径：Holder 经 `toh ls --json` / `toh new --json` 得到，按其中的 socket 连上（ToH ADR-0051，见 `toh.rs`）。ccrpc 只写自己的状态目录（`CCRPC_STATE_DIR`）与数据目录。
@@ -32,7 +32,7 @@ cargo test --test e2e mock_ -- --ignored --test-threads=6                 # 端�
 - `hook`：`ccrpc hook`（插件每个 hook 运行它：报到、记下主线等着作答的 AskUserQuestion、把事件交给连着的 ccrpc、等 PermissionRequest 的回复）与 ccrpc 一侧的 hook socket。
 - `history`：`get_messages` 的后台线程，增量维护 Main Line 与 Subagent Run 的内容块，分页。
 - `log`：`--log FILE` 的日志（`clog!`）。
-- `plugin`：生成与安装 ccrpc 插件（`ccrpc plugin install`）。
+- `plugin`：生成与安装 ccrpc 插件（`ccrpc plugin install`）；`plugin_narration.js` 是它带的 hooks module（报告 narration）。
 - `toh`：与 ToH 的接口：`toh ls --json [--watch]`、`toh new --json`、`toh hide|show`。
 - `locate`：进程树（Pane 的 shell 下的 claude）、进程文件、transcript 路径。
 - `pty`：Holder unix socket 连接（toh-proto 帧）、常驻 VT（跟随 Size 帧报来的 PTY 尺寸）、写入（bracketed paste、按键、调尺寸）。
