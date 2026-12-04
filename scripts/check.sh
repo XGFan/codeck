@@ -2,7 +2,7 @@
 # The checks a push needs (instead of CI), for the pre-push hook and by hand:
 #   scripts/check.sh           what a push to origin/main would bring
 #   scripts/check.sh --all     every group, whatever changed
-# Rust changes → fmt, clippy, tests (plus ccrpc's mock end-to-end tests when ccrpc changed); frontend
+# Rust changes → fmt, clippy, tests (plus ccrpc's mock end-to-end tests when ccrpc or Claude Code changed); frontend
 # changes → Prettier, typecheck, lint, vitest, E2E; either, where the daemon or the page it serves reads
 # it → the real-backend E2E; docs only → nothing.
 #
@@ -46,6 +46,8 @@ rust_only='crates/|desktop/|Cargo\.(toml|lock)$|\.cargo/'
 # ccrpc's events and the state both the Host and the window fold them into.
 shared='crates/codeck-host/tests/fixtures/conn-events\.json$|ios/Tests/Fixtures/conn-state\.json$'
 host_paths='crates/(codeck-host|codeck-core|transcript)/|Cargo\.(toml|lock)$|\.cargo/|web/(src|public|e2e/host)/|web/(vite|playwright\.host)\.config\.ts$|web/tsconfig[^/]*\.json$|web/transcript\.html$|web/\.env\.|package\.json$|pnpm-lock\.yaml$'
+# ccrpc's end-to-end tests run the installed Claude Code: a new version counts as new content.
+claude=$(claude --version 2>/dev/null)
 key_of() {
   tree=$(git ls-tree -r "$2" | grep -vE '\.md$')
   only() { echo "$tree" | grep -E "$tab($1)"; }
@@ -53,7 +55,7 @@ key_of() {
   case $1 in
     rust) { without "$web_only|ios/"; only 'web/src/ipc/bindings\.ts$|ios/Tests/Fixtures/'; } ;;
     web) { without "$rust_only|ios/"; only "crates/ccrpc/docs/protocol\.schema\.json$|$shared"; } ;;
-    ccrpc) only 'crates/ccrpc/|crates/transcript/|crates/codeck-host/src/ccrpc/|Cargo\.(toml|lock)$|\.cargo/' ;;
+    ccrpc) only 'crates/ccrpc/|crates/transcript/|crates/codeck-host/src/ccrpc/|Cargo\.(toml|lock)$|\.cargo/'; echo "$claude" ;;
     host) only "$host_paths" ;;
   esac | git hash-object --stdin
 }
@@ -94,6 +96,9 @@ if ! $rust && ! $web; then
   echo "$me: 只有文档等改动，跳过检查。"
   exit 0
 fi
+
+# Whatever changed: skipped below when it passed on the same content with this version.
+[ -n "$claude" ] && ccrpc=true
 
 clean=true
 git diff --quiet HEAD -- || clean=false
