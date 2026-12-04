@@ -1,0 +1,14 @@
+# 每份文档的上限（字节）。超了先删或合并旧内容；放宽上限、新增文档都要先问用户。
+2048 CLAUDE.md
+3072 README.md
+10240 docs/decisions.md
+4096 docs/usage.md
+4096 docs/iphone.md
+6144 docs/TODO.md
+10240 docs/Bugs.md
+23552 crates/ccrpc/README.md
+12288 crates/ccrpc/TODO.md
+3072 crates/ccrpc/docs/decisions.md
+53248 crates/ccrpc/docs/probes.md
+4096 crates/codeck-cli/SKILL.md
+4096 demo/README.md
