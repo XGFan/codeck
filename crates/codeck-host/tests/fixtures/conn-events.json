@@ -21,6 +21,7 @@
   {"type":"turn_start","prompt_id":"p1","trigger":"prompt"},
   {"type":"pending_text","message_id":"m1","prompt_id":"p1","delta":"Plan:\n"},
   {"type":"pending_text","message_id":"m1","prompt_id":"p1","delta":"1. fix the build\n"},
+  {"type":"turn_start","prompt_id":"p1","trigger":"prompt"},
   {"type":"turn_end","prompt_id":"p1","trigger":"prompt","last_text":"Done.","error":null,"aborted":false,"restored_text":null,"restored_uuid":null,"background_tasks":[],"duration_ms":8123,"usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":30,"cache_creation_input_tokens":0},"api_cost":0.0123},
   {"type":"analysis_failed","error":"超时","title":"a box"},
   {"type":"start_failed","code":"exited","message":"claude 没有启动"}
