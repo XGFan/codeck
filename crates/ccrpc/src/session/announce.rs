@@ -1,5 +1,5 @@
 //! What goes out for the current waiting: a permission request, a question, a choice from the
-//! layout library (or the folder trust dialog), the analyzer's result, or the dialog's screen.
+//! layout library (or a startup trust dialog), the analyzer's result, or the dialog's screen.
 
 use super::*;
 
@@ -57,9 +57,10 @@ impl Announced {
         }
     }
 
-    /// The folder trust dialog, announced as a choice.
+    /// A startup trust dialog ([`recognize::trust_dialog`]), announced as a choice.
     pub(super) fn is_trust(&self) -> bool {
-        matches!(self, Announced::Choice { layout, .. } if layout == TRUST_LAYOUT)
+        matches!(self, Announced::Choice { layout, .. }
+            if layout == TRUST_LAYOUT || layout == TRUST_ADD_DIR_LAYOUT)
     }
 }
 
@@ -80,21 +81,28 @@ impl Engine {
         }
         self.startup_checked = Some(Instant::now());
         let lines = self.screen().map(|s| s.lines).unwrap_or_default();
-        // The folder trust dialog is answered as a choice.
-        if recognize::trust_folder(&lines).is_some() {
-            if !self.announced.as_ref().is_some_and(Announced::is_trust) {
+        // A trust dialog is answered as a choice; several `--add-dir` ask one after the other.
+        if let Some(d) = recognize::trust_dialog(&lines) {
+            let (layout, title) = match d.add_dir {
+                None => (TRUST_LAYOUT, recognize::TRUST_TITLE),
+                Some(_) => (TRUST_ADD_DIR_LAYOUT, recognize::ADD_DIR_TITLE),
+            };
+            let options = json!([
+                {"id": "1", "label": d.yes, "meaning": "allow", "description": d.add_dir},
+                {"id": "2", "label": d.no, "meaning": "deny", "description": null}]);
+            let known = matches!(&self.announced, Some(Announced::Choice { layout: l, event, .. })
+                if l == layout && event["options"] == options);
+            if !known {
                 self.choice_seq += 1;
                 let rid = format!("choice:{}", self.choice_seq);
-                let ev = json!({"type": "choice", "request_id": rid, "title": recognize::TRUST_TITLE,
-                    "options": [
-                        {"id": "1", "label": recognize::TRUST_YES, "meaning": "allow", "description": null},
-                        {"id": "2", "label": recognize::TRUST_NO, "meaning": "deny", "description": null}],
-                    "tool_use_id": null, "layout": TRUST_LAYOUT, "layout_source": "builtin"});
-                crate::clog!("recognize choice layout={TRUST_LAYOUT} source=builtin");
+                let ev = json!({"type": "choice", "request_id": rid, "title": title,
+                    "options": options, "tool_use_id": null, "layout": layout,
+                    "layout_source": "builtin"});
+                crate::clog!("recognize choice layout={layout} source=builtin");
                 crate::log::screen(lines.iter().map(String::as_str));
                 self.announced = Some(Announced::Choice {
                     id: rid,
-                    layout: TRUST_LAYOUT.to_string(),
+                    layout: layout.to_string(),
                     event: ev.clone(),
                     gone_since: None,
                 });
@@ -133,7 +141,7 @@ impl Engine {
         }
     }
 
-    /// Answers the folder trust dialog: the cursor onto the option, then Enter.
+    /// Answers a startup trust dialog: the cursor onto the option, then Enter.
     pub(super) fn answer_trust(&mut self, request_id: &str, option_id: &str) -> CmdResult {
         let want_yes = match option_id {
             "1" => true,
@@ -141,35 +149,41 @@ impl Engine {
             _ => {
                 return err(
                     "bad_request",
-                    format!(
-                        "没有对应的选项：{option_id}；可选 \"1\"（{}）、\"2\"（{}）",
-                        recognize::TRUST_YES,
-                        recognize::TRUST_NO
-                    ),
+                    format!("没有对应的选项：{option_id}；可选 \"1\"（Yes）、\"2\"（No）"),
                 );
             }
         };
+        // Claude Code ignores keys for the first 500 ms of an `--add-dir` dialog.
+        self.wait_until(DIALOG_SETTLE, |_| false);
         for _ in 0..3 {
             let now = self.fresh_screen()?;
-            let Some(on_yes) = recognize::trust_folder(&now.lines) else {
+            let Some(d) = recognize::trust_dialog(&now.lines) else {
                 return Err(self.unrecognized("answer_choice", Some(&now)));
             };
-            if on_yes == want_yes {
+            if d.on_yes == want_yes {
                 self.keys(key::ENTER)?;
                 self.reported.answered(request_id);
+                // The next `--add-dir` may be asked about right away.
                 let gone = self.wait_screen(Duration::from_secs(10), |_, s| {
-                    recognize::trust_folder(&s.lines).is_none().then_some(())
+                    recognize::trust_dialog(&s.lines)
+                        .is_none_or(|next| next.add_dir != d.add_dir)
+                        .then_some(())
                 });
                 if gone.is_none() {
                     return err("timeout", "回车后 10 秒内信任框没有关闭");
                 }
-                self.announced = None;
-                self.startup_trust = !want_yes;
+                let next = |a: &Announced| a.is_trust() && !a.is(request_id);
+                if !self.announced.as_ref().is_some_and(next) {
+                    self.announced = None;
+                    self.startup_trust = !want_yes;
+                }
                 return Ok(json!({"state": self.state.name()}));
             }
             self.keys(if want_yes { key::DOWN } else { key::UP })?;
             self.wait_screen(Duration::from_millis(500), |_, s| {
-                (recognize::trust_folder(&s.lines) == Some(want_yes)).then_some(())
+                recognize::trust_dialog(&s.lines)
+                    .is_some_and(|d| d.on_yes == want_yes)
+                    .then_some(())
             });
         }
         Err(self.unrecognized("answer_choice", None))

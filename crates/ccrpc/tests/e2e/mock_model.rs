@@ -3286,6 +3286,53 @@ fn mock_model_start_failed_untrusted() {
     rpc.shell_pid = None;
 }
 
+/// Starting with `--add-dir` folders not trusted yet: a choice for each, one after the other, and
+/// (since 2.1.336) No starts the Session without that folder.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_add_dir_at_startup() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let dirs = dirs.each_ref().map(|d| d.path().canonicalize().unwrap());
+    let mut cmd = ccrpc_cmd(&env);
+    cmd.args(["new", "--cwd"])
+        .arg(&env.work)
+        .args(["--", "--plugin-dir"])
+        .arg(&env.plugin_dir);
+    for d in &dirs {
+        cmd.arg(format!("--add-dir={}", d.display()));
+    }
+    let mut rpc = Rpc::spawn(cmd);
+    let ready = rpc.event("ready", Duration::from_secs(20));
+    rpc.shell_pid = shell_pid(&env, ready["holder_id"].as_str().unwrap());
+    // Yes to the first, No to the second: claude starts over without it, and asks about the first again.
+    let mut asked = Vec::new();
+    loop {
+        let v = rpc.until("trust or started", Duration::from_secs(30), |v| {
+            v["type"] == "choice" || v["type"] == "started"
+        });
+        if v["type"] == "started" {
+            break;
+        }
+        assert_eq!(v["layout"], "trust_add_dir", "{v}");
+        let dir = v["options"][0]["description"].as_str().unwrap();
+        let i = dirs.iter().position(|d| d.as_os_str() == dir).unwrap();
+        let option = if i == 0 { "1" } else { "2" };
+        asked.push(i);
+        rpc.call(
+            &format!("t{}", asked.len()),
+            json!({"type": "answer_choice", "request_id": v["request_id"],
+                "option_id": option}),
+        );
+    }
+    assert_eq!(asked[..2], [0, 1]);
+    let left_out = dirs[1].file_name().unwrap().to_str().unwrap().to_owned();
+    wait_screen(&mut rpc, "g", |l| {
+        let text = l.concat();
+        text.contains("Started without --add-dir") && text.contains(&left_out)
+    });
+}
+
 /// `prompt` with a slash command, whatever it does: a panel that leaves no record (`/cost`) is
 /// delivered `as "command"` within a few seconds, not after 30 s; a local command with a record
 /// (`/rename`) has its uuid; a Tab in a prompt is recorded as spaces and still confirmed; a plugin's

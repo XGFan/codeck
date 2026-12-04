@@ -25,10 +25,13 @@ use crate::common::{CliError, cap};
 
 /// How long ccrpc may take to start the Session, and how long the first prompt may take to go out.
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
-const TRUST_LAYOUT: &str = "trust_folder";
+/// The trust dialogs for the folder claude starts in, and for an `--add-dir` one.
+const TRUST_LAYOUTS: [&str; 2] = ["trust_folder", "trust_add_dir"];
 /// The one sentence for a folder nobody trusted yet, whichever way it is found out.
 const UNTRUSTED_DIR: &str = "目录还没有信任，先在终端里用 claude 打开一次";
-/// ccrpc needs up to 10 s to see the folder trust dialog close.
+/// The trust dialog ignores keys for its first 500 ms.
+const TRUST_SETTLE: Duration = Duration::from_millis(500);
+/// How long claude may take to exit and ccrpc to close the Pane.
 const TRUST_ANSWER_WAIT: Duration = Duration::from_secs(15);
 /// After closing its stdin, how long ccrpc gets to detach before we exit without it.
 const DETACH_WAIT: Duration = Duration::from_secs(5);
@@ -265,7 +268,7 @@ fn drive(
                 ready = true;
             }
             Some("started") => session = v["session_id"].as_str().map(str::to_owned),
-            Some("choice") if v["layout"] == TRUST_LAYOUT => {
+            Some("choice") if TRUST_LAYOUTS.iter().any(|l| v["layout"] == *l) => {
                 return Err(Failure::Error(refuse_trust(rx, stdin, &v, holder.clone())));
             }
             Some("choice") => {
@@ -356,39 +359,31 @@ fn send(stdin: &mut ChildStdin, v: &Value) -> std::io::Result<()> {
     stdin.flush()
 }
 
-/// The folder trust dialog is a security boundary: an AI does not answer it with yes. Answering no
-/// makes this claude exit without a Session, and ccrpc then closes the Pane's shell itself and ends.
+/// A trust dialog is a security boundary: an AI does not answer it with yes. Esc makes this claude
+/// exit without a Session (No would start one without the `--add-dir` folder), and ccrpc then closes
+/// the Pane's shell itself and ends.
 fn refuse_trust(
     rx: &Receiver<Value>,
     stdin: &mut ChildStdin,
     choice: &Value,
     holder: Option<String>,
 ) -> CliError {
+    // The `--add-dir` folder asked about is the description of the option that adds it.
+    let add_dir = choice["options"][0]["description"].as_str();
     let mut refused = CliError {
         code: "untrusted_dir",
-        message: UNTRUSTED_DIR.to_owned(),
+        message: match add_dir {
+            Some(d) => format!("附加目录 {d} 还没有信任，先在终端里用 claude 打开一次"),
+            None => UNTRUSTED_DIR.to_owned(),
+        },
         holder_id: holder,
     };
-    let deny = choice["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|o| o["meaning"] == "deny")
-        .and_then(|o| o["id"].as_str());
-    let Some(deny) = deny else {
-        return refused;
-    };
-    let answer = json!({
-        "id": "trust",
-        "type": "answer_choice",
-        "request_id": choice["request_id"],
-        "option_id": deny,
-    });
+    thread::sleep(TRUST_SETTLE);
+    let answer = json!({"id": "trust", "type": "send_keys", "keys": ["esc"]});
     if send(stdin, &answer).is_err() {
         return refused;
     }
-    // Not the answer's response: claude exiting can make it report a failure. `start_failed` is
-    // how ccrpc says claude never got a Session and that it closed the Pane.
+    // `start_failed` is how ccrpc says claude never got a Session and that it closed the Pane.
     let until = Instant::now() + TRUST_ANSWER_WAIT;
     while let Ok(v) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
         if v["type"] == "start_failed" {

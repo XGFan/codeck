@@ -745,16 +745,43 @@ pub fn btw_text(rows: &[String]) -> String {
         .join("\n")
 }
 
-/// The folder trust dialog shown before a Session starts in a folder not trusted yet: an
-/// unnumbered menu (`❯` marks the selected row) confirmed with Enter. `Some(true)` when the cursor
-/// is on "Yes, I trust this folder".
-pub fn trust_folder(lines: &[String]) -> Option<bool> {
+/// A dialog before the Session starts that asks to trust a folder: an unnumbered menu (`❯` marks
+/// the selected row, No first) confirmed with Enter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrustDialog {
+    /// The `--add-dir` folder asked about; `None`: the folder the Session starts in.
+    pub add_dir: Option<String>,
+    pub yes: &'static str,
+    pub no: &'static str,
+    /// The cursor is on Yes.
+    pub on_yes: bool,
+}
+
+/// The trust dialog on the screen: for the folder claude starts in (`trust_folder.txt`), or for an
+/// `--add-dir` folder (2.1.336, `trust_add_dir.txt`), where No starts without it, or exits (before
+/// 2.1.336 always). `/add-dir`'s own dialog offers another No and is not one.
+pub fn trust_dialog(lines: &[String]) -> Option<TrustDialog> {
     let text = collapse_ws(&lines.join(" "));
-    if !text.contains("Is this a project you created or one you trust?")
-        || !text.contains("Enter to confirm")
-    {
+    if !text.contains("Enter to confirm") {
         return None;
     }
+    let (add_dir, yes, nos): (_, _, &[&'static str]) = if text.contains(TRUST_TITLE) {
+        (None, "Yes, I trust this folder", &["No, exit"])
+    } else {
+        let title = lines.iter().rposition(|l| l.trim() == ADD_DIR_TITLE)?;
+        // The path, over several rows when it is longer than one.
+        let dir: String = lines[title + 1..]
+            .iter()
+            .map(|l| l.trim())
+            .skip_while(|l| l.is_empty())
+            .take_while(|l| !l.is_empty())
+            .collect();
+        (
+            Some(dir),
+            "Yes, add it",
+            &["No, start without it", "No, exit"],
+        )
+    };
     let row = |label: &str| {
         lines.iter().find_map(|l| {
             let t = l.trim();
@@ -765,13 +792,18 @@ pub fn trust_folder(lines: &[String]) -> Option<bool> {
             (rest == label).then_some(sel)
         })
     };
-    let (yes, no) = (row(TRUST_YES)?, row(TRUST_NO)?);
-    (yes != no).then_some(yes)
+    let on_yes = row(yes)?;
+    let (no, on_no) = nos.iter().find_map(|n| Some((*n, row(n)?)))?;
+    (on_yes != on_no).then_some(TrustDialog {
+        add_dir,
+        yes,
+        no,
+        on_yes,
+    })
 }
 
-pub const TRUST_YES: &str = "Yes, I trust this folder";
-pub const TRUST_NO: &str = "No, exit";
 pub const TRUST_TITLE: &str = "Is this a project you created or one you trust?";
+pub const ADD_DIR_TITLE: &str = "Adding a new directory:";
 
 /// The option of [`exit_with_tasks`] that stops the tasks and exits.
 pub const EXIT_STOP_TASKS: &str = "Exit and stop tasks";
@@ -1856,19 +1888,42 @@ mod tests {
     }
 
     #[test]
-    fn trust_folder_dialog() {
-        let lines = screen("trust_folder.txt");
-        assert_eq!(trust_folder(&lines), Some(false), "the cursor starts on No");
-        let moved: Vec<String> = lines
-            .iter()
-            .map(|l| match l.trim() {
-                "❯ No, exit" => "   No, exit".to_string(),
-                "Yes, I trust this folder" => " ❯ Yes, I trust this folder".to_string(),
-                _ => l.clone(),
-            })
-            .collect();
-        assert_eq!(trust_folder(&moved), Some(true));
-        assert_eq!(trust_folder(&screen("idle_prompt.txt")), None);
+    fn trust_dialogs() {
+        // The cursor starts on No; `on_yes` follows it.
+        let move_to_yes = |lines: &[String], d: &TrustDialog| -> Vec<String> {
+            lines
+                .iter()
+                .map(|l| match l.trim() {
+                    t if t == format!("❯ {}", d.no) => format!("   {}", d.no),
+                    t if t == d.yes => format!(" ❯ {}", d.yes),
+                    _ => l.clone(),
+                })
+                .collect()
+        };
+        for (name, add_dir, no) in [
+            ("trust_folder.txt", None, "No, exit"),
+            (
+                "trust_add_dir.txt",
+                Some("/Users/me/extra"),
+                "No, start without it",
+            ),
+        ] {
+            let lines = screen(name);
+            let d = trust_dialog(&lines).unwrap();
+            assert_eq!((d.add_dir.as_deref(), d.no, d.on_yes), (add_dir, no, false));
+            let moved = trust_dialog(&move_to_yes(&lines, &d)).unwrap();
+            assert_eq!(moved, TrustDialog { on_yes: true, ..d });
+        }
+        // Before 2.1.336 (and when it cannot start without it) No exits; `/add-dir`'s own is another dialog.
+        let no = |label: &str| -> Vec<String> {
+            screen("trust_add_dir.txt")
+                .iter()
+                .map(|l| l.replace("No, start without it", label))
+                .collect()
+        };
+        assert_eq!(trust_dialog(&no("No, exit")).unwrap().no, "No, exit");
+        assert_eq!(trust_dialog(&no("No, leave it out")), None);
+        assert_eq!(trust_dialog(&screen("idle_prompt.txt")), None);
     }
 
     #[test]

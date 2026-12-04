@@ -95,8 +95,10 @@ const OPTIONS_GRACE: Duration = Duration::from_secs(1);
 const ANSWER_SETTLE: Duration = Duration::from_millis(1500);
 /// claude's Process File is there but its plugin never checked in: not controllable.
 const CHECKIN_GRACE: Duration = Duration::from_secs(5);
-/// The folder trust dialog's layout id (built into the recognizer, not the library).
+/// The layout ids of the startup trust dialogs, for the folder claude starts in and for an
+/// `--add-dir` one (built into the recognizer, not the library).
 const TRUST_LAYOUT: &str = "trust_folder";
+const TRUST_ADD_DIR_LAYOUT: &str = "trust_add_dir";
 /// A dialog ignores keys for a moment after it appears (against accidental answers): keys that
 /// answer one wait until it has been up this long.
 const DIALOG_SETTLE: Duration = Duration::from_millis(500);
@@ -258,8 +260,8 @@ pub struct Engine {
     launch_failed: bool,
     /// The failed launch is claude not showing up in the Pane (`no_claude`), not claude ending.
     launch_no_claude: bool,
-    /// The last startup screen reported was the folder trust dialog, and it was not answered Yes
-    /// here: claude ending now means it was declined (`untrusted`).
+    /// The last startup screen reported was a trust dialog, and it was not answered Yes here:
+    /// claude ending now means it was declined (`untrusted`).
     startup_trust: bool,
     /// When `ready` went out.
     ready_at: Option<Instant>,
@@ -2010,7 +2012,7 @@ fn launch_timed_out(made_pane: bool, has_claude: bool, since_ready: Option<Durat
 }
 
 /// `start_failed`'s `code` and `message`: `no_claude` when claude never showed up in the Pane,
-/// `untrusted` when it ended right after the folder trust dialog was the last screen reported,
+/// `untrusted` when it ended right after a trust dialog was the last screen reported,
 /// else `exited` (claude that ended before ccrpc saw its process, leaving its own error on the
 /// screen, is this too: the caller passes `no_claude` only without such an error). `screen_line` is what the Pane's screen says went wrong.
 fn start_failure(

@@ -2685,7 +2685,7 @@
               "exited",
               "no_claude"
             ],
-            "description": "untrusted：目录信任框答了否（在 ccrpc 里或终端里）——claude 在 Session 得到 id 之前退出，而退出前报出的最后一个界面是目录信任框，message 固定为「没有信任这个目录」；exited：claude 在 Session 得到 id 之前退出了的其余情形（如 --resume 找不到 Session）；no_claude：ready 之后 30 秒内 Pane 的 shell 下没有出现 claude 进程。"
+            "description": "untrusted：目录信任框（启动目录的或 --add-dir 目录的）答了否或按了 Esc（在 ccrpc 里或终端里）——claude 在 Session 得到 id 之前退出，而退出前报出的最后一个界面是目录信任框，message 固定为「没有信任这个目录」；exited：claude 在 Session 得到 id 之前退出了的其余情形（如 --resume 找不到 Session）；no_claude：ready 之后 30 秒内 Pane 的 shell 下没有出现 claude 进程。"
           },
           "message": {
             "type": "string",

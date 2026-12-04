@@ -228,6 +228,7 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 - **`claude --resume <id>`**：不换 sessionId——进程文件与 SessionStart（`source: "resume"`）都是原来的 id，transcript 仍是同一个文件。
 - **Pane 的生命周期**：`toh new -- 命令` 把命令敲进 Pane 的登录 shell 里运行，命令退出后 Pane 留在 shell 提示符（Holder 仍在）。要结束 Pane，再在 shell 里 `exit`。
 - **目录信任框**（在没信任过、也不在已信任目录之下的目录里启动；已信任目录的子目录不弹）：`Accessing workspace:` / 路径 / `Quick safety check: Is this a project you created or one you trust? …` / `❯ No, exit` / `Yes, I trust this folder` / `Enter to confirm · Esc to cancel`。菜单不带编号，光标初始在 No，方向键移动、回车确认（`tests/fixtures/screens/trust_folder.txt`）。期间没有进程文件、不触发 SessionStart；信任后才有 SessionStart（`startup`）与进程文件。
+- **启动时附加目录的信任框**（2.1.335 / 2.1.336 实测；启动参数里有没信任过、也不在已信任目录之下的 `--add-dir` 目录，在启动目录的信任框之后弹，一个目录一个）：`Adding a new directory:` / 路径 / `This session hasn't worked here before. …` / `❯ No, start without it` / `Yes, add it` / `Enter to confirm · Esc to exit`（`tests/fixtures/screens/trust_add_dir.txt`），期间同样没有进程文件，出现后 500ms 内不收按键。2.1.336 选 No 不带这个目录启动（No 在少数情况下仍是 `No, exit`）；2.1.335 的 No 是 `No, exit`，退出；Esc 两个版本都退出。选 Yes 只对这一个 Session 有效。前一个目录选了 Yes、后一个选 No 时，2.1.336 不带后者重新启动，再问一次前一个。
 - **进度行**：输入框上方 `<符号> <动词>… (<用时> · ↓ <n> tokens)`，符号轮换 `✻ ✶ ✳ ✢ · ✽`，动词每轮随机（`Deliberating`、`Scampering`…）；刚开始时没有括号（`Considering…`），hook 运行时括号里先有 `running <事件> hook`（`Warping… (running Stop hook · 0s)`）；没有 `…` 的是别的状态行（`Waiting for 1 background agent to finish`、`Baked for 0s · done …`）。
 - **启动后的时序**：进程文件出现（idle）时 TUI 可能还没画出输入框，要等屏幕上出现输入框再写入。
 

@@ -101,27 +101,36 @@ fn sends_the_prompt_once_the_session_is_known_then_lets_go() {
 }
 
 #[test]
-fn the_folder_trust_dialog_is_refused_and_nothing_is_sent() {
-    let (dir, env) = fake(
-        r#"
-echo '{"type":"ready","protocol":6,"holder_id":"H1","session_id":null,"cwd":null,"state":"starting"}'
-echo '{"type":"choice","request_id":"choice:1","title":"t","options":[{"id":"1","label":"Yes, I trust this folder","meaning":"allow","description":null},{"id":"2","label":"No, exit","meaning":"deny","description":null}],"tool_use_id":null,"layout":"trust_folder","layout_source":"builtin"}'
+fn a_trust_dialog_is_refused_and_nothing_is_sent() {
+    for (choice, message) in [
+        (
+            r#"{"type":"choice","request_id":"choice:1","title":"t","options":[{"id":"1","label":"Yes, I trust this folder","meaning":"allow","description":null},{"id":"2","label":"No, exit","meaning":"deny","description":null}],"tool_use_id":null,"layout":"trust_folder","layout_source":"builtin"}"#,
+            "目录还没有信任，先在终端里用 claude 打开一次",
+        ),
+        (
+            r#"{"type":"choice","request_id":"choice:1","title":"t","options":[{"id":"1","label":"Yes, add it","meaning":"allow","description":"/extra"},{"id":"2","label":"No, start without it","meaning":"deny","description":null}],"tool_use_id":null,"layout":"trust_add_dir","layout_source":"builtin"}"#,
+            "附加目录 /extra 还没有信任，先在终端里用 claude 打开一次",
+        ),
+    ] {
+        let (dir, env) = fake(&format!(
+            r#"
+echo '{{"type":"ready","protocol":6,"holder_id":"H1","session_id":null,"cwd":null,"state":"starting"}}'
+echo '{choice}'
 IFS= read -r line; printf '%s\n' "$line" >> "$D/sent"
-echo '{"type":"response","id":"trust","command":"answer_choice","success":false,"error":{"code":"timeout","message":"m"}}'
-echo '{"type":"start_failed","code":"untrusted","message":"没有信任这个目录"}'
+echo '{{"type":"start_failed","code":"untrusted","message":"没有信任这个目录"}}'
 cat > /dev/null
-"#,
-    );
-    let err = start(&env, &NO_LAUNCH, &cwd(), "hello", Duration::from_secs(30)).unwrap_err();
-    assert_eq!(err.code, "untrusted_dir");
-    assert_eq!(err.message, "目录还没有信任，先在终端里用 claude 打开一次");
-    assert_eq!(err.holder_id, None, "ccrpc closed the Pane");
-    let sent = sent(dir.path());
-    // The prompt is not sent, and ccrpc closes the Pane itself.
-    assert_eq!(sent.len(), 1, "the prompt is not sent: {sent:?}");
-    assert_eq!(sent[0]["type"], "answer_choice");
-    assert_eq!(sent[0]["request_id"], "choice:1");
-    assert_eq!(sent[0]["option_id"], "2");
+"#
+        ));
+        let err = start(&env, &NO_LAUNCH, &cwd(), "hello", Duration::from_secs(30)).unwrap_err();
+        assert_eq!(err.code, "untrusted_dir");
+        assert_eq!(err.message, message);
+        assert_eq!(err.holder_id, None, "ccrpc closed the Pane");
+        // Esc ends claude; the prompt is not sent.
+        let sent = sent(dir.path());
+        assert_eq!(sent.len(), 1, "the prompt is not sent: {sent:?}");
+        assert_eq!(sent[0]["type"], "send_keys");
+        assert_eq!(sent[0]["keys"], serde_json::json!(["esc"]));
+    }
 }
 
 #[test]
