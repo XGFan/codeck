@@ -31,3 +31,12 @@ if [ -n "$gone" ]; then
   echo "$gone" >&2
   exit 1
 fi
+# Every end-to-end test probes.md names exists.
+gone=$(git show :crates/ccrpc/docs/probes.md 2>/dev/null | grep -oE 'mock_[a-z_]+[a-z]' | sort -u | while read -r t; do
+  git grep --cached -q "fn $t(" -- crates/ccrpc/tests/e2e || echo "$t"
+done)
+if [ -n "$gone" ]; then
+  echo "pre-commit: crates/ccrpc/docs/probes.md 里标的测试不存在：" >&2
+  echo "$gone" >&2
+  exit 1
+fi

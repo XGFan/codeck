@@ -178,6 +178,7 @@ step() {
   else
     echo 失败
     tail -n 40 "$log" >&2
+    [ "$name" = "ccrpc mock e2e" ] && echo "claude 的行为可能变了：按失败的用例名在 crates/ccrpc/docs/probes.md 里找到相关条目，一起改。" >&2
     if $hook; then
       echo "pre-push: $name 没有通过，未推送。" >&2
     else
