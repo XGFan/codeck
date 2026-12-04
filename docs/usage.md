@@ -41,7 +41,7 @@ haa Worker 的对话从各后端自己的目录只读地读取，开发时可用
 
 ## 写入与联网
 
-应用从不写入、移动或删除上面这些目录里的文件（[ADR-0002](adr/0002-read-only.md)），自己的文件只放在：
+应用从不写入、移动或删除上面这些目录里的文件，自己的文件只放在：
 
 | 内容 | 位置 |
 |---|---|
@@ -49,7 +49,7 @@ haa Worker 的对话从各后端自己的目录只读地读取，开发时可用
 | 设置 | `~/Library/Application Support/dev.joy.codeck/` |
 | ccrpc 日志（保留 14 天） | `~/Library/Logs/dev.joy.codeck/ccrpc/` |
 
-应用自己发起的联网请求只有两种：下载 LiteLLM 的公开价格表，用来计算 Cost（[ADR-0005](adr/0005-fetch-litellm-prices.md)）；填了 Bark 的 Device Key 时，经 Bark 推送通知。打开「局域网访问」后才监听端口。
+应用自己发起的联网请求只有两种：下载 LiteLLM 的公开价格表，用来计算 Cost；填了 Bark 的 Device Key 时，经 Bark 推送通知。打开「局域网访问」后才监听端口。
 
 ## 命令行
 
@@ -64,4 +64,4 @@ rm -f ~/.local/bin/codeck && cp target/release/codeck ~/.local/bin/codeck   # �
 
 ## 链接
 
-`codeck://session/<sessionId>` 在 CoDeck 里打开这个 Session，`codeck new` 的输出里带着它。链接只打开，不新建、不发送任何东西（[ADR-0014](adr/0014-url-scheme-opens-only.md)）。
+`codeck://session/<sessionId>` 在 CoDeck 里打开这个 Session，`codeck new` 的输出里带着它。链接只打开，不新建、不发送任何东西。

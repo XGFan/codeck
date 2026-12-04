@@ -15,7 +15,7 @@ ccrpc 的待办在 [crates/ccrpc/TODO.md](../crates/ccrpc/TODO.md)。
 
 ## 终端已显示、transcript 还没写入的正文（MessageDisplay，2026-12-02 落地）
 
-行为与已知限制见 `docs/spec.md` 的 Connect 一节与「已知限制」；ccrpc 一侧的待办在 crates/ccrpc/TODO.md 的同名一节。
+ccrpc 一侧的待办在 crates/ccrpc/TODO.md 的同名一节。
 
 - 一轮刚结束、下一轮紧接着开始时（排队的提示词、任务通知），上一轮末尾的正文在 `turn_start` 时去掉，窗口的对话记录要稍后才读到文件，于是消失片刻再出现。可改为等对话记录的 revision 越过这次 `turn_end` 再去掉，或多留一轮（两边的规则要一起改）。
 - 桌面窗口恰在流式输出时重新载入：Host 的快照与订阅期间暂存、随后回放的行可能重叠，同一段 delta 被加两次，正文对不上文件，留到下一轮开始。可让 ccrpc 在 `pending_text` 里带这段之前的长度，消费端跳过已加过的。

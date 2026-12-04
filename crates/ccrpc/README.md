@@ -50,9 +50,9 @@ ccrpc attach <Holder ID | sessionId>
 ccrpc new --cwd ~/proj --fork <sessionId> --fork-at <提示词 uuid> --fork-title "标题 (Fork)"
 ```
 
-在 Pane 里按 `←` 把对话转入后台（Claude Code 的 agents 页面）后，对话由后台的 claude 以新的 sessionId 接着跑，Pane 里的 claude 只转发它的界面：ccrpc 跟过去（发 `session_changed`，进行中的一轮在那边结束），`ls` 也报后台的 Session；Pane 停在 agents 列表时要写入的命令报 `unrecognized`，回到对话（Esc）后照常。配置目录的后台 daemon 若是由 clay 外的 claude 拉起的，后台 claude 不会向插件报到，转入后台的对话跟不过去（已知限制，见 [docs/spec.md](docs/spec.md) 9 节）。
+在 Pane 里按 `←` 把对话转入后台（Claude Code 的 agents 页面）后，对话由后台的 claude 以新的 sessionId 接着跑，Pane 里的 claude 只转发它的界面：ccrpc 跟过去（发 `session_changed`，进行中的一轮在那边结束），`ls` 也报后台的 Session；Pane 停在 agents 列表时要写入的命令报 `unrecognized`，回到对话（Esc）后照常。配置目录的后台 daemon 若是由 clay 外的 claude 拉起的，后台 claude 不会向插件报到，转入后台的对话跟不过去（已知限制）。
 
-受控 Session 与人共用 Pane（[ADR-0001](docs/adr/0001-share-the-pane-and-resize-only-when-unreadable.md)）：它同时显示在调用方的界面与 ToH Client 里，两边都能输入，PTY 尺寸归人的 Client，ccrpc 的屏幕跟着它走。屏幕在这个尺寸下读不懂（窄屏下对话框折行、审批框的选项读不全、矮屏里输入框被挤出屏幕）时，ccrpc 把 PTY 调成 120×40 再读，不调回去，人的 Client 下次抢尺寸就换回它的。ToH 升级前就开着的 Pane 不能连，要关掉重开。
+受控 Session 与人共用 Pane：它同时显示在调用方的界面与 ToH Client 里，两边都能输入，PTY 尺寸归人的 Client，ccrpc 的屏幕跟着它走。屏幕在这个尺寸下读不懂（窄屏下对话框折行、审批框的选项读不全、矮屏里输入框被挤出屏幕）时，ccrpc 把 PTY 调成 120×40 再读，不调回去，人的 Client 下次抢尺寸就换回它的。ToH 升级前就开着的 Pane 不能连，要关掉重开。
 
 列出本机 clay 里运行中的 Claude Code（Holder ID、sessionId、status、cwd、插件是否已报到，制表符分隔；`--json` 输出数组，另带 Pane 是否隐藏、claude pid、版本与会话标题；`--json --watch` 先打一行，之后变了再打一行，stdin 关闭即退出，由文件与进程事件唤醒）：
 
@@ -102,7 +102,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 
 ## 协议速览
 
-每行一个 JSON 对象，`type` 区分种类。`id` 可选，字符串或数字，响应里原样带回。字段细节见 [docs/spec.md](docs/spec.md) 第 5 节。
+每行一个 JSON 对象，`type` 区分种类。`id` 可选，字符串或数字，响应里原样带回。字段见 [docs/protocol.schema.json](docs/protocol.schema.json)。
 
 命令（`data` 见 spec）：
 
@@ -178,11 +178,11 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 
 ## 边界
 
-- 必须装 ccrpc 插件（[ADR-0003](docs/adr/0003-require-ccrpc-plugin.md)）：只含 hooks，只在 clay Pane 里生效，不占上下文，不改变 Claude Code 的表现（人在 TUI 上看到、能做的与没有插件时一样）。不加 MCP、channel，不用 `-p`。
+- 必须装 ccrpc 插件：只含 hooks，只在 clay Pane 里生效，不占上下文，不改变 Claude Code 的表现（人在 TUI 上看到、能做的与没有插件时一样）。不加 MCP、channel，不用 `-p`。
 - 写只经 Holder 的 PTY 与插件的审批回复；读用 transcript、进程文件、屏幕与插件报来的事件；Claude Code 配置目录下的文件只读（插件由 `claude plugin` 命令安装），ToH 状态目录里的文件不读，只用 `toh` 命令与 Holder socket。
-- 只服务本机 clay 里的 Session，调用方也只在 Host 本机；与人共用 Pane，读不懂屏幕时才调尺寸（[ADR-0001](docs/adr/0001-share-the-pane-and-resize-only-when-unreadable.md)）。
+- 只服务本机 clay 里的 Session，调用方也只在 Host 本机；与人共用 Pane，读不懂屏幕时才调尺寸。
 - 命令按到达顺序逐条执行；排队只有 Claude Code 自己的队列（`queue`）。例外：命令等待期间，不写入、不等待的命令（`get_state`、`get_screen`、`get_messages` 等）立即作答（`get_messages` 读好再回，后面的命令不等它），`abort` 在那条命令按完最后一个键后立即执行；它们只可能先于正在执行的那条，绝不先于更早收到的命令（见 spec 5 节）。
-- 屏幕识别只认布局库里的布局：实测的内置布局（Claude Code 2.1.316 / 2.1.317 / 2.1.329，默认与全屏 TUI），或分析器分析得出的布局（[ADR-0002](docs/adr/0002-ai-learned-layouts-take-effect-at-once.md)）；认不出、分析不出就发 `unrecognized` 或 `dialog`，不猜、不按键。
+- 屏幕识别只认布局库里的布局：实测的内置布局（Claude Code 2.1.316 / 2.1.317 / 2.1.329，默认与全屏 TUI），或分析器分析得出的布局；认不出、分析不出就发 `unrecognized` 或 `dialog`，不猜、不按键。
 
 ## 测试
 
@@ -202,11 +202,4 @@ CCRPC_E2E_API_KEY=… cargo test --test e2e -- --ignored --nocapture --test-thre
 
 可选变量：`CCRPC_E2E_TUI=fullscreen`（用全屏 TUI 跑）、`CCRPC_E2E_BASE_URL`、`CCRPC_E2E_MODEL`、`CCRPC_E2E_TOH`（用哪个 `toh`；缺省用仓库同级目录的 `toh/target/debug/toh`，没有则用 PATH 里的）。
 
-## 文档索引
-
-- [docs/spec.md](docs/spec.md)：行为规格（命令行、状态、协议、写入、屏幕识别）。
-- [docs/protocol.schema.json](docs/protocol.schema.json)：协议消息的 JSON Schema。
-- [docs/probes.md](docs/probes.md)：Claude Code 的实测结论。
-- [CONTEXT.md](CONTEXT.md)：术语。
-- [docs/adr/](docs/adr/)：关键取舍。
-- [TODO.md](TODO.md)：待办。
+协议消息的 JSON Schema 在 [docs/protocol.schema.json](docs/protocol.schema.json)，待办在 [TODO.md](TODO.md)。

@@ -34,7 +34,7 @@ pnpm dev:mock           # 只启动前端，使用 mock 数据
 scripts/check.sh        # 推送前的检查
 ```
 
-仓库布局与全部命令见 [CLAUDE.md](CLAUDE.md)，术语见 [CONTEXT.md](CONTEXT.md)，行为规格见 [docs/spec.md](docs/spec.md)，关键取舍见 [docs/adr/](docs/adr/)。
+给 Agent 的说明见 [CLAUDE.md](CLAUDE.md)。
 
 ## 许可证
 
