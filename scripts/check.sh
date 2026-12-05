@@ -4,7 +4,8 @@
 #   scripts/check.sh --all     every group, whatever changed
 # Rust changes → fmt, clippy, tests (plus ccrpc's mock end-to-end tests when ccrpc or Claude Code changed); frontend
 # changes → Prettier, typecheck, lint, vitest, E2E; either, where the daemon or the page it serves reads
-# it → the real-backend E2E; docs only → nothing.
+# it → the real-backend E2E; docs only → nothing, except by hand after a Claude Code upgrade: ccrpc's
+# end-to-end tests.
 #
 # A group that passed is remembered for the content it ran on, under <git-common-dir>/codeck-checks:
 # the same content is not checked twice, so running this before a push makes the push's own check
@@ -92,9 +93,13 @@ has "$rust_re" && rust=true
 has '^(crates/ccrpc/|crates/codeck-host/src/ccrpc/)' && ccrpc=true
 has "$web_re" && web=true
 has "^($host_paths)" && host=true
+dir=$(git rev-parse --git-common-dir)/codeck-checks
 if ! $rust && ! $web; then
-  echo "$me: 只有文档等改动，跳过检查。"
-  exit 0
+  # A push of docs is not held up by a new Claude Code; by hand, the new version is checked.
+  if $hook || [ -z "$claude" ] || [ -e "$dir/ok-ccrpc-$(key_of ccrpc HEAD)" ]; then
+    echo "$me: 只有文档等改动，跳过检查。"
+    exit 0
+  fi
 fi
 
 # Whatever changed: skipped below when it passed on the same content with this version.
@@ -107,7 +112,6 @@ if ! $clean && $hook; then
   exit 1
 fi
 
-dir=$(git rev-parse --git-common-dir)/codeck-checks
 mkdir -p "$dir"
 find "$dir" -name 'ok-*' -mtime +14 -delete 2>/dev/null
 passed() { $clean && [ -e "$dir/ok-$1-$(key_of "$1" HEAD)" ]; }
