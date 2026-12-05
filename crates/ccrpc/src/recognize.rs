@@ -209,6 +209,12 @@ pub fn permission(lines: &[String]) -> Option<PermissionDialog> {
     })
 }
 
+/// Claude Code is about to draw a permission dialog (2.1.337: the plan approval comes ~1.3 s after
+/// the Process File says waiting).
+pub fn permission_not_drawn(lines: &[String]) -> bool {
+    lines.iter().any(|l| l.trim() == "Waiting for permission…")
+}
+
 /// Byte column where an option's number starts (after any `❯` marker).
 fn number_column(line: &str) -> usize {
     let t = line.trim_start();
@@ -912,6 +918,7 @@ fn duration_secs(s: &str) -> Option<u64> {
 /// The Rewind screens' title (2.1.318; `tests/fixtures/screens/rewind_*.txt`).
 const REWIND_TITLE: &str = "Rewind";
 const REWIND_PICKER_SUB: &str = "Restore the code and/or conversation to the point before…";
+/// The end of the picker's last row (2.1.337 starts it with `↑/↓ to navigate · `).
 const REWIND_PICKER_FOOT: &str = "Enter to continue · Esc to cancel";
 const REWIND_CONFIRM_SUB: &str =
     "Confirm you want to restore to the point before you sent this message:";
@@ -973,7 +980,7 @@ fn more_marker(t: &str) -> Option<(bool, usize)> {
 
 pub fn rewind_picker(lines: &[String]) -> Option<RewindPicker> {
     let start = rewind_screen(lines, REWIND_PICKER_SUB)?;
-    let foot = (start..lines.len()).find(|&i| lines[i].trim() == REWIND_PICKER_FOOT)?;
+    let foot = (start..lines.len()).find(|&i| lines[i].trim().ends_with(REWIND_PICKER_FOOT))?;
     let mut p = RewindPicker {
         rows: Vec::new(),
         above: 0,
@@ -2010,6 +2017,10 @@ mod tests {
         assert_eq!(p.cursor(), Some("first plain"));
         assert_eq!((p.above, p.below), (0, 8));
         assert_eq!(p.position(), Some(0));
+        // 2.1.337: the footer starts with `↑/↓ to navigate`.
+        let p = rewind_picker(&screen("rewind_picker_337.txt")).unwrap();
+        assert_eq!(p.cursor(), Some(REWIND_CURRENT));
+        assert_eq!(p.position(), Some(5));
         // Not a picker: the confirm page, an idle screen.
         assert!(rewind_picker(&screen("rewind_confirm_code.txt")).is_none());
         assert!(rewind_picker(&screen("rewind_restored.txt")).is_none());

@@ -331,7 +331,9 @@ impl Engine {
                     return;
                 };
                 // Wait for the dialog to render before taking it for something else.
-                if self.waiting_age() < Duration::from_millis(250) {
+                if self.waiting_age() < Duration::from_millis(250)
+                    || recognize::permission_not_drawn(&s.lines)
+                {
                     return;
                 }
                 if self.announce_choice(&s) {

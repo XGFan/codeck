@@ -1,0 +1,40 @@
+
+
+⏺ ok
+
+✻ Worked for 0s · done 10:37 AM
+
+❯ MOCK-ASK which
+
+⏺ Answered Claude's questions:
+  ⎿  · Which color? → Blue
+  ⎿  Allowed by PermissionRequest hook
+
+⏺ ok
+
+✻ Crunched for 0s · done 10:37 AM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Rewind
+
+  Restore the code and/or conversation to the point before…
+
+    first plain
+    No code changes
+
+    MOCK-TOOL please
+    Code changes unknown
+
+    MOCK-MULTI please
+    Code changes unknown
+
+    MOCK-WRITE /tmp/proj/w.txt now
+    w.txt +1
+
+    MOCK-ASK which
+    No code changes
+
+  ❯ (current)
+
+
+
+  ↑/↓ to navigate · Enter to continue · Esc to cancel

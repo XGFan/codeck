@@ -32,6 +32,7 @@ fn option_id(choice: &Value, label: &str) -> Value {
 /// A scripted Anthropic Messages endpoint on loopback. A prompt containing `MOCK-SLOW` is answered
 /// over ~8 s, `MOCK-FAIL` with HTTP 400, `MOCK-TOOL` with a Bash call (`touch mock-tool.txt`),
 /// `MOCK-WRITE <path>` with a Write call, `MOCK-WORKTREE` / `MOCK-EXITWT` with EnterWorktree / ExitWorktree,
+/// `MOCK-PLAN` (in plan mode) with a Write of the plan file, then ExitPlanMode,
 /// `MOCK-ASK` with an AskUserQuestion call (`MOCK-ASKS`: two questions, the second multi-select),
 /// `MOCK-SUBAGENT` with a background Agent call whose Subagent runs `MOCK-TOOL`'s Bash call,
 /// `MOCK-BG <gate>` with a background shell waiting for `<gate>` (created once the second Bash
@@ -154,6 +155,20 @@ fn mock_model() -> String {
                         json!({"description": "Touch a file", "prompt": "MOCK-TOOL from a subagent",
                             "subagent_type": "general-purpose", "run_in_background": true}),
                     ))
+                } else if asked("MOCK-PLAN") > called("ExitPlanMode") && has_tool("Write") {
+                    // The plan goes into the file that plan mode's instructions name.
+                    let all = req.to_string();
+                    let file = all
+                        .split([' ', '"', '\\', '`'])
+                        .map(|w| w.trim_end_matches('.'))
+                        .find(|w| w.contains("/plans/") && w.ends_with(".md"));
+                    match file {
+                        Some(f) if called("Write") == 0 => Some((
+                            "Write",
+                            json!({"file_path": f, "content": "1. Create plan.txt\n"}),
+                        )),
+                        _ => Some(("ExitPlanMode", json!({}))),
+                    }
                 } else if asked("MOCK-WORKTREE") > called("EnterWorktree") {
                     Some(("EnterWorktree", json!({"name": "wt"})))
                 } else if asked("MOCK-EXITWT") > called("ExitWorktree") {
@@ -1032,10 +1047,11 @@ fn mock_model_model_and_effort() {
 /// `/add-dir` asks before adding a directory: a choice from the built-in layout (no tool call is
 /// pending, so it is not a tool approval), answered with `answer_choice`. Since 2.1.326 a folder
 /// the Session has not worked in is first asked to be trusted (a menu without numbers), then
-/// added: two choices, one after the other in the same `dialog open` wait.
+/// added: two choices, one after the other in the same `dialog open` wait. The plan approval is a
+/// choice too, tied to its ExitPlanMode call.
 #[test]
 #[ignore = "real Claude Code against a local mock model; needs toh and claude"]
-fn mock_model_add_dir() {
+fn mock_model_choices() {
     let env = setup_with("mock-key", &mock_model(), "claude-opus-4-7");
     let extra = tempfile::tempdir().unwrap();
     let extra = extra.path().canonicalize().unwrap();
@@ -1088,6 +1104,27 @@ fn mock_model_add_dir() {
     assert_eq!(st["requests"], json!([]), "{st}");
     // The TUI draws the command's output once the dialog is gone (later on a busy host).
     wait_screen(&mut rpc, "g2", |l| l.iter().any(|l| l.contains("Added ")));
+
+    until_idle(&mut rpc);
+    rpc.call("m1", json!({"type": "set_mode", "mode": "plan"}));
+    rpc.forget();
+    rpc.call("p1", json!({"type": "prompt", "text": "MOCK-PLAN please"}));
+    let c = rpc.until("plan choice", Duration::from_secs(30), |v| {
+        v["type"] == "choice" || v["type"] == "dialog"
+    });
+    assert_eq!(c["title"], "Would you like to proceed?", "{c}");
+    assert_eq!(c["layout_source"], "builtin", "{c}");
+    assert!(c["tool_use_id"].is_string(), "{c}");
+    // Just drawn, the dialog takes no keys for a moment (a person is slower).
+    std::thread::sleep(Duration::from_millis(600));
+    rpc.call(
+        "p2",
+        json!({"type": "answer_choice", "request_id": c["request_id"], "option_id": option_id(&c, "Yes, manually approve edits")}),
+    );
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], false, "{t}");
+    let st = until_idle(&mut rpc);
+    assert_eq!(st["mode"], "manual", "{st}");
 }
 
 /// Rewind through the TUI's picker: `rewind` stops at the confirm page with what it offers,
