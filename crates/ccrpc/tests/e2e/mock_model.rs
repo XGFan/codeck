@@ -1112,7 +1112,13 @@ fn mock_model_choices() {
     let c = rpc.until("plan choice", Duration::from_secs(30), |v| {
         v["type"] == "choice" || v["type"] == "dialog"
     });
-    assert_eq!(c["title"], "Would you like to proceed?", "{c}");
+    // Before 2.1.337: "Claude has written up a plan and is ready to execute. Would you like to proceed?"
+    assert!(
+        c["title"]
+            .as_str()
+            .is_some_and(|t| t.ends_with("Would you like to proceed?")),
+        "{c}"
+    );
     assert_eq!(c["layout_source"], "builtin", "{c}");
     assert!(c["tool_use_id"].is_string(), "{c}");
     // Just drawn, the dialog takes no keys for a moment (a person is slower).
