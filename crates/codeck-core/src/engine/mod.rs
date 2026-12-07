@@ -111,6 +111,11 @@ pub struct Engine {
 /// The pids of the Host's running headless claude probes: their process files are no Live Sessions.
 pub type ProbePids = Arc<Mutex<std::collections::HashSet<u32>>>;
 
+enum TranscriptRefresh {
+    Unchanged(TranscriptChanges),
+    Rendered(Transcript, Arc<()>),
+}
+
 /// Sidecar path → (size, mtime, session id).
 type SidecarState = HashMap<PathBuf, (u64, i64, String)>;
 
@@ -483,7 +488,11 @@ impl Engine {
     }
 
     pub fn get_transcript(&self, r: &TranscriptRequest) -> CoreResult<Transcript> {
-        Ok(self.transcript(r)?.0)
+        let (t, snapshot) =
+            self.with_session_snapshot(&r.session_id, &r.scope, |s, agent, snapshot| {
+                Ok((assemble::transcript(s, r, agent)?, Arc::clone(snapshot)))
+            })?;
+        Ok(self.remember_transcript(r, t, &snapshot).0)
     }
 
     /// What changed since the Transcript with revision `since`; `None` when that one is not known (any more).
@@ -502,18 +511,37 @@ impl Engine {
             seen.put(key, Arc::clone(&base));
             base
         };
-        let (t, now) = self.transcript(r)?;
-        Ok(Some(now.changes_since(&base, t)))
+        let view = self.with_session_snapshot(&r.session_id, &r.scope, |s, agent, snapshot| {
+            // A Subagent view also depends on its separately loaded file. Use the same
+            // full diff path for it, and for any newly assembled main view.
+            if matches!(r.scope, TranscriptScope::Main)
+                && let Some(unchanged) = base.unchanged(since, snapshot)
+            {
+                return Ok(TranscriptRefresh::Unchanged(unchanged));
+            }
+            let t = assemble::transcript(s, r, agent)?;
+            Ok(TranscriptRefresh::Rendered(t, Arc::clone(snapshot)))
+        })?;
+        let delta = match view {
+            TranscriptRefresh::Unchanged(delta) => delta,
+            TranscriptRefresh::Rendered(t, snapshot) => {
+                let (t, now) = self.remember_transcript(r, t, &snapshot);
+                now.changes_since(&base, t)
+            }
+        };
+        Ok(Some(delta))
     }
 
-    fn transcript(&self, r: &TranscriptRequest) -> CoreResult<(Transcript, Arc<Fingerprint>)> {
-        let mut t = self.with_session(&r.session_id, &r.scope, |s, agent| {
-            Ok(assemble::transcript(s, r, agent)?)
-        })?;
-        let now = Arc::new(Fingerprint::of(&t));
+    fn remember_transcript(
+        &self,
+        r: &TranscriptRequest,
+        mut t: Transcript,
+        snapshot: &Arc<()>,
+    ) -> (Transcript, Arc<Fingerprint>) {
+        let now = Arc::new(Fingerprint::of(&t, snapshot));
         t.revision = now.revision();
         (self.seen.lock()).put((r.clone(), t.revision), Arc::clone(&now));
-        Ok((t, now))
+        (t, now)
     }
 
     pub fn get_tool_detail(&self, r: &ToolDetailRequest) -> CoreResult<ToolDetail> {

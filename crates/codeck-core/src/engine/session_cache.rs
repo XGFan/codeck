@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use transcript::assemble::{
     self, AssembledSession, LoadedFile, SessionSidecar, SubagentMetaFile, WorkflowFiles,
@@ -29,7 +30,7 @@ impl Engine {
             let (_, files) = load_main(&ctx.main, None)?;
             return Ok(assemble::tree::main_set(&assemble::build_skeleton(&files)));
         };
-        if let Body::Assembled(a) = &c.body
+        if let Body::Assembled(a, _) = &c.body
             && a.revision == ctx.revision
         {
             let set = assemble::tree::main_set(&a.skeleton);
@@ -265,6 +266,17 @@ impl Engine {
         scope: &TranscriptScope,
         f: impl FnOnce(&AssembledSession, Option<&LoadedFile>) -> CoreResult<T>,
     ) -> CoreResult<T> {
+        self.with_session_snapshot(sid, scope, |session, agent, _| f(session, agent))
+    }
+
+    /// Also exposes the identity of this particular assembly. It changes on every rebuild
+    /// (including an index-driven invalidation with identical source file metadata).
+    pub(super) fn with_session_snapshot<T>(
+        &self,
+        sid: &str,
+        scope: &TranscriptScope,
+        f: impl FnOnce(&AssembledSession, Option<&LoadedFile>, &Arc<()>) -> CoreResult<T>,
+    ) -> CoreResult<T> {
         let ctx = self.session_ctx(sid)?;
         let cached = self.sessions.lock().take(&sid.to_owned());
         let entry = match cached {
@@ -282,7 +294,7 @@ impl Engine {
                 a.revision = ctx.revision;
                 CachedSession {
                     states,
-                    body: Body::Assembled(Box::new(a)),
+                    body: Body::Assembled(Box::new(a), Arc::new(())),
                 }
             }
         };
@@ -291,7 +303,7 @@ impl Engine {
             TranscriptScope::Subagent { agent_id } => Some(self.load_agent(sid, agent_id, &ctx)?),
         };
         let out = match &entry.body {
-            Body::Assembled(a) => f(a, agent.as_ref().map(|(_, lf)| lf)),
+            Body::Assembled(a, snapshot) => f(a, agent.as_ref().map(|(_, lf)| lf), snapshot),
             Body::Files(_) => Err(CoreError::Internal("Session 缓存状态异常".into())),
         };
         if let (Some(a), TranscriptScope::Subagent { agent_id }) = (agent, scope) {
@@ -388,7 +400,7 @@ impl FileState {
 
 pub(super) enum Body {
     Files(Vec<LoadedFile>),
-    Assembled(Box<AssembledSession>),
+    Assembled(Box<AssembledSession>, Arc<()>),
 }
 
 /// Parsed main files of a session, optionally assembled.
@@ -401,7 +413,7 @@ pub(super) struct CachedSession {
 impl CachedSession {
     pub(super) fn assembled_revision(&self) -> Option<f64> {
         match &self.body {
-            Body::Assembled(a) => Some(a.revision),
+            Body::Assembled(a, _) => Some(a.revision),
             Body::Files(_) => None,
         }
     }
@@ -409,7 +421,7 @@ impl CachedSession {
     pub(super) fn into_parts(self) -> (Vec<FileState>, Vec<LoadedFile>) {
         let files = match self.body {
             Body::Files(f) => f,
-            Body::Assembled(mut a) => std::mem::take(&mut a.main_files),
+            Body::Assembled(mut a, _) => std::mem::take(&mut a.main_files),
         };
         (self.states, files)
     }

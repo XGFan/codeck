@@ -560,6 +560,67 @@ fn transcript_changes_bring_a_client_up_to_date() {
     assert_eq!(env.engine.get_transcript_changes(&req, 1.0).unwrap(), None);
 }
 
+/// A no-op preserves non-node metadata, and an append is visible even before index/watch sync.
+#[test]
+fn transcript_refresh_checks_source_and_preserves_fork_metadata() {
+    use codeck_core::model::{TranscriptRequest, TranscriptScope};
+
+    let env = scanned("fork");
+    let req = TranscriptRequest {
+        session_id: ids::FORK_CHILD.into(),
+        scope: TranscriptScope::Main,
+        branch_choices: vec![],
+        include_hidden: true,
+    };
+    let first = env.engine.get_transcript(&req).unwrap();
+    assert!(first.inherited.is_some());
+    for _ in 0..2 {
+        let delta = env
+            .engine
+            .get_transcript_changes(&req, first.revision)
+            .unwrap()
+            .unwrap();
+        assert_eq!(delta.revision, first.revision);
+        assert_eq!(delta.keep as usize, first.nodes.len());
+        assert_eq!(delta.hidden_count, first.hidden_count);
+        assert_eq!(delta.inherited, first.inherited);
+        assert!(delta.changed.is_empty() && delta.added.is_empty());
+        assert!(delta.branch_points.is_none() && delta.subagents.is_none());
+        assert!(delta.workflows.is_none() && delta.orphan_subagent_ids.is_none());
+    }
+
+    let path = env.main_file(ids::FORK_DIR, ids::FORK_CHILD);
+    let size = fs::metadata(&path).unwrap().len();
+    let line = prompt_line("fork-new", &first.nodes.last().unwrap().id, "fresh prompt")
+        .replace(ids::BASIC, ids::FORK_CHILD);
+    append(&path, &line);
+    let delta = env
+        .engine
+        .get_transcript_changes(&req, first.revision)
+        .unwrap()
+        .unwrap();
+    assert_ne!(delta.revision, first.revision);
+    let current = env.engine.get_transcript(&req).unwrap();
+    assert_eq!(delta.revision, current.revision);
+    assert_eq!(delta.added.last().unwrap().id, "fork-new");
+
+    // A disk rewrite must also bypass the no-op path.
+    OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    let delta = env
+        .engine
+        .get_transcript_changes(&req, current.revision)
+        .unwrap()
+        .unwrap();
+    assert_eq!(delta.revision, first.revision);
+    assert_eq!(delta.keep as usize, first.nodes.len());
+    assert!(delta.added.is_empty() && delta.changed.is_empty());
+}
+
 /// Rebuild rescans with progress and reports everything as changed (no second scan needed).
 #[test]
 fn rebuild_rescans_and_reports_changes() {

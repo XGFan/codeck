@@ -1,13 +1,17 @@
 //! What changed in a Transcript since the one a client has (ADR-0022).
 
 use std::hash::{DefaultHasher, Hasher};
+use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::model::{Transcript, TranscriptChanges};
+use crate::model::{InheritedRange, Transcript, TranscriptChanges};
 
 /// A Transcript as hashes: enough to tell what changed, for a fraction of its size.
 pub(super) struct Fingerprint {
+    snapshot: Arc<()>,
+    hidden_count: u32,
+    inherited: Option<InheritedRange>,
     /// Of the id and of the whole node.
     nodes: Vec<(u64, u64)>,
     branch_points: u64,
@@ -17,9 +21,12 @@ pub(super) struct Fingerprint {
 }
 
 impl Fingerprint {
-    pub(super) fn of(t: &Transcript) -> Self {
+    pub(super) fn of(t: &Transcript, snapshot: &Arc<()>) -> Self {
         let mut buf = Vec::new();
         Fingerprint {
+            snapshot: Arc::clone(snapshot),
+            hidden_count: t.hidden_count,
+            inherited: t.inherited.clone(),
             nodes: (t.nodes.iter())
                 .map(|n| (hash(&n.id, &mut buf), hash(n, &mut buf)))
                 .collect(),
@@ -45,6 +52,22 @@ impl Fingerprint {
             h.write_u64(field);
         }
         (h.finish() & ((1 << 53) - 1)) as f64
+    }
+
+    /// Avoid rendering and hashing the full view for the same request and unchanged assembly.
+    pub(super) fn unchanged(&self, since: f64, snapshot: &Arc<()>) -> Option<TranscriptChanges> {
+        Arc::ptr_eq(&self.snapshot, snapshot).then(|| TranscriptChanges {
+            revision: since,
+            keep: self.nodes.len() as u32,
+            changed: Vec::new(),
+            added: Vec::new(),
+            hidden_count: self.hidden_count,
+            inherited: self.inherited.clone(),
+            branch_points: None,
+            subagents: None,
+            workflows: None,
+            orphan_subagent_ids: None,
+        })
     }
 
     /// From the Transcript `base` is of to `t`, which `self` is of.
