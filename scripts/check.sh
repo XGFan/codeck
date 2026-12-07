@@ -56,7 +56,7 @@ key_of() {
   case $1 in
     rust) { without "$web_only|ios/"; only 'web/src/ipc/bindings\.ts$|ios/Tests/Fixtures/'; } ;;
     web) { without "$rust_only|ios/"; only "crates/ccrpc/docs/protocol\.schema\.json$|$shared"; } ;;
-    ccrpc) only 'crates/ccrpc/|crates/transcript/|crates/codeck-host/src/ccrpc/|Cargo\.(toml|lock)$|\.cargo/'; echo "$claude" ;;
+    ccrpc) only 'crates/ccrpc/|crates/transcript/|crates/codeck-host/src/ccrpc/|crates/codeck-core/src/slash\.rs$|crates/codeck-host/src/slash_catalog\.rs$|Cargo\.(toml|lock)$|\.cargo/'; echo "$claude" ;;
     host) only "$host_paths" ;;
   esac | git hash-object --stdin
 }
@@ -204,6 +204,8 @@ for g in $todo; do
       # Each test has its own ToH, claude and ccrpc state, so they run side by side: 6 at a time takes about
       # 80 s where one at a time took 7.5 min. More leaves too little room when the machine is busy.
       step "ccrpc mock e2e" cargo test -p ccrpc --test e2e mock_ -- --ignored --test-threads=6
+      # The terminal commands of the installed claude against what CoDeck knows (codeck-core's slash.rs).
+      step "斜杠命令漂移" cargo test -p codeck-host --lib slash_drift -- --ignored
       ;;
     web)
       step "Prettier" pnpm format:check

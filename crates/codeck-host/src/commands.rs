@@ -4,7 +4,7 @@
 use codeck_core::model::{
     AppError, AppInfo, Diagnostics, ErrorCode, FindRequest, FindResult, ImageData, ImageRequest,
     IndexStatus, JumpRequest, JumpTarget, ProjectSummary, SearchRequest, SearchResponse,
-    SessionDetail, SessionQuery, SessionSummary, SlashCommand, Stats, StatsRequest, ToolDetail,
+    SessionDetail, SessionQuery, SessionSummary, Stats, StatsRequest, ToolDetail,
     ToolDetailRequest, Transcript, TranscriptChanges, TranscriptRequest,
 };
 use codeck_core::{CoreError, CoreResult, Engine};
@@ -25,7 +25,7 @@ pub(crate) fn internal(e: impl std::fmt::Display) -> AppError {
 
 impl Host {
     /// Runs `f` with the current Engine on the blocking pool.
-    async fn with_engine<T, F>(&self, f: F) -> CmdResult<T>
+    pub(crate) async fn with_engine<T, F>(&self, f: F) -> CmdResult<T>
     where
         T: Send + 'static,
         F: FnOnce(&Engine) -> CoreResult<T> + Send + 'static,
@@ -152,12 +152,6 @@ impl Host {
 
     pub async fn get_diagnostics(&self) -> CmdResult<Diagnostics> {
         self.with_engine(|e| e.diagnostics()).await
-    }
-
-    /// Slash commands for completion while connected to a Session started in `cwd`.
-    pub async fn list_slash_commands(&self, cwd: Option<String>) -> CmdResult<Vec<SlashCommand>> {
-        self.with_engine(move |e| Ok(e.slash_commands(cwd.as_deref())))
-            .await
     }
 
     /// Paths to complete `partial` with in a Session started in `cwd`: directories (`/add-dir`), or files too (`@`).

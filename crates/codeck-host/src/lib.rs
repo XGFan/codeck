@@ -4,6 +4,7 @@
 
 pub mod attention;
 pub mod ccrpc;
+mod claude_probe;
 pub mod commands;
 pub mod connect;
 pub mod events;
@@ -14,6 +15,8 @@ mod methods;
 mod plan_usage;
 pub mod prices;
 pub mod settings;
+mod slash_catalog;
+mod slash_view;
 pub mod state;
 pub mod watcher;
 pub mod worker;
@@ -116,6 +119,7 @@ pub struct Host {
     ccrpc: ccrpc::CcrpcState,
     haa: haa::HaaState,
     plan_usage: plan_usage::PlanUsageState,
+    slash: slash_catalog::SlashCatalog,
     /// With `track_connect`.
     connect: Option<Arc<connect::ConnectHub>>,
     lan: lan::LanService,
@@ -152,6 +156,8 @@ impl Host {
                 None
             }
         };
+        // The headless claude probes (usage, slash commands): no Live Sessions, wherever they run.
+        let probe_pids = codeck_core::ProbePids::default();
         let engine = open_engine(
             data_root.as_deref(),
             config.agy_root.clone(),
@@ -159,6 +165,7 @@ impl Host {
             [config.codex_root.clone(), config.pi_root.clone()],
             config.cache_dir.clone(),
             probe_cwd.clone(),
+            probe_pids.clone(),
         )?;
         let (jobs, rx, backlog_cancel) = worker::channel();
         let state = Arc::new(AppState::new(engine, jobs.clone()));
@@ -172,6 +179,7 @@ impl Host {
                 pi_root: config.pi_root.clone(),
                 cache_dir: config.cache_dir.clone(),
                 ignore_live_cwd: probe_cwd.clone(),
+                probe_pids: probe_pids.clone(),
             },
             rx,
             backlog_cancel,
@@ -195,7 +203,8 @@ impl Host {
             state,
             ccrpc,
             haa: haa::HaaState::new(),
-            plan_usage: plan_usage::PlanUsageState::new(probe_cwd),
+            plan_usage: plan_usage::PlanUsageState::new(probe_cwd.clone(), probe_pids.clone()),
+            slash: slash_catalog::SlashCatalog::new(probe_cwd, probe_pids),
             connect,
             lan: lan::LanService::default(),
             events,
@@ -216,6 +225,7 @@ impl Host {
     /// Closes every ccrpc (the process is quitting); the Sessions themselves keep running.
     pub fn shutdown(&self) {
         self.plan_usage.shutdown();
+        self.slash.shutdown();
         self.haa.stop();
         if let Some(hub) = &self.connect {
             hub.stop();

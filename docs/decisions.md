@@ -69,7 +69,7 @@ Claude Code 的交互模式不能在指定消息处 Fork。先回退再 `/rename
 
 ## ADR-0016 订阅额度由无界面的 claude 读取
 
-额度只有 Claude Code 知道。发的是 `get_usage` 控制请求，不发提示词，不产生费用；它没有文档，解析要宽容。
+额度只有 Claude Code 知道。发的是 `get_usage` 控制请求，不发提示词，不产生费用；它没有文档，解析要宽容。斜杠命令的列表与只读视图（ADR-0023）用同一种探针，一次只跑一个，不带 hooks 与 MCP 服务器启动。
 
 - 没选接管 statusLine：要改用户的设置，还得有 Session 在跑。
 - 没选直接调 claude.ai 的接口：CoDeck 不碰登录凭据。
@@ -96,3 +96,11 @@ agy、codex、pi 都这样，只在派活的 Session 里打开，接新后端也
 整份有 3 MB 多，每次真正变化的只有几 KB。版本取显示内容的指纹，不用文件大小和修改时间：读的时候文件可能又变了，同一个值会对应两份内容，客户端就会漏消息。
 
 - 没选只传第一处变化之后的内容：很早的消息也会变，例如后来才补上的工具结果。
+
+## ADR-0023 斜杠命令由 claude 自己列出，CoDeck 只补它不列的
+
+列表来自 `initialize` 控制请求（同 ADR-0016 的无界面 claude，跑在 Session 的目录里）：插件开关、claude.ai 同步的 skill、别名只有 claude 知道。无界面模式不列开面板的命令，这些由 `codeck_core::slash::KNOWN` 补上，并写明 CoDeck 是接手、只读查看、照发还是拦下；claude 升级后由 check.sh 的漂移检查核对。
+
+- 探针 claude 会写自己的进程文件，Engine 按 pid 排除。spawn 到登记之间若恰好扫描，会多出一闪 Live，不处理。
+- 没选扫描 `commands`、`skills` 目录：漏掉插件开关与同步的 skill，名字也可能和 claude 的不一致。
+- 没选在 CoDeck 里操作终端面板：面板随版本变，稳定性保证不了；需要终端的命令拦下，桌面可打开终端窗口。

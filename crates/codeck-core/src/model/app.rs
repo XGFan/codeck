@@ -50,18 +50,61 @@ pub struct IndexStatus {
     pub error: Option<String>,
 }
 
-/// Where a slash command comes from.
+/// Where a slash command comes from, as claude's `initialize` says.
 #[derive(Serialize, Deserialize, Type, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum SlashSource {
-    /// Claude Code's own command (a static list, see `codeck_core::slash`).
+    /// Claude Code's own command or bundled skill.
     Builtin,
-    /// `<data root>/commands/*.md` or `<data root>/skills/*/SKILL.md`.
+    /// The user's command or skill (`<data root>/commands`, `<data root>/skills`).
     User,
-    /// `<cwd>/.claude/commands` or `<cwd>/.claude/skills`.
+    /// The Project's (`<cwd>/.claude/commands`, `<cwd>/.claude/skills`).
     Project,
-    /// A command or skill of an enabled plugin.
+    /// An enabled plugin's.
     Plugin,
+    /// A skill synced from claude.ai.
+    Synced,
+    /// Anything else (a dynamic workflow, an MCP prompt).
+    Other,
+}
+
+/// What a built-in command's terminal panel shows, read-only (`/status`, `/hooks`, `/permissions`, `/skills`).
+#[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashView {
+    pub sections: Vec<SlashViewSection>,
+}
+
+#[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashViewSection {
+    pub title: String,
+    pub rows: Vec<SlashViewRow>,
+}
+
+#[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SlashViewRow {
+    pub label: String,
+    pub value: String,
+    /// Where it comes from (`User settings`, a plugin).
+    pub note: Option<String>,
+}
+
+/// What CoDeck does with a slash command (see `codeck_core::slash::KNOWN`).
+#[derive(Serialize, Deserialize, Type, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SlashHandling {
+    /// Sent to the Session as typed.
+    Text,
+    /// CoDeck's own screen or command instead of the terminal's panel.
+    Native,
+    /// A read-only view of what the terminal's panel shows.
+    View,
+    /// Needs the terminal: refused here.
+    Terminal,
+    /// Only means something in a terminal: refused here.
+    TerminalOnly,
 }
 
 /// A slash command offered for completion while driving.
@@ -71,7 +114,14 @@ pub struct SlashCommand {
     /// As typed, without the slash: `compact`, `review`, `oh-my-claudecode:ask`.
     pub name: String,
     pub description: Option<String>,
+    /// What to type after the name (`<model>`, `[on|off]`).
+    pub argument_hint: Option<String>,
+    /// Other names it runs under (`cost` for `usage`).
+    pub aliases: Vec<String>,
     pub source: SlashSource,
-    /// Opens a panel or picker in the terminal rather than running (built-in commands only).
+    pub handling: SlashHandling,
+    /// What CoDeck does when it is typed with arguments (`/fast on` runs where `/fast` opens a panel).
+    pub args_handling: SlashHandling,
+    /// For iPhone builds before `handling` (they refuse it while busy): a built-in not sent as text.
     pub interactive: bool,
 }

@@ -412,7 +412,13 @@ fn probe_slash() {
     };
 
     if wanted("idle") {
-        for c in IDLE_COMMANDS {
+        // `CCRPC_PROBE_CMDS=a,b`: these instead of the usual list.
+        let cmds = std::env::var("CCRPC_PROBE_CMDS").ok();
+        let list: Vec<&str> = match &cmds {
+            Some(c) => c.split(',').collect(),
+            None => IDLE_COMMANDS.to_vec(),
+        };
+        for c in list {
             p.idle(c);
         }
     }

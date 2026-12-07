@@ -2,54 +2,32 @@
 //! stream-json control channel), without sending any prompt.
 //!
 //! Single-flight with a 60-second monotonic cache (both `Some` and `None` cached; errors are never
-//! cached). The child runs in its own process group inside the Host's private `<cache>/plan-usage`
+//! cached). The child runs (see `claude_probe`) inside the Host's private `<cache>/plan-usage`
 //! working directory, which `Engine` excludes from Live Session detection.
 
+#[cfg(test)]
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use codeck_core::ProbePids;
 use codeck_core::model::{AppError, ErrorCode, PlanLimit, PlanLimitKind, PlanUsage};
 use parking_lot::{Condvar, Mutex};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::Host;
+use crate::claude_probe::{ClaudeProbe, ProbeFailure};
 use crate::commands::{CmdResult, internal};
 
 /// Maximum wait from `spawn` until the matching `control_response` arrives.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
-/// Grace period after closing stdin before killing the probe's process group.
-const EXIT_GRACE: Duration = Duration::from_secs(2);
 /// How long a successful probe result (`Some` or `None`) is reused when `refresh == false`.
 const CACHE_TTL: Duration = Duration::from_secs(60);
-/// Per-line cap when reading probe stdout so an oversized noise line cannot blow up memory.
-const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum number of recognized rate-limit items kept from a single `get_usage` response.
 const MAX_LIMITS: usize = 16;
 /// Maximum character length of a model display name (and logged non-success subtype).
 const MAX_NAME_CHARS: usize = 64;
-/// Brief drain window after the leader exits so buffered stdout bytes can still be read.
-const LEADER_EXIT_DRAIN: Duration = Duration::from_millis(100);
-
-const CLAUDE_ARGS: &[&str] = &[
-    "-p",
-    "--input-format",
-    "stream-json",
-    "--output-format",
-    "stream-json",
-    "--verbose",
-    "--no-session-persistence",
-    "--strict-mcp-config",
-    "--mcp-config",
-    r#"{"mcpServers":{}}"#,
-    "--settings",
-    r#"{"disableAllHooks":true}"#,
-];
 
 fn app_err(code: ErrorCode, message: impl Into<String>) -> AppError {
     AppError {
@@ -96,22 +74,6 @@ pub(crate) fn prepare_dir(cache_dir: &Path) -> std::io::Result<PathBuf> {
     dir.canonicalize()
 }
 
-enum EnvSource {
-    Login(OnceLock<HashMap<String, String>>),
-    #[cfg(test)]
-    Fixed(HashMap<String, String>),
-}
-
-impl EnvSource {
-    fn get(&self) -> &HashMap<String, String> {
-        match self {
-            EnvSource::Login(cell) => cell.get_or_init(crate::ccrpc::env::login_env),
-            #[cfg(test)]
-            EnvSource::Fixed(map) => map,
-        }
-    }
-}
-
 struct Cached {
     value: Option<PlanUsage>,
     at: Instant,
@@ -145,43 +107,9 @@ impl InFlight {
     }
 }
 
-/// One probe process group. The leader `Child` stays inside `Option` until [`finish_child`]
-/// sends `SIGKILL` to the whole process group and reaps the leader, ensuring the PGID is never
-/// recycled before `killpg` runs and descendants holding stdout are always cleaned up.
-struct ProbeChild {
-    pgid: libc::pid_t,
-    child: Mutex<Option<Child>>,
-    finished: Mutex<bool>,
-    done_cv: Condvar,
-}
-
-impl ProbeChild {
-    fn new(child: Child) -> Arc<Self> {
-        let pgid = child.id() as libc::pid_t;
-        Arc::new(Self {
-            pgid,
-            child: Mutex::new(Some(child)),
-            finished: Mutex::new(false),
-            done_cv: Condvar::new(),
-        })
-    }
-
-    fn wait_finished(&self) {
-        let mut done = self.finished.lock();
-        while !*done {
-            self.done_cv.wait(&mut done);
-        }
-    }
-}
-
 struct State {
     cache: Option<Cached>,
     in_flight: Option<Arc<InFlight>>,
-    /// The most recently spawned probe; a subsequent probe waits for its cleanup to complete
-    /// before spawning a new child so two probes never overlap.
-    last_probe: Option<Arc<ProbeChild>>,
-    shutting_down: bool,
-    children: Vec<Arc<ProbeChild>>,
 }
 
 /// Single-flight subscription usage probe with monotonic caching and clean shutdown.
@@ -189,33 +117,14 @@ pub(crate) struct PlanUsageState {
     /// Canonical probe working directory already registered with `Engine`; `None` if it could not
     /// be created/canonicalized at startup (in which case the probe refuses to start).
     probe_cwd: Option<PathBuf>,
-    env: EnvSource,
-    bin_override: Option<PathBuf>,
-    timeout: Duration,
-    exit_grace: Duration,
+    probe: ClaudeProbe,
     cache_ttl: Duration,
-    seq: AtomicU64,
-    state: Arc<Mutex<State>>,
+    state: Mutex<State>,
 }
 
 impl PlanUsageState {
-    pub(crate) fn new(probe_cwd: Option<PathBuf>) -> Self {
-        Self {
-            probe_cwd,
-            env: EnvSource::Login(OnceLock::new()),
-            bin_override: None,
-            timeout: PROBE_TIMEOUT,
-            exit_grace: EXIT_GRACE,
-            cache_ttl: CACHE_TTL,
-            seq: AtomicU64::new(0),
-            state: Arc::new(Mutex::new(State {
-                cache: None,
-                in_flight: None,
-                last_probe: None,
-                shutting_down: false,
-                children: Vec::new(),
-            })),
-        }
+    pub(crate) fn new(probe_cwd: Option<PathBuf>, pids: ProbePids) -> Self {
+        Self::with(probe_cwd, ClaudeProbe::new(PROBE_TIMEOUT, pids), CACHE_TTL)
     }
 
     #[cfg(test)]
@@ -227,34 +136,32 @@ impl PlanUsageState {
         exit_grace: Duration,
         cache_ttl: Duration,
     ) -> Self {
+        let probe = ClaudeProbe::for_test(bin, env, timeout, exit_grace, ProbePids::default());
+        Self::with(probe_cwd, probe, cache_ttl)
+    }
+
+    fn with(probe_cwd: Option<PathBuf>, probe: ClaudeProbe, cache_ttl: Duration) -> Self {
         Self {
             probe_cwd,
-            env: EnvSource::Fixed(env),
-            bin_override: Some(bin),
-            timeout,
-            exit_grace,
+            probe,
             cache_ttl,
-            seq: AtomicU64::new(0),
-            state: Arc::new(Mutex::new(State {
+            state: Mutex::new(State {
                 cache: None,
                 in_flight: None,
-                last_probe: None,
-                shutting_down: false,
-                children: Vec::new(),
-            })),
+            }),
         }
     }
 
     /// Returns subscription usage, joining any in-flight probe, reusing a fresh cache when
     /// `!refresh`, or starting a new probe (waiting for any previous probe's cleanup first).
     pub(crate) fn get(&self, refresh: bool) -> CmdResult<Option<PlanUsage>> {
-        let (flight, prev_probe) = {
+        let flight = {
             let mut s = self.state.lock();
             if let Some(flight) = s.in_flight.clone() {
                 drop(s);
                 return flight.wait();
             }
-            if s.shutting_down {
+            if self.probe.is_shutting_down() {
                 return Err(shutdown_err());
             }
             if !refresh
@@ -265,7 +172,7 @@ impl PlanUsageState {
             }
             let flight = Arc::new(InFlight::new());
             s.in_flight = Some(flight.clone());
-            (flight, s.last_probe.clone())
+            flight
         };
 
         let mut guard = FlightGuard {
@@ -273,7 +180,7 @@ impl PlanUsageState {
             flight: flight.clone(),
             finished: false,
         };
-        let result = self.run_probe(prev_probe);
+        let result = self.run_probe();
         guard.complete(result.clone());
         result
     }
@@ -283,7 +190,7 @@ impl PlanUsageState {
             let mut s = self.state.lock();
             s.in_flight = None;
             if let Ok(ref value) = result
-                && !s.shutting_down
+                && !self.probe.is_shutting_down()
             {
                 s.cache = Some(Cached {
                     value: value.clone(),
@@ -297,18 +204,7 @@ impl PlanUsageState {
     /// Prevents future probes from starting, then kills and reaps every tracked probe process
     /// group before returning.
     pub(crate) fn shutdown(&self) {
-        let children: Vec<Arc<ProbeChild>> = {
-            let mut s = self.state.lock();
-            s.shutting_down = true;
-            s.children.clone()
-        };
-        for probe in children {
-            finish_child(&probe, &self.state, Duration::ZERO);
-        }
-    }
-
-    fn is_shutting_down(&self) -> bool {
-        self.state.lock().shutting_down
+        self.probe.shutdown();
     }
 
     fn ensure_probe_cwd(&self) -> CmdResult<&PathBuf> {
@@ -323,179 +219,22 @@ impl PlanUsageState {
         Ok(expected)
     }
 
-    fn run_probe(&self, prev_probe: Option<Arc<ProbeChild>>) -> CmdResult<Option<PlanUsage>> {
-        // Wait for the previous probe's process group cleanup to finish before spawning a new one.
-        if let Some(prev) = prev_probe {
-            prev.wait_finished();
-        }
-        if self.is_shutting_down() {
+    fn run_probe(&self) -> CmdResult<Option<PlanUsage>> {
+        if self.probe.is_shutting_down() {
             return Err(shutdown_err());
         }
         // Verify the private directory exists and still resolves to the canonical path Engine holds
         // before spawning, so a probe process can never leak into Live Sessions.
         let cwd = self.ensure_probe_cwd()?;
-
-        // Resolve login environment lazily on the first call; its time does not count against the
-        // 15-second probe timeout.
-        let env = self.env.get();
-        if self.is_shutting_down() {
-            return Err(shutdown_err());
-        }
-        let bin = self
-            .bin_override
-            .clone()
-            .unwrap_or_else(|| crate::ccrpc::env::tool_path(env, "claude"));
-
-        let mut cmd = Command::new(&bin);
-        cmd.env_clear()
-            .envs(env)
-            .current_dir(cwd)
-            .args(CLAUDE_ARGS)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0);
-
-        let probe = self.spawn_child(cmd)?;
-        let deadline = Instant::now() + self.timeout;
-
-        let (mut stdin, stdout) = {
-            let mut guard = probe.child.lock();
-            match guard.as_mut() {
-                Some(c) => (c.stdin.take(), c.stdout.take()),
-                None => (None, None),
-            }
-        };
-        let Some(stdout) = stdout else {
-            drop(stdin.take());
-            self.spawn_finish(probe, Duration::ZERO);
-            return if self.is_shutting_down() {
-                Err(shutdown_err())
-            } else {
-                Err(app_err(ErrorCode::Io, "没有 stdout"))
-            };
-        };
-
-        let req_id = format!("r{}", self.seq.fetch_add(1, Ordering::Relaxed) + 1);
-        let req_line = format!(
-            r#"{{"type":"control_request","request_id":"{req_id}","request":{{"subtype":"get_usage","skip_behaviors":true}}}}"#
-        );
-        if let Some(w) = stdin.as_mut() {
-            let _ = w.write_all(req_line.as_bytes());
-            let _ = w.write_all(b"\n");
-            let _ = w.flush();
-        }
-
-        let (tx, rx) = mpsc::sync_channel::<Result<Value, ()>>(1);
-        let expected_id = req_id.clone();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                match read_bounded_line(&mut reader, MAX_LINE_BYTES) {
-                    Ok(LineRead::Line(bytes)) => {
-                        let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-                            continue;
-                        };
-                        if v.get("type").and_then(Value::as_str) != Some("control_response") {
-                            continue;
-                        }
-                        if v.pointer("/response/request_id").and_then(Value::as_str)
-                            != Some(expected_id.as_str())
-                        {
-                            continue;
-                        }
-                        let _ = tx.send(Ok(v));
-                        return;
-                    }
-                    Ok(LineRead::TooLong) => continue,
-                    Ok(LineRead::Eof) | Err(_) => {
-                        let _ = tx.send(Err(()));
-                        return;
-                    }
-                }
-            }
-        });
-
-        let mut leader_dead_since: Option<Instant> = None;
-        let outcome = loop {
-            let now = Instant::now();
-            if now >= deadline {
-                break RecvOutcome::Timeout;
-            }
-            let step = deadline
-                .saturating_duration_since(now)
-                .min(Duration::from_millis(50));
-            match rx.recv_timeout(step) {
-                Ok(Ok(v)) => break RecvOutcome::Response(v),
-                Ok(Err(())) | Err(mpsc::RecvTimeoutError::Disconnected) => break RecvOutcome::Eof,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if self.is_shutting_down() {
-                        break RecvOutcome::Eof;
-                    }
-                    if leader_exited_unreaped_locked(&probe) {
-                        let since = *leader_dead_since.get_or_insert_with(Instant::now);
-                        if since.elapsed() >= LEADER_EXIT_DRAIN {
-                            break RecvOutcome::Eof;
-                        }
-                    }
-                }
-            }
-        };
-
-        // Close stdin and run the unified cleanup off the calling thread so the command returns
-        // immediately without waiting for the grace period / killpg / reap.
-        drop(stdin.take());
-        match outcome {
-            RecvOutcome::Response(v) => {
-                self.spawn_finish(probe, self.exit_grace);
-                parse_control_response(&v, now_ms())
-            }
-            RecvOutcome::Eof => {
-                self.spawn_finish(probe, Duration::ZERO);
-                if self.is_shutting_down() {
-                    Err(shutdown_err())
-                } else {
-                    Err(no_usage_err())
-                }
-            }
-            RecvOutcome::Timeout => {
-                self.spawn_finish(probe, Duration::ZERO);
-                if self.is_shutting_down() {
-                    Err(shutdown_err())
-                } else {
-                    Err(timeout_err())
-                }
-            }
+        let request = json!({"subtype": "get_usage", "skip_behaviors": true});
+        match self.probe.request(cwd, request) {
+            Ok(v) => parse_control_response(&v, now_ms()),
+            Err(ProbeFailure::Spawn(e)) => Err(e),
+            Err(ProbeFailure::Eof) => Err(no_usage_err()),
+            Err(ProbeFailure::Timeout) => Err(timeout_err()),
+            Err(ProbeFailure::Shutdown) => Err(shutdown_err()),
         }
     }
-
-    /// Serializes shutdown-check, `spawn`, and child registration under `self.state` so
-    /// [`shutdown`] can never race with spawning a new child.
-    fn spawn_child(&self, mut cmd: Command) -> CmdResult<Arc<ProbeChild>> {
-        let mut s = self.state.lock();
-        if s.shutting_down {
-            return Err(shutdown_err());
-        }
-        let child = crate::ccrpc::relay::spawn(&mut cmd).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => app_err(ErrorCode::NotFound, "未找到 claude"),
-            _ => app_err(ErrorCode::Io, format!("运行不了 claude：{e}")),
-        })?;
-        let probe = ProbeChild::new(child);
-        s.children.push(probe.clone());
-        s.last_probe = Some(probe.clone());
-        Ok(probe)
-    }
-
-    fn spawn_finish(&self, probe: Arc<ProbeChild>, grace: Duration) {
-        let state = self.state.clone();
-        std::thread::spawn(move || finish_child(&probe, &state, grace));
-    }
-}
-
-enum RecvOutcome {
-    Response(Value),
-    Eof,
-    Timeout,
 }
 
 struct FlightGuard<'a> {
@@ -516,111 +255,6 @@ impl Drop for FlightGuard<'_> {
         if !self.finished {
             self.owner.finish_flight(&self.flight, Err(no_usage_err()));
         }
-    }
-}
-
-/// Checks whether `probe`'s group leader has exited (without reaping it) while holding `probe.child`.
-fn leader_exited_unreaped_locked(probe: &ProbeChild) -> bool {
-    let guard = probe.child.lock();
-    match guard.as_ref() {
-        Some(_) => leader_exited_unreaped(probe.pgid),
-        None => true,
-    }
-}
-
-/// Non-reaping check (`waitid` with `WEXITED | WNOHANG | WNOWAIT`) so the leader's PID/PGID stays
-/// reserved until [`finish_child`] signals the process group and calls `wait()`.
-fn leader_exited_unreaped(pid: libc::pid_t) -> bool {
-    // SAFETY: `siginfo_t` is plain old data; `waitid` with `WNOHANG | WNOWAIT` only inspects our
-    // unreaped child without reaping it.
-    unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let rc = libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        );
-        rc == 0 && info.si_pid() == pid
-    }
-}
-
-/// Unified probe process-group cleanup shared by grace-period exit, timeout, and shutdown.
-///
-/// Waits up to `grace` for the leader to exit without reaping it (waking early on shutdown), then
-/// always sends `SIGKILL` to the entire process group BEFORE reaping the leader (killing any
-/// descendants holding stdout even when the leader already exited), reaps the leader, removes the
-/// entry from `state.children`, and notifies waiters on `probe.done_cv`.
-fn finish_child(probe: &Arc<ProbeChild>, state: &Arc<Mutex<State>>, grace: Duration) {
-    if !grace.is_zero() {
-        let deadline = Instant::now() + grace;
-        loop {
-            if state.lock().shutting_down
-                || leader_exited_unreaped_locked(probe)
-                || Instant::now() >= deadline
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-    {
-        let mut guard = probe.child.lock();
-        if let Some(mut c) = guard.take() {
-            // SAFETY: `probe.pgid` is our unreaped child's PID/PGID (alive or zombie) until
-            // `c.wait()` below reaps it, so its PGID cannot have been recycled.
-            unsafe { libc::killpg(probe.pgid, libc::SIGKILL) };
-            let _ = c.wait();
-        }
-    }
-    state.lock().children.retain(|c| !Arc::ptr_eq(c, probe));
-    {
-        let mut done = probe.finished.lock();
-        *done = true;
-        probe.done_cv.notify_all();
-    }
-}
-
-enum LineRead {
-    Line(Vec<u8>),
-    TooLong,
-    Eof,
-}
-
-fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> std::io::Result<LineRead> {
-    let mut out = Vec::new();
-    let mut too_long = false;
-    loop {
-        let buf = reader.fill_buf()?;
-        if buf.is_empty() {
-            return Ok(if too_long {
-                LineRead::TooLong
-            } else if out.is_empty() {
-                LineRead::Eof
-            } else {
-                LineRead::Line(out)
-            });
-        }
-        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-            if !too_long && out.len() + pos <= max_bytes {
-                out.extend_from_slice(&buf[..pos]);
-            } else {
-                too_long = true;
-            }
-            reader.consume(pos + 1);
-            return Ok(if too_long {
-                LineRead::TooLong
-            } else {
-                LineRead::Line(out)
-            });
-        }
-        if !too_long && out.len() + buf.len() <= max_bytes {
-            out.extend_from_slice(buf);
-        } else {
-            too_long = true;
-        }
-        let n = buf.len();
-        reader.consume(n);
     }
 }
 
@@ -730,8 +364,10 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::claude_probe::CLAUDE_ARGS;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::sync::Barrier;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/get_usage.response.json");
@@ -1474,7 +1110,7 @@ fi
     fn real_claude_probe_returns_usage() {
         let d = tempfile::tempdir().unwrap();
         let cwd = prepare_dir(d.path()).expect("prepare plan-usage dir");
-        let state = PlanUsageState::new(Some(cwd));
+        let state = PlanUsageState::new(Some(cwd), ProbePids::default());
         let usage = state.get(true).expect("real claude probe succeeded");
         println!("real claude plan usage: {usage:#?}");
         let usage = usage.expect("logged-in account has subscription rate limits");

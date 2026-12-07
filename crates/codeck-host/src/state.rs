@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use codeck_core::{CoreResult, Engine, EngineConfig, paths};
+use codeck_core::{CoreResult, Engine, EngineConfig, ProbePids, paths};
 use parking_lot::RwLock;
 
 use crate::worker::JobSender;
@@ -24,6 +24,7 @@ pub fn open_engine(
     [codex_root, pi_root]: [PathBuf; 2],
     cache_dir: PathBuf,
     ignore_live_cwd: Option<PathBuf>,
+    probe_pids: ProbePids,
 ) -> CoreResult<Engine> {
     let root = paths::resolve_data_root(data_root);
     let engine = Engine::open(EngineConfig {
@@ -35,7 +36,9 @@ pub fn open_engine(
         pi_root,
         cache_dir,
     })?;
-    Ok(engine.with_ignored_live_cwd(ignore_live_cwd))
+    Ok(engine
+        .with_ignored_live_cwd(ignore_live_cwd)
+        .with_ignored_live_pids(probe_pids))
 }
 
 impl AppState {

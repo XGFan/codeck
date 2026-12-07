@@ -91,6 +91,8 @@ pub struct WorkerPaths {
     pub pi_root: PathBuf,
     pub cache_dir: PathBuf,
     pub ignore_live_cwd: Option<PathBuf>,
+    /// Shared with the Host's probes: a swapped-in Engine excludes them too.
+    pub probe_pids: codeck_core::ProbePids,
 }
 
 /// Spawns the worker and the timer: it polls Live Sessions itself (process files only, no index:
@@ -345,6 +347,7 @@ impl Worker {
             [self.paths.codex_root.clone(), self.paths.pi_root.clone()],
             self.paths.cache_dir.clone(),
             self.paths.ignore_live_cwd.clone(),
+            self.paths.probe_pids.clone(),
         )
         .and_then(|engine| {
             settings::update(|s| s.data_root = data_root).map_err(CoreError::from)?;

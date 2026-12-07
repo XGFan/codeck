@@ -6,6 +6,7 @@
 pub mod diag;
 pub mod engine;
 pub mod error;
+pub mod export;
 pub mod haa;
 pub mod index;
 pub mod model;
@@ -16,6 +17,6 @@ pub mod search;
 pub mod slash;
 pub mod stats;
 
-pub use engine::{ChangeSet, Engine, EngineConfig};
+pub use engine::{ChangeSet, Engine, EngineConfig, ProbePids};
 pub use error::{CoreError, CoreResult};
 pub use transcript::{agy, codex, pi};

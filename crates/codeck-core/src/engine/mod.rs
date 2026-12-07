@@ -104,7 +104,12 @@ pub struct Engine {
     /// Canonical working directory whose process files are excluded from Live Session detection
     /// (the Host's private `plan-usage` probe directory).
     ignore_live_cwd: Option<PathBuf>,
+    /// Pids of the Host's headless claude probes, which may run in a user's Project directory.
+    ignore_live_pids: Option<ProbePids>,
 }
+
+/// The pids of the Host's running headless claude probes: their process files are no Live Sessions.
+pub type ProbePids = Arc<Mutex<std::collections::HashSet<u32>>>;
 
 /// Sidecar path → (size, mtime, session id).
 type SidecarState = HashMap<PathBuf, (u64, i64, String)>;
@@ -212,12 +217,20 @@ impl Engine {
             sidecar_state: Mutex::new(None),
             full_scan_next: AtomicBool::new(false),
             ignore_live_cwd: None,
+            ignore_live_pids: None,
         })
     }
 
     /// Excludes process files whose `cwd` equals `dir` (canonical path) from Live Session detection.
     pub fn with_ignored_live_cwd(mut self, dir: Option<PathBuf>) -> Self {
         self.ignore_live_cwd = dir;
+        self
+    }
+
+    /// Excludes process files of the pids in `pids` (shared with the Host's probes) from Live
+    /// Session detection.
+    pub fn with_ignored_live_pids(mut self, pids: ProbePids) -> Self {
+        self.ignore_live_pids = Some(pids);
         self
     }
 
@@ -560,11 +573,6 @@ impl Engine {
             .ok_or_else(|| CoreError::NotFound("该 Session 的文件".into()))
     }
 
-    /// Slash commands for completion while connected to a Session started in `cwd`.
-    pub fn slash_commands(&self, cwd: Option<&str>) -> Vec<crate::model::SlashCommand> {
-        crate::slash::slash_commands(&self.cfg.data_root, cwd.map(Path::new))
-    }
-
     /// Paths to complete `partial` with in a Session started in `cwd`: directories (`/add-dir`), or files too (`@`).
     pub fn complete_paths(&self, cwd: Option<&str>, partial: &str, files: bool) -> Vec<String> {
         crate::slash::complete_paths(cwd.map(Path::new), partial, files)
@@ -578,6 +586,10 @@ impl Engine {
         let mut pfs = live::read_process_files(&sessions_dir(&self.cfg.data_root));
         if let Some(ignored) = &self.ignore_live_cwd {
             pfs.retain(|pf| !matches_ignored_cwd(pf.cwd.as_deref(), ignored));
+        }
+        if let Some(pids) = &self.ignore_live_pids {
+            let pids = pids.lock();
+            pfs.retain(|pf| pf.pid.is_none_or(|p| !pids.contains(&p)));
         }
         pfs
     }
@@ -877,6 +889,15 @@ mod tests {
 
         assert!(!engine.is_live("probe-session"));
         assert!(!engine.is_live("probe-session-raw-path"));
+        assert!(engine.is_live("other-sdk-session"));
+
+        // A probe running in a user's Project is told by its pid while it runs.
+        let pids = ProbePids::default();
+        let engine = engine.with_ignored_live_pids(pids.clone());
+        assert!(engine.is_live("other-sdk-session"));
+        pids.lock().insert(pid);
+        assert!(!engine.is_live("other-sdk-session"));
+        pids.lock().remove(&pid);
         assert!(engine.is_live("other-sdk-session"));
     }
 }

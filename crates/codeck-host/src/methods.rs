@@ -41,8 +41,15 @@ macro_rules! for_each_method {
             remote fn sync_session(session_id: String) -> ();
             local fn get_stats(req: $crate::types::StatsRequest) -> $crate::types::Stats;
             local fn get_diagnostics() -> $crate::types::Diagnostics;
-            /// Slash commands for completion while connected to a Session started in `cwd`.
-            remote fn list_slash_commands(cwd: Option<String>) -> Vec<$crate::types::SlashCommand>;
+            /// Slash commands for completion while connected to a Session started in `cwd`: claude's own list
+            /// (asked again after 15 s, or now with `refresh`) and the built-in commands CoDeck knows, each with how
+            /// CoDeck handles it.
+            remote fn list_slash_commands(cwd: Option<String>, refresh: Option<bool>) -> Vec<$crate::types::SlashCommand>;
+            /// A read-only view of built-in command `name`'s terminal panel (`status`, `hooks`, `permissions`, `skills`) for a
+            /// Session started in `cwd`.
+            remote fn slash_view(cwd: Option<String>, name: String) -> $crate::types::SlashView;
+            /// Session `session_id`'s conversation as Markdown (`/export`).
+            remote fn export_markdown(session_id: String) -> String;
             /// Paths to complete `partial` with in a Session started in `cwd`: directories (`/add-dir`), or files too (`@`).
             remote fn complete_paths(cwd: Option<String>, partial: String, files: bool) -> Vec<String>;
             /// The Projects in the sidebar; `None` before any were added.

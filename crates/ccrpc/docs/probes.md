@@ -20,6 +20,7 @@ ccrpc 依赖的 Claude Code 行为。没写版本的测于 2.1.316。
 - busy 时发面板命令（不论 immediate）：面板立刻盖在这一轮上，进程文件保持 `busy`，不 enqueue，steer 10 秒后超时；这一轮照常跑完，结束后才变 `waiting` / `dialog open`。Esc 关面板不中止这一轮。
 - 不开面板的命令（mcp、context、output-style）写命令记录与 `<local-command-stdout>`；不存在或未启用的命令（`Unknown command: /x`，`/privacy-settings` 要订阅）只写一条 `system` / `informational`，ccrpc 报 `delivered_as: command`。
 - Session 开始后新增的旧式命令（`commands/x.md`）是 `Unknown command`，`/reload-skills` 后可用；新增的 skill 几秒内可能自动可用（两次实测结果不同）。`/reload-plugins` 后 ccrpc 插件的 hook 照常工作。
+- fast、goal、autocompact、auto-mode-setup 不带参数开面板，带参数（`/fast on`、`/goal <条件>`、`/autocompact auto`）直接执行、写 `<local-command-stdout>`；`/mcp reconnect x`、`/export x.md` 同样不开面板。advisor、skill-doctor、import 在 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 下只回一句不可用。
 
 ## 进程文件
 
