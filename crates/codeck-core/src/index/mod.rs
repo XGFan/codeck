@@ -51,6 +51,14 @@ impl Index {
             }
         };
         register_cost_fn(&conn, prices)?;
+        conn.create_scalar_function(
+            "cv_han_pairs",
+            1,
+            FunctionFlags::SQLITE_UTF8
+                | FunctionFlags::SQLITE_DETERMINISTIC
+                | FunctionFlags::SQLITE_INNOCUOUS,
+            |ctx| Ok(text::han_pairs(ctx.get_raw(0).as_str()?)),
+        )?;
         Ok(Index {
             path: path.to_path_buf(),
             writer: Mutex::new(conn),

@@ -246,7 +246,13 @@ fn project_filter_tool_inputs_and_grouping_limits() {
 #[test]
 fn capped_search_keeps_exact_totals_and_breaks_timestamp_ties() {
     let env = indexed(&["basic", "branch"]);
-    let db = env.db();
+    let index = codeck_core::index::Index::open(
+        &codeck_core::paths::index_db_path(env.cache.path()),
+        env.root.path(),
+        Default::default(),
+    )
+    .unwrap();
+    index.write(|db| {
     for (sid, node, ts) in [
         (ids::BASIC, "old", Some(-10)),
         (ids::BASIC, "null", None),
@@ -260,6 +266,9 @@ fn capped_search_keeps_exact_totals_and_breaks_timestamp_ties() {
             rusqlite::params![sid, node, ts],
         ).unwrap();
     }
+        Ok(())
+    }).unwrap();
+    let db = env.db();
     for force_like in [false, true] {
         let request = SearchRequest {
             max_sessions: 2,
@@ -668,4 +677,92 @@ fn measure_real_root() {
 
 fn dirs_home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap())
+}
+
+#[test]
+fn han_pair_search_preserves_exact_matches_and_updates_on_rewrite() {
+    let env = indexed(&["basic"]);
+    let main =
+        fs::canonicalize(env.file(&format!("{}/{}.jsonl", ids::BASIC_DIR, ids::BASIC))).unwrap();
+    let original = fs::read(&main).unwrap();
+    let leaf = last_leaf(&main);
+    for (id, text) in [
+        ("u-han-1", "狙击测试测试 部署 𠀀𠀁"),
+        ("u-han-2", "测试没有部署之外的词"),
+        ("u-han-3", "测　试 试测 𠀀a𠀁"),
+    ] {
+        append_prompt(&main, id, &leaf, ids::BASIC, text);
+    }
+    let sync = || {
+        env.engine
+            .apply_changes(std::slice::from_ref(&main))
+            .unwrap();
+        env.engine
+            .index_text_backlog(&|_| {}, &AtomicBool::new(false))
+            .unwrap();
+    };
+    sync();
+    let db = env.db();
+    for q in [
+        "测试",
+        "𠀀𠀁",
+        "测试 部署",
+        "测试 -部署",
+        "测试 -𠀀𠀁",
+        r#""测　试""#,
+        "狙击",
+    ] {
+        let mut fast = env.search(q);
+        let mut slow = fts::run(&db, &req(q), true).unwrap();
+        fast.elapsed_ms = 0.0;
+        slow.elapsed_ms = 0.0;
+        slow.mode = fast.mode;
+        assert_eq!(
+            serde_json::to_value(fast).unwrap(),
+            serde_json::to_value(slow).unwrap(),
+            "{q}"
+        );
+    }
+    assert_eq!(env.search("测试").total_hits, 2);
+    assert_eq!(env.search("𠀀𠀁").total_hits, 1);
+    fs::write(&main, original).unwrap();
+    sync();
+    assert_eq!(env.search("测试").total_hits, 0);
+    append_prompt(&main, "u-han-4", &leaf, ids::BASIC, "重跑部署");
+    sync();
+    assert_eq!(env.search("部署").total_hits, 1);
+    assert_eq!(env.search("测试").total_hits, 0);
+}
+
+#[test]
+fn first_batch_exposes_recent_han_hits_and_exact_partial_coverage() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("projects").join("-synthetic-recent");
+    fs::create_dir_all(&folder).unwrap();
+    let session = |i: usize| format!("12345678-1234-4234-a234-{i:012x}");
+    for i in 0..12 {
+        let id = session(i);
+        let entry = serde_json::json!({
+            "type":"user","uuid":format!("u{i}"),"sessionId":id,"cwd":"/synthetic/recent",
+            "timestamp":format!("2026-10-07T10:{i:02}:00.000Z"),
+            "message":{"role":"user","content":"首批测试"}
+        });
+        fs::write(folder.join(format!("{id}.jsonl")), format!("{entry}\n")).unwrap();
+    }
+    let cache = tempfile::tempdir().unwrap();
+    let engine = open_engine(root.path(), cache.path());
+    engine.scan_all(&|_| {}).unwrap();
+    let cancel = AtomicBool::new(true);
+    assert!(engine.index_text_backlog(&|_| {}, &cancel).is_err());
+    let partial = engine.search(&req("测试")).unwrap();
+    assert!(!partial.index_complete);
+    assert_eq!(partial.total_hits, 8);
+    assert_eq!(partial.groups[0].session.id, session(11));
+    assert_eq!(partial.groups[7].session.id, session(4));
+    engine
+        .index_text_backlog(&|_| {}, &AtomicBool::new(false))
+        .unwrap();
+    let final_results = engine.search(&req("测试")).unwrap();
+    assert!(final_results.index_complete);
+    assert_eq!(final_results.total_hits, 12);
 }

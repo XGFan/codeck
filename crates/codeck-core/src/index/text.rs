@@ -25,6 +25,51 @@ pub const TEXT_CAP: usize = 64 * 1024;
 pub const TOOL_INPUT_CAP: usize = 16 * 1024;
 /// Source bytes indexed per write transaction.
 pub const BATCH_BYTES: u64 = 32 << 20;
+/// On a fresh index, publish a small recent batch before the bulk transactions.
+const FIRST_BATCH_BYTES: u64 = 2 << 20;
+const FIRST_BATCH_FILES: usize = 8;
+
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff
+        | 0x20000..=0x2fa1f | 0x30000..=0x323af)
+}
+
+/// Only literal pairs of Han characters use the auxiliary index. Every other query
+/// keeps the existing trigram or substring path.
+pub(crate) fn han_pair(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(is_han) && chars.next().is_some_and(is_han) && chars.next().is_none()
+}
+
+/// ASCII tokens preserve literal matching even where a Unicode tokenizer case-folds.
+pub(crate) fn han_token(a: char, b: char) -> String {
+    format!("h{:06x}{:06x}", a as u32, b as u32)
+}
+
+pub(super) fn han_pairs(body: &str) -> String {
+    if body.is_ascii() {
+        return String::new();
+    }
+    let mut pairs = HashSet::new();
+    let mut prev = None;
+    for c in body.chars() {
+        if is_han(c) {
+            if let Some(p) = prev {
+                pairs.insert((p, c));
+            }
+            prev = Some(c);
+        } else {
+            prev = None;
+        }
+    }
+    let mut out = String::new();
+    for (a, b) in pairs {
+        use std::fmt::Write;
+        write!(out, "h{:06x}{:06x}", a as u32, b as u32).unwrap();
+        out.push(' ');
+    }
+    out
+}
 
 /// `msg_text.role`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,8 +278,10 @@ pub fn index_pending(
 ) -> CoreResult<()> {
     let pending = {
         let mut st = conn.prepare(&format!(
-            "SELECT id, path, session_id, agent_id, role, text_offset, parsed_offset FROM files
-             WHERE source = '{}' AND text_offset < parsed_offset ORDER BY session_id, role, id",
+            "SELECT f.id, f.path, f.session_id, f.agent_id, f.role, f.text_offset, f.parsed_offset
+             FROM files f LEFT JOIN sessions s ON s.id = f.session_id
+             WHERE f.source = '{}' AND f.text_offset < f.parsed_offset
+             ORDER BY s.last_active_ms DESC, f.session_id, f.role, f.id",
             super::schema::SOURCE_CLAUDE
         ))?;
         let rows = st.query_map([], |r| {
@@ -253,13 +300,25 @@ pub fn index_pending(
     let mut cov = coverage(conn)?;
     progress(cov);
     let mut rest = pending.as_slice();
+    let mut first = cov.bytes_done == 0;
     while !rest.is_empty() {
         let mut n = 0;
         let mut bytes = 0u64;
-        while n < rest.len() && (n == 0 || bytes < batch_bytes) {
-            bytes += rest[n].to - rest[n].from;
+        let limit = if first {
+            batch_bytes.min(FIRST_BATCH_BYTES)
+        } else {
+            batch_bytes
+        };
+        let files = if first { FIRST_BATCH_FILES } else { usize::MAX };
+        while n < rest.len() && n < files {
+            let next = rest[n].to - rest[n].from;
+            if n > 0 && (bytes >= limit || (first && bytes + next > limit) || next > limit) {
+                break;
+            }
+            bytes += next;
             n += 1;
         }
+        first = false;
         let (batch, tail) = rest.split_at(n);
         rest = tail;
         let docs: Vec<Vec<TextDoc>> = batch.par_iter().map(file_docs).collect();

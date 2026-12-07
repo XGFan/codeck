@@ -173,3 +173,37 @@ test("组字时按 Esc 只取消候选词，不关闭弹窗", async ({ page }) =
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("search")).toBeHidden();
 });
+
+test("已打开的内容搜索随索引进度刷新，完成前标明是部分结果", async ({ page }) => {
+  await openSearch(page);
+  await input(page).fill("令牌桶");
+  const summary = page.getByTestId("search-summary");
+  await expect(summary).toBeVisible();
+  const update = async (filesDone: number, textReady: boolean) =>
+    page.evaluate(
+      ({ filesDone, textReady }) =>
+        window.__cvMock!.emit("indexStatus", {
+          phase: textReady ? "idle" : "indexingText",
+          filesDone,
+          filesTotal: 12,
+          bytesDone: filesDone * 100,
+          bytesTotal: 1200,
+          sessionsTotal: 12,
+          textReady,
+          error: null,
+        }),
+      { filesDone, textReady },
+    );
+  await update(0, false);
+  await expect(page.getByTestId("search-incomplete")).toContainText("对话结果暂不完整");
+  const searches = () => page.evaluate(() => window.__cvCalls!.filter((c) => c.method === "search").length);
+  const before = await searches();
+  await update(8, false);
+  await expect.poll(searches).toBeGreaterThan(before);
+  await expect(summary).toContainText("已索引");
+  const after = await searches();
+  await update(12, true);
+  await expect.poll(searches).toBeGreaterThan(after);
+  await expect(page.getByTestId("search-incomplete")).toHaveCount(0);
+  await expect(summary).not.toContainText("已索引");
+});

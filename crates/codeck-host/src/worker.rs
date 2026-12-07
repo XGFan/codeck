@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use codeck_core::model::{AppInfo, IndexStatus, LiveChanged, SessionsChanged};
+use codeck_core::model::{AppInfo, IndexPhase, IndexStatus, LiveChanged, SessionsChanged};
 use codeck_core::{ChangeSet, CoreError, CoreResult, Engine, paths};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use parking_lot::Mutex;
@@ -470,7 +470,31 @@ impl Worker {
     /// Runs the backlog until done or until another job is queued (it yields after the current
     /// transaction). Returns whether the backlog is still wanted.
     fn text_backlog(&self, engine: &Engine) -> bool {
-        let result = engine.index_text_backlog(&self.progress(), &self.backlog_cancel);
+        let publish = self.progress();
+        let first = std::cell::Cell::new(None);
+        let progress = |status: &IndexStatus| {
+            // Expose the first searchable commit immediately. It can land inside the normal
+            // progress throttle; waiting for the next large transaction masks the fast start.
+            match first.get() {
+                None if status.phase == IndexPhase::IndexingText => {
+                    let fresh = status.bytes_done == 0.0 && status.bytes_total > 0.0;
+                    first.set(Some(fresh));
+                    if fresh {
+                        self.emit_status(status.clone());
+                    } else {
+                        publish(status);
+                    }
+                }
+                Some(true)
+                    if status.phase == IndexPhase::IndexingText && status.bytes_done > 0.0 =>
+                {
+                    first.set(Some(false));
+                    self.emit_status(status.clone());
+                }
+                _ => publish(status),
+            }
+        };
+        let result = engine.index_text_backlog(&progress, &self.backlog_cancel);
         self.emit_status(engine.index_status());
         match result {
             Ok(()) => false,

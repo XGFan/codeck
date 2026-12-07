@@ -1,7 +1,7 @@
 //! DDL and schema version.
 
 /// `PRAGMA user_version`; any mismatch deletes and recreates the index.
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 /// `files.source`.
 pub const SOURCE_CLAUDE: &str = "claude";
@@ -85,8 +85,16 @@ CREATE TABLE msg_text (id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL, session
 CREATE INDEX msg_text_file ON msg_text(file_id);
 CREATE INDEX msg_text_session ON msg_text(session_id);
 CREATE VIRTUAL TABLE msg_fts USING fts5(body, content='msg_text', content_rowid='id', tokenize='trigram');
-CREATE TRIGGER msg_text_ai AFTER INSERT ON msg_text BEGIN INSERT INTO msg_fts(rowid, body) VALUES (new.id, new.body); END;
-CREATE TRIGGER msg_text_ad AFTER DELETE ON msg_text BEGIN INSERT INTO msg_fts(msg_fts, rowid, body) VALUES ('delete', old.id, old.body); END;
+CREATE VIRTUAL TABLE msg_han USING fts5(pairs, content='', contentless_delete=1, detail=none, tokenize='ascii');
+CREATE TRIGGER msg_text_ai AFTER INSERT ON msg_text BEGIN
+  INSERT INTO msg_fts(rowid, body) VALUES (new.id, new.body);
+  INSERT INTO msg_han(rowid, pairs) SELECT new.id, pairs FROM (SELECT cv_han_pairs(new.body) AS pairs LIMIT 1 OFFSET 0)
+    WHERE pairs <> '';
+END;
+CREATE TRIGGER msg_text_ad AFTER DELETE ON msg_text BEGIN
+  INSERT INTO msg_fts(msg_fts, rowid, body) VALUES ('delete', old.id, old.body);
+  DELETE FROM msg_han WHERE rowid = old.id;
+END;
 "#;
 
 /// Drops every object created by [`DDL`] (used by `rebuild`).
@@ -94,6 +102,7 @@ pub const DROP_ALL: &str = r#"
 DROP TRIGGER IF EXISTS msg_text_ai;
 DROP TRIGGER IF EXISTS msg_text_ad;
 DROP TABLE IF EXISTS msg_fts;
+DROP TABLE IF EXISTS msg_han;
 DROP TABLE IF EXISTS msg_text;
 DROP TABLE IF EXISTS diag_counts;
 DROP TABLE IF EXISTS persisted_outputs;
@@ -122,7 +131,7 @@ mod tests {
             });
         assert_eq!(
             (SCHEMA_VERSION, format!("{hash:016x}")),
-            (16, "7c1a55ab23049bf2".to_string()),
+            (17, "4414aeb3963e87c5".to_string()),
             "DDL 变了：SCHEMA_VERSION 加一"
         );
     }

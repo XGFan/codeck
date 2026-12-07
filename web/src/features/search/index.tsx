@@ -277,7 +277,7 @@ export function SearchOverlay() {
                   />
                 </span>
               )}
-              <span className="ml-auto">Session 与 Project 的匹配不受影响</span>
+              <span className="ml-auto">对话结果暂不完整</span>
             </div>
           )}
           {errMsg && (
@@ -328,7 +328,8 @@ export function SearchOverlay() {
                     对话内容
                     {contentSettled && groups.length > 0 && (
                       <span data-testid="search-summary" className="font-normal">
-                        · {formatCount(data.totalSessions)} 个 Session，共 {formatCount(totalHits)} 处
+                        · {indexIncomplete ? "已索引：" : ""}
+                        {formatCount(data.totalSessions)} 个 Session，共 {formatCount(totalHits)} 处
                       </span>
                     )}
                     {data?.mode && MODE_HINT[data.mode] && (

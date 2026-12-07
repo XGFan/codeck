@@ -1,7 +1,7 @@
 //! Synthetic watcher -> Engine notification timing. Does not start the Host or any agent process.
 //! cargo run --release -p codeck-host --example bench_watcher -- 10
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, BufRead, Write};
 use std::time::{Duration, Instant};
 
 use codeck_core::model::{DataRootSource, TranscriptRequest, TranscriptScope};
@@ -20,8 +20,10 @@ fn show(label: &str, mut ms: Vec<f64>) {
 }
 
 fn main() {
-    let count: usize = std::env::args()
-        .nth(1)
+    let mode = std::env::args().nth(1);
+    let stream = mode.as_deref() == Some("--stream");
+    let count: usize = mode
+        .filter(|_| !stream)
         .map(|n| n.parse().unwrap())
         .unwrap_or(10);
     assert!(count > 0);
@@ -68,7 +70,20 @@ fn main() {
     let mut notify_ms = Vec::new();
     let mut index_ms = Vec::new();
     let mut delta_ms = Vec::new();
-    for i in 1..=count {
+    let stdin = io::stdin();
+    let mut commands = stdin.lock().lines();
+    if stream {
+        println!("ready");
+    }
+    for i in 1.. {
+        if stream {
+            let Some(command) = commands.next() else {
+                break;
+            };
+            command.expect("read append command");
+        } else if i > count {
+            break;
+        }
         let t = Instant::now();
         append(i);
         let paths = loop {
@@ -101,6 +116,20 @@ fn main() {
         let _ = std::hint::black_box(serde_json::to_vec(&delta).unwrap());
         delta_ms.push(t.elapsed().as_secs_f64() * 1000.0);
         revision = delta.revision;
+        if stream {
+            println!(
+                "{}",
+                json!({
+                    "marker":format!("marker-{i}"),
+                    "notifyMs":notify_ms.pop().unwrap(),
+                    "indexMs":index_ms.pop().unwrap(),
+                    "deltaMs":delta_ms.pop().unwrap()
+                })
+            );
+        }
+    }
+    if stream {
+        return;
     }
     show("write to watcher job", notify_ms);
     show("job to index", index_ms);

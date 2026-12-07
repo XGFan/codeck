@@ -1,3 +1,4 @@
+import type { IndexStatus } from "@/ipc/bindings";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api } from "@/ipc";
@@ -63,11 +64,45 @@ export function createFollower(qc: QueryClient) {
   };
 }
 
+/** Refresh only active searches after committed coverage, not at each scan progress event. */
+export function createSearchRefresh(qc: QueryClient) {
+  const queryKey = ["search"];
+  const refresh = createThrottle(() => {
+    const pending = new Set(
+      qc
+        .getQueryCache()
+        .findAll({ queryKey, type: "active", fetchStatus: "fetching" })
+        .map((q) => q.queryHash),
+    );
+    const read = qc.invalidateQueries({ queryKey }, { cancelRefetch: false });
+    // An already-running read may have opened its snapshot before the commit.
+    if (pending.size > 0) {
+      void read.then(() =>
+        qc.invalidateQueries({ queryKey, predicate: (q) => pending.has(q.queryHash) }, { cancelRefetch: false }),
+      );
+    }
+  }, 500);
+  return {
+    status(status: IndexStatus) {
+      const prev = qc.getQueryData<IndexStatus>(queryKeys.indexStatus);
+      qc.setQueryData(queryKeys.indexStatus, status);
+      if (
+        (status.textReady && !prev?.textReady) ||
+        (status.phase === "indexingText" && prev?.phase === "indexingText" && status.bytesDone > prev.bytesDone)
+      ) {
+        refresh.run();
+      }
+    },
+    dispose: refresh.dispose,
+  };
+}
+
 /** Subscribes to the backend events once; mount near the root. */
 export function useBackendEvents() {
   const qc = useQueryClient();
   useEffect(() => {
     const follower = createFollower(qc);
+    const searchRefresh = createSearchRefresh(qc);
     // Stats aggregate every Session; live appends would recompute them about once per second otherwise.
     const stats = createThrottle(() => void qc.invalidateQueries({ queryKey: ["stats"] }), STATS_THROTTLE_MS);
     // While Claude writes, changes arrive a few times a second; each list refetch reads the process
@@ -119,11 +154,12 @@ export function useBackendEvents() {
         void qc.invalidateQueries({ queryKey: ["stats"] });
       }),
     );
-    keep(api.onIndexStatus((status) => qc.setQueryData(queryKeys.indexStatus, status)));
+    keep(api.onIndexStatus(searchRefresh.status));
 
     return () => {
       disposed = true;
       follower.dispose();
+      searchRefresh.dispose();
       stats.dispose();
       lists.dispose();
       unlisten.forEach((fn) => fn());

@@ -23,7 +23,10 @@ use rusqlite::{Connection, params_from_iter};
 use super::query::{fts_phrase, is_fts_term, parse_query};
 use super::snippet::{self, HIT_END, HIT_START};
 use crate::error::{CoreError, CoreResult};
-use crate::index::reader;
+use crate::index::{
+    reader,
+    text::{han_pair, han_token},
+};
 use crate::model::{SearchGroup, SearchHit, SearchMode, SearchRequest, SearchResponse, SearchRole};
 
 /// Tokens of context passed to `snippet()` (trigram tokens are characters, so 16 would leave
@@ -98,13 +101,29 @@ pub fn run(conn: &Connection, r: &SearchRequest, force_like: bool) -> CoreResult
             "instr(t.body, ?)"
         }
     };
-    for t in &like_inc {
-        conds.push(format!("{} > 0", instr(t)));
-        args.push(Value::Text((*t).clone()));
-    }
-    for t in &like_exc {
-        conds.push(format!("{} = 0", instr(t)));
-        args.push(Value::Text((*t).clone()));
+    // Han pairs have exact postings: the writer encodes each literal adjacent pair as
+    // an ASCII token, without case/Unicode folding. Drive short-only searches from the
+    // postings and do not read bodies until building snippets. A trigram MATCH already
+    // restricts candidates, so leave its short predicates on the joined document.
+    let short_predicate = |t: &str, include: bool| {
+        if !force_like && match_expr.is_none() && han_pair(t) {
+            let mut cs = t.chars();
+            let op = if include { "IN" } else { "NOT IN" };
+            (
+                format!("t.id {op} (SELECT rowid FROM msg_han WHERE msg_han MATCH ?)"),
+                han_token(cs.next().unwrap(), cs.next().unwrap()),
+            )
+        } else {
+            let op = if include { ">" } else { "=" };
+            (format!("{} {op} 0", instr(t)), t.to_owned())
+        }
+    };
+    for (set, include) in [(&like_inc, true), (&like_exc, false)] {
+        for t in set {
+            let (sql, value) = short_predicate(t, include);
+            conds.push(sql);
+            args.push(Value::Text(value));
+        }
     }
     if let Some(p) = &r.project_id {
         conds.push(reader::project_match(std::slice::from_ref(p), &mut args));
