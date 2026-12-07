@@ -45,6 +45,18 @@ struct SessionSummary: Codable, Hashable, Identifiable, Sendable {
     var lastActive: Date { Date(timeIntervalSince1970: lastActiveMs / 1000) }
 }
 
+extension [SessionSummary] {
+    /// The list with the Sessions `asked` read again as `got` (`get_session_summaries`): one asked but not got is no
+    /// longer listed (superseded, empty or gone), and so is one `removed`. Ordered as the Host orders it: by last
+    /// activity, then by id, both descending.
+    func patched(asked: [String], got: [SessionSummary], removed: [String]) -> [SessionSummary] {
+        let out = Set(asked).union(removed)
+        return (filter { !out.contains($0.id) } + got).sorted {
+            $0.lastActiveMs != $1.lastActiveMs ? $0.lastActiveMs > $1.lastActiveMs : $0.id > $1.id
+        }
+    }
+}
+
 /// `SessionDetail` in bindings.ts (the subset the app shows).
 struct SessionDetail: Codable, Sendable {
     var summary: SessionSummary

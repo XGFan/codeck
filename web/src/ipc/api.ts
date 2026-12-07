@@ -57,6 +57,8 @@ export interface Api {
   /** Saves the Projects in the sidebar; returns what was saved (paths trimmed, repeats dropped). */
   setSidebarProjects(projects: SidebarProject[]): Promise<SidebarProject[]>;
   listSessions(query: SessionQuery): Promise<SessionSummary[]>;
+  /** The listed Sessions among `sessionIds`, as an unfiltered list has them (newest first); a superseded, empty or unknown one is left out. */
+  getSessionSummaries(sessionIds: string[]): Promise<SessionSummary[]>;
   getSession(sessionId: string): Promise<SessionDetail>;
   getTranscript(req: TranscriptRequest): Promise<Transcript>;
   /** From the Transcript with revision `since` to the current one; null when the Host no longer knows that one. */

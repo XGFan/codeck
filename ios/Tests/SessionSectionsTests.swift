@@ -9,6 +9,16 @@ final class SessionSectionsTests: XCTestCase {
         )
     }
 
+    /// Patched with the Sessions that changed, the list is what a whole read gives: a new one goes in by last activity
+    /// (ties by id, as the Host orders them), one asked but not returned (superseded) and one removed leave.
+    func testPatchedListMatchesTheHostOrder() {
+        let list = [session("c", nil, at: 9), session("b", nil, at: 5), session("a", nil, at: 5), session("x", nil, at: 1)]
+        let got = [session("x", nil, at: 10), session("d", nil, at: 5)]
+        let patched = list.patched(asked: ["x", "d", "b"], got: got, removed: ["c"])
+        XCTAssertEqual(patched.map(\.id), ["x", "d", "a"])
+        XCTAssertEqual(list.patched(asked: [], got: [], removed: []).map(\.id), ["c", "b", "a", "x"])
+    }
+
     func testSections() {
         let all = [
             session("old", nil, at: 1),

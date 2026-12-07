@@ -1,7 +1,9 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
 import type { IndexStatus } from "@/ipc/bindings";
-import { createFollower, createSearchRefresh } from "./events";
+import type { SessionSummary } from "@/ipc/bindings";
+import { createFollower, createListPatcher, createSearchRefresh } from "./events";
+import { ALL_SESSIONS, queryKeys } from "./hooks";
 
 it("a change reported while the first read is under way is read too, once that read is in", async () => {
   vi.useFakeTimers();
@@ -120,4 +122,66 @@ it("refreshes an open search after a commit even when the initial read is pendin
   } finally {
     vi.useRealTimers();
   }
+});
+
+const summary = (id: string, lastActiveMs: number) => ({ id, lastActiveMs }) as SessionSummary;
+const ids = (list: SessionSummary[] | undefined) => list?.map((s) => s.id);
+
+it("a patch is dropped when the list was read again while it waited, and patches apply in order", async () => {
+  vi.useFakeTimers();
+  try {
+    const qc = new QueryClient();
+    const key = queryKeys.sessions(ALL_SESSIONS);
+    qc.setQueryData(key, [summary("a", 2), summary("b", 1)]);
+    const asked: ((got: SessionSummary[]) => void)[] = [];
+    const patcher = createListPatcher(qc, () => new Promise((done) => asked.push(done)));
+
+    const first = patcher.patch(["b"], []);
+    await vi.advanceTimersByTimeAsync(5);
+    // The whole list is read again meanwhile: it already has b's change (and more).
+    qc.setQueryData(key, [summary("b", 5), summary("c", 4), summary("a", 2)]);
+    asked[0]!([summary("b", 3)]);
+    await first;
+    expect(ids(qc.getQueryData(key))).toEqual(["b", "c", "a"]);
+
+    // Two patches: the second waits for the first, then both are in.
+    const p1 = patcher.patch(["a"], []);
+    const p2 = patcher.patch(["c"], ["b"]);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(asked).toHaveLength(2);
+    asked[1]!([summary("a", 9)]);
+    await p1;
+    await vi.advanceTimersByTimeAsync(5);
+    expect(asked).toHaveLength(3);
+    asked[2]!([]);
+    await p2;
+    expect(ids(qc.getQueryData(key))).toEqual(["a"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a list still being read is read again rather than patched", async () => {
+  const qc = new QueryClient();
+  const reads: ((list: SessionSummary[]) => void)[] = [];
+  const observer = new QueryObserver(qc, {
+    queryKey: queryKeys.sessions(ALL_SESSIONS),
+    queryFn: () => new Promise<SessionSummary[]>((done) => reads.push(done)),
+  });
+  const stop = observer.subscribe(() => {});
+  let fetched = 0;
+  const patcher = createListPatcher(qc, async () => {
+    fetched++;
+    return [];
+  });
+  await patcher.patch(["a"], []);
+  expect(fetched).toBe(0);
+  // The first read started before the change and comes back without it: another read follows.
+  reads[0]!([]);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(reads).toHaveLength(2);
+  reads[1]!([summary("a", 1)]);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(ids(observer.getCurrentResult().data)).toEqual(["a"]);
+  stop();
 });

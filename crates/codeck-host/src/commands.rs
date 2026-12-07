@@ -82,6 +82,14 @@ impl Host {
         self.with_engine(move |e| e.list_sessions(&query)).await
     }
 
+    pub async fn get_session_summaries(
+        &self,
+        session_ids: Vec<String>,
+    ) -> CmdResult<Vec<SessionSummary>> {
+        self.with_engine(move |e| e.session_summaries(&session_ids))
+            .await
+    }
+
     pub async fn get_session(&self, session_id: String) -> CmdResult<SessionDetail> {
         self.with_engine(move |e| e.get_session(&session_id)).await
     }

@@ -670,12 +670,20 @@ async function openScenario(d, files) {
     const f = files[lo + Math.floor(((hi - lo) * k) / SPREAD_N)];
     if (!ids.has(f.id) && f.id !== start.id && !spread.some((g) => g.id === f.id)) spread.push(f);
   }
+  // The daemon's resident memory as the opens go: does it fall again once the big Session is left?
+  const rssMB = () =>
+    Math.round(Number(execFileSync("ps", ["-o", "rss=", "-p", String(d.pid)], { encoding: "utf8" })) / 1024);
+  const rss = { start: rssMB() };
   const page = await openPage(d, start.id);
   const runs = [];
   for (let round = 0; round < 5; round++) {
     for (const [tag, f] of targets) runs.push({ tag, round, size: f.size, ...(await openOnce(page, f.id)) });
   }
+  rss.afterTiers = rssMB();
   for (const f of spread) runs.push({ tag: "spread", round: 0, size: f.size, ...(await openOnce(page, f.id)) });
+  rss.afterSpread = rssMB();
+  await delay(5000);
+  rss.settled = rssMB();
   await page.context().close();
   // A first open has to have read the Session itself; a repeat may be served from the page's cache.
   const ok = runs.filter((r) => !r.err && r.shown && (r.round > 0 || r.reads > 0));
@@ -706,6 +714,7 @@ async function openScenario(d, files) {
     .filter((r) => !ok.includes(r))
     .map((r) => r.tag + " 第 " + (r.round + 1) + " 次：" + (r.why ?? "首次打开没有读取"));
   out.tiers = targets.map(([tag]) => tag);
+  out.rssMB = rss;
   return out;
 }
 
@@ -1026,9 +1035,10 @@ async function costScenario(d, file) {
   await settled(page, 2000);
   const idleWin = await windowRun(false);
   await page.context().close();
-  // Outside the windows: what one Session-list refresh moves over the wire.
-  const body = JSON.stringify({ method: "list_sessions", args: LIST_QUERY });
-  const curl = (compressed) => {
+  // Outside the windows: what one whole Session list, and the summary of one changed Session, move over the wire.
+  const listBody = JSON.stringify({ method: "list_sessions", args: LIST_QUERY });
+  const oneBody = JSON.stringify({ method: "get_session_summaries", args: { sessionIds: [target.sessionId] } });
+  const curl = (body, compressed) => {
     const hdr = path.join(priv, "list.headers");
     const out = path.join(priv, "list.body");
     const size = execFileSync(
@@ -1059,7 +1069,12 @@ async function costScenario(d, file) {
       encoding: /content-encoding:\s*(\S+)/i.exec(headers)?.[1] ?? "identity",
     };
   };
-  return { writing, idle: idleWin, listSessions: { compressed: curl(true), plain: curl(false) } };
+  return {
+    writing,
+    idle: idleWin,
+    listSessions: { compressed: curl(listBody, true), plain: curl(listBody, false) },
+    oneSummary: { compressed: curl(oneBody, true), plain: curl(oneBody, false) },
+  };
 }
 
 // ----------------------------------------------------------------------------------------- main
@@ -1171,6 +1186,18 @@ async function main() {
       );
       for (const k of ["openToRequest", "requestToHeaders", "headersToBody", "bodyToContent"])
         console.log("    " + k + " " + stat(s[k]));
+      console.log(
+        "  daemon 常驻内存（MB）：开始 " +
+          o.rssMB.start +
+          "，三档后 " +
+          o.rssMB.afterTiers +
+          "，再开 " +
+          s.n +
+          " 个后 " +
+          o.rssMB.afterSpread +
+          "，5 s 后 " +
+          o.rssMB.settled,
+      );
       if (o.failed) console.log("  失败 " + o.failed + " 次：" + o.failures.join("；"));
     }
   }
@@ -1238,18 +1265,23 @@ async function main() {
           Math.round(w.rpcBytes.decoded / 1024) +
           " KB）",
       );
-    const l = c.listSessions;
-    console.log(
-      "  list_sessions：解压后 " +
-        Math.round(l.compressed.bodyBytes / 1024) +
-        " KB，线上 " +
-        Math.round(l.compressed.wireBytes / 1024) +
-        " KB（" +
-        l.compressed.encoding +
-        "）；不压缩 " +
-        Math.round(l.plain.wireBytes / 1024) +
-        " KB",
-    );
+    for (const [name, l] of [
+      ["list_sessions", c.listSessions],
+      ["get_session_summaries（1 个）", c.oneSummary],
+    ])
+      console.log(
+        "  " +
+          name +
+          "：解压后 " +
+          (l.compressed.bodyBytes / 1024).toFixed(1) +
+          " KB，线上 " +
+          (l.compressed.wireBytes / 1024).toFixed(1) +
+          " KB（" +
+          l.compressed.encoding +
+          "）；不压缩 " +
+          (l.plain.wireBytes / 1024).toFixed(1) +
+          " KB",
+      );
   }
 
   // Warm start: the same state again, index already built.

@@ -1,13 +1,16 @@
-import type { IndexStatus } from "@/ipc/bindings";
-import { type QueryClient, type QueryFilters, useQueryClient } from "@tanstack/react-query";
+import type { IndexStatus, SessionSummary } from "@/ipc/bindings";
+import { hashKey, type QueryClient, type QueryFilters, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api } from "@/ipc";
 import { useUi } from "@/state/ui";
-import { queryKeys } from "./hooks";
+import { ALL_SESSIONS, queryKeys } from "./hooks";
+import { patchSessionList } from "./sessionList";
 
 const FOLLOW_THROTTLE_MS = 200;
 const LIST_THROTTLE_MS = 1000;
 const STATS_THROTTLE_MS = 10_000;
+/** More changed Sessions than this at once (a rescan, a rebuild): the list is read again in full. */
+const PATCH_MAX = 50;
 
 /** Leading + trailing throttle: runs `fn` at once, then at most once per `ms`. */
 function createThrottle(fn: () => void, ms: number) {
@@ -70,6 +73,38 @@ export function createFollower(qc: QueryClient) {
   };
 }
 
+/**
+ * Patches the unfiltered list with the Sessions that changed, one patch after another:
+ * - a list being read is read again instead (that read may predate the changes);
+ * - a patch whose list was read again while it waited is dropped (that read came after the changes);
+ * - a failed patch reads the list again.
+ */
+export function createListPatcher(qc: QueryClient, fetch: (ids: string[]) => Promise<SessionSummary[]>) {
+  const key = queryKeys.sessions(ALL_SESSIONS);
+  let chain: Promise<void> = Promise.resolve();
+  const run = async (changed: string[], removed: string[]) => {
+    if (qc.isFetching({ queryKey: key, exact: true }) > 0) {
+      readAgain(qc, { queryKey: key, exact: true });
+      return;
+    }
+    const before = qc.getQueryState<SessionSummary[]>(key);
+    if (before?.data === undefined) return;
+    try {
+      const got = changed.length > 0 ? await fetch(changed) : [];
+      if (qc.getQueryState(key)?.dataUpdateCount !== before.dataUpdateCount) return;
+      qc.setQueryData<SessionSummary[]>(key, (old) => old && patchSessionList(old, changed, got, removed));
+    } catch {
+      void qc.invalidateQueries({ queryKey: key, exact: true });
+    }
+  };
+  return {
+    patch(changed: string[], removed: string[]): Promise<void> {
+      chain = chain.then(() => run(changed, removed));
+      return chain;
+    },
+  };
+}
+
 /** Refresh only active searches after committed coverage, not at each scan progress event. */
 export function createSearchRefresh(qc: QueryClient) {
   const queryKey = ["search"];
@@ -109,17 +144,31 @@ export function useBackendEvents() {
   useEffect(() => {
     const follower = createFollower(qc);
     const searchRefresh = createSearchRefresh(qc);
-    // Stats aggregate every Session; live appends would recompute them about once per second otherwise.
-    const stats = createThrottle(() => void qc.invalidateQueries({ queryKey: ["stats"] }), STATS_THROTTLE_MS);
-    // While Claude writes, changes arrive a few times a second; each list refetch reads the process
-    // files and queries the index.
-    // A Session's details (Cost, tokens) keep the list's pace, not every append's.
+    // Stats aggregate every Session; live appends would recompute them about once per second otherwise. The Session
+    // counts and last activity of the Projects move with every append too: they are read at the same pace.
+    const stats = createThrottle(() => {
+      void qc.invalidateQueries({ queryKey: ["stats"] });
+      readAgain(qc, { queryKey: queryKeys.projects });
+    }, STATS_THROTTLE_MS);
+    // While Claude writes, changes arrive a few times a second. The unfiltered list (about 1 MB at a few thousand
+    // Sessions) gets only the Sessions that changed; a filtered one, the Projects and a Session's details (Cost,
+    // tokens) are read again, at the list's pace.
+    let pending = { changed: new Set<string>(), removed: new Set<string>(), full: false };
+    const patcher = createListPatcher(qc, (ids) => api.getSessionSummaries(ids));
     const details = new Set<string>();
     const lists = createThrottle(() => {
-      void qc.invalidateQueries({ queryKey: queryKeys.sessions() });
-      void qc.invalidateQueries({ queryKey: queryKeys.projects });
-      for (const id of details) void qc.invalidateQueries({ queryKey: queryKeys.session(id) });
+      const { changed, removed, full } = pending;
+      pending = { changed: new Set(), removed: new Set(), full: false };
+      for (const id of details) readAgain(qc, { queryKey: queryKeys.session(id) });
       details.clear();
+      if (full || changed.size + removed.size > PATCH_MAX) {
+        readAgain(qc, { queryKey: queryKeys.sessions() });
+        readAgain(qc, { queryKey: queryKeys.projects });
+        return;
+      }
+      const allHash = hashKey(queryKeys.sessions(ALL_SESSIONS));
+      readAgain(qc, { queryKey: queryKeys.sessions(), predicate: (q) => q.queryHash !== allHash });
+      void patcher.patch([...changed], [...removed]);
     }, LIST_THROTTLE_MS);
     const unlisten: Array<() => void> = [];
     let disposed = false;
@@ -129,8 +178,15 @@ export function useBackendEvents() {
       api.onSessionsChanged((p) => {
         for (const id of p.changed) {
           details.add(id);
+          pending.changed.add(id);
           follower.follow(id);
         }
+        for (const id of p.removed) {
+          pending.changed.delete(id);
+          pending.removed.add(id);
+        }
+        // A Project added, emptied or changed (its folder came or went): the whole list and the Projects are read.
+        if (p.projectsChanged) pending.full = true;
         lists.run();
         stats.run();
         for (const id of p.removed) {
@@ -154,15 +210,16 @@ export function useBackendEvents() {
     );
     keep(
       api.onLiveChanged(() => {
+        pending.full = true;
         lists.run();
         void qc.invalidateQueries({ queryKey: ["session"] });
       }),
     );
     keep(
       api.onPricesChanged(() => {
-        void qc.invalidateQueries({ queryKey: queryKeys.sessions() });
-        void qc.invalidateQueries({ queryKey: ["session"] });
-        void qc.invalidateQueries({ queryKey: ["stats"] });
+        readAgain(qc, { queryKey: queryKeys.sessions() });
+        readAgain(qc, { queryKey: ["session"] });
+        readAgain(qc, { queryKey: ["stats"] });
       }),
     );
     keep(api.onIndexStatus(searchRefresh.status));

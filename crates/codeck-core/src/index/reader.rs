@@ -307,6 +307,24 @@ pub fn list_sessions(conn: &Connection, q: &SessionQuery) -> CoreResult<Vec<Sess
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// The listed sessions among `ids`, as [`list_sessions`] gives them unfiltered, newest first. A
+/// superseded, empty or unknown session is left out.
+pub fn listed_summaries(conn: &Connection, ids: &[String]) -> CoreResult<Vec<SessionSummary>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks = vec!["?"; ids.len()].join(",");
+    let sql = format!(
+        "{} ORDER BY b.last_active_ms DESC, b.id DESC",
+        summary_select(&format!(
+            "s.is_empty = 0 AND s.superseded = 0 AND s.id IN ({marks})"
+        ))
+    );
+    let mut st = conn.prepare(&sql)?;
+    let rows = st.query_map(params_from_iter(ids), summary_from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// SQL predicate matching listed Claude Code sessions that either directly own a message
 /// satisfying `where_sql` (over `messages m`) or carry on a superseded session (through any
 /// `continued_in_id` chain) that does.

@@ -17,6 +17,7 @@ export function createRealApi(): Api {
     getSidebarProjects: commands.getSidebarProjects,
     setSidebarProjects: commands.setSidebarProjects,
     listSessions: commands.listSessions,
+    getSessionSummaries: commands.getSessionSummaries,
     getSession: commands.getSession,
     getTranscript: commands.getTranscript,
     getTranscriptChanges: commands.getTranscriptChanges,

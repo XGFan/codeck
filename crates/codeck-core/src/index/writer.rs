@@ -846,20 +846,17 @@ pub struct ProjectRow {
     pub missing: bool,
 }
 
-/// Inserts or updates a project; returns true when the row is new.
+/// Inserts or updates a project; returns true when the row is new or changed (its folder came or went, say).
 pub fn write_project(conn: &Connection, p: &ProjectRow) -> CoreResult<bool> {
-    let existed = conn
-        .prepare_cached("SELECT 1 FROM projects WHERE id=?1")?
-        .query_row([&p.id], |_| Ok(()))
-        .optional()?
-        .is_some();
-    conn.prepare_cached(
-        "INSERT INTO projects(id, path, display_name, missing) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(id) DO UPDATE SET path=excluded.path, display_name=excluded.display_name,
-            missing=excluded.missing",
-    )?
-    .execute(params![p.id, p.path, p.display_name, p.missing])?;
-    Ok(!existed)
+    let written = conn
+        .prepare_cached(
+            "INSERT INTO projects(id, path, display_name, missing) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET path=excluded.path, display_name=excluded.display_name,
+                missing=excluded.missing
+             WHERE (path, display_name, missing) IS NOT (excluded.path, excluded.display_name, excluded.missing)",
+        )?
+        .execute(params![p.id, p.path, p.display_name, p.missing])?;
+    Ok(written > 0)
 }
 
 /// Removes projects no session started in or edited; returns the number removed.
@@ -958,6 +955,26 @@ pub fn has_text_rows(conn: &Connection, session_id: &str) -> CoreResult<bool> {
 mod tests {
     use super::*;
     use transcript::parse::parse_bytes;
+
+    #[test]
+    fn a_project_is_written_when_new_or_changed() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL, display_name TEXT NOT NULL, missing INTEGER NOT NULL);",
+        )
+        .unwrap();
+        let mut p = ProjectRow {
+            id: "p".into(),
+            path: "/a".into(),
+            display_name: "a".into(),
+            missing: false,
+        };
+        assert!(write_project(&conn, &p).unwrap(), "new");
+        assert!(!write_project(&conn, &p).unwrap(), "the same again");
+        p.missing = true;
+        assert!(write_project(&conn, &p).unwrap(), "its folder gone");
+        assert!(!write_project(&conn, &p).unwrap(), "still gone");
+    }
 
     #[test]
     fn extracts_cost_inputs_and_merges_fragments() {

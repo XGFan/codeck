@@ -80,10 +80,25 @@ final class HostModel {
     @ObservationIgnored private var disconnectEpoch = 0
     @ObservationIgnored private var refreshAgain = false
     @ObservationIgnored private var checkHealthNext = false
-    /// Changes come a few times a second while a Session writes; each refetch is the whole list.
+    /// Changes come a few times a second while a Session writes: gathered here, applied once a second.
     @ObservationIgnored private lazy var eventRefresh = TrailingThrottle(interval: .seconds(1)) { [weak self] in
-        await self?.refresh(checkHealth: false)
+        await self?.applyChanges()
     }
+    @ObservationIgnored private var changedIds: Set<String> = []
+    @ObservationIgnored private var removedIds: Set<String> = []
+    /// The next update reads the whole list (and the Projects).
+    @ObservationIgnored private var refetchAll = false
+    /// The Host did not answer `get_session_summaries` (an older Host): whole lists until the next `hello`.
+    @ObservationIgnored private var summariesFailed = false
+    /// Patches go one at a time: an earlier one answering late must not undo a later one.
+    @ObservationIgnored private var patching = false
+    @ObservationIgnored private var patchAgain = false
+    /// Counts the whole reads of the list that came in; a patch that waited across one is dropped.
+    @ObservationIgnored private var listReads = 0
+    /// The Live states last reported, and how many reports came: a read answered after a report that came while it
+    /// waited may carry older states, which no event would correct.
+    @ObservationIgnored private var liveStates: [String: LiveState] = [:]
+    @ObservationIgnored private var liveReports = 0
 
     init(
         store: HostStore = HostStore(),
@@ -362,6 +377,10 @@ final class HostModel {
         checkHealthNext = false
         attributionTask?.cancel()
         attributionTask = nil
+        changedIds = []
+        removedIds = []
+        refetchAll = false
+        summariesFailed = false
 
         host = paired
         needsPairing = false
@@ -503,11 +522,13 @@ final class HostModel {
         defer { if generation == gen { isLoading = false } }
         do {
             if checkHealth { _ = try await client.checkHealth() }
+            let reports = liveReports
             async let sessions = client.listSessions()
             async let projects = client.listProjects()
             let (s, p) = try await (sessions, projects)
             guard generation == gen, !needsPairing else { return }
-            self.sessions = s
+            self.sessions = withLive(s, since: reports)
+            listReads += 1
             self.projects = Dictionary(p.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             hasLoaded = true
             problem = nil
@@ -551,12 +572,18 @@ final class HostModel {
             attributionTask = nil
             helloCount += 1
             if helloCount > 1 { resyncGeneration += 1 }
+            summariesFailed = false
             Task { await refresh() }
             Task { await connect.resync() }
             Task { await loadDone() }
             Task { await loadSidebar() }
-        case .sessionsChanged:
-            // list_sessions has no id filter; the whole list is one call.
+        case .sessionsChanged(let change):
+            changedIds.formUnion(change.changed)
+            changedIds.subtract(change.removed)
+            removedIds.formUnion(change.removed)
+            // Projects carry counts and last activity that move with every append; they are read again with the
+            // whole list, when one is added, emptied or changed, and on every reconnect.
+            if change.projectsChanged { refetchAll = true }
             eventRefresh.fire()
         case .liveChanged(let snapshot):
             apply(snapshot)
@@ -572,6 +599,51 @@ final class HostModel {
             done = Set(ids)
         case .indexStatus, .pricesChanged, .other:
             break
+        }
+    }
+
+    /// Brings the list up to date with the changes gathered since the last time: only the Sessions that changed are
+    /// read (about 1 KB each instead of the whole list), unless the list is not loaded yet, Projects changed, too many
+    /// Sessions did at once, or the Host cannot.
+    private func applyChanges() async {
+        if patching {
+            patchAgain = true
+            return
+        }
+        patching = true
+        defer { patching = false }
+        repeat {
+            patchAgain = false
+            await applyChangesOnce()
+        } while patchAgain
+    }
+
+    private func applyChangesOnce() async {
+        let gen = generation
+        // A whole read under way may predate these changes: patch what it brings.
+        if let refreshTask { await refreshTask.value }
+        guard generation == gen, !needsPairing else { return }
+        let changed = Array(changedIds), removed = Array(removedIds), all = refetchAll
+        changedIds = []
+        removedIds = []
+        refetchAll = false
+        // An earlier round already took these changes.
+        if !all, changed.isEmpty, removed.isEmpty { return }
+        guard hasLoaded, !all, !summariesFailed, changed.count + removed.count <= 50, let client else {
+            await refresh(checkHealth: false)
+            return
+        }
+        let reads = listReads, reports = liveReports
+        do {
+            let got = changed.isEmpty ? [] : try await client.sessionSummaries(changed)
+            // A whole read that came in meanwhile started after these changes: it has them already.
+            guard generation == gen, !needsPairing, listReads == reads else { return }
+            sessions = withLive(sessions.patched(asked: changed, got: got, removed: removed), since: reports)
+        } catch {
+            guard generation == gen, !needsPairing else { return }
+            // The Host answered with an error (an older one has no such method); a dropped request only costs this read.
+            if case HostError.host = error { summariesFailed = true }
+            await refresh(checkHealth: false)
         }
     }
 
@@ -592,12 +664,25 @@ final class HostModel {
     /// Applies a full Live snapshot; a Live Session missing from the list means the list is stale.
     func apply(_ snapshot: LiveChanged) {
         let states = Dictionary(snapshot.live.map { ($0.sessionId, $0.state) }, uniquingKeysWith: { a, _ in a })
+        liveStates = states
+        liveReports += 1
         for i in sessions.indices where sessions[i].live != states[sessions[i].id] {
             sessions[i].live = states[sessions[i].id]
         }
         let known = Set(sessions.map(\.id))
         if hasLoaded, states.keys.contains(where: { !known.contains($0) }) {
+            refetchAll = true
             eventRefresh.fire()
+        }
+    }
+
+    /// `rows` with the Live states last reported, when a report came after the read that brought them began.
+    private func withLive(_ rows: [SessionSummary], since reports: Int) -> [SessionSummary] {
+        guard liveReports != reports else { return rows }
+        return rows.map {
+            var s = $0
+            s.live = liveStates[s.id]
+            return s
         }
     }
 

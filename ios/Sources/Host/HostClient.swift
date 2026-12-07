@@ -143,6 +143,11 @@ struct HostClient: Sendable {
         try await call("list_projects", args: [String: String]())
     }
 
+    /// The listed Sessions among `ids`, newest first; a Host older than this method answers with an error.
+    func sessionSummaries(_ ids: [String]) async throws -> [SessionSummary] {
+        try await call("get_session_summaries", args: ["sessionIds": ids])
+    }
+
     func getSession(_ sessionId: String) async throws -> SessionDetail {
         try await call("get_session", args: ["sessionId": sessionId])
     }

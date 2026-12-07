@@ -15,6 +15,11 @@ export const commands = {
 	rebuildIndex: () => __TAURI_INVOKE<null>("rebuild_index"),
 	listProjects: () => __TAURI_INVOKE<ProjectSummary[]>("list_projects"),
 	listSessions: (query: SessionQuery) => __TAURI_INVOKE<SessionSummary[]>("list_sessions", { query }),
+	/**
+	 *  The listed Sessions among `session_ids`, as an unfiltered `list_sessions` gives them (newest first); a
+	 *  superseded, empty or unknown one is left out. Clients patch their list with it after `sessions-changed`.
+	 */
+	getSessionSummaries: (sessionIds: string[]) => __TAURI_INVOKE<SessionSummary[]>("get_session_summaries", { sessionIds }),
 	getSession: (sessionId: string) => __TAURI_INVOKE<SessionDetail>("get_session", { sessionId }),
 	getTranscript: (req: TranscriptRequest) => __TAURI_INVOKE<Transcript>("get_transcript", { req }),
 	/**

@@ -125,6 +125,27 @@ fn only_the_continued_session_is_listed_and_the_old_one_opens_as_it() {
 }
 
 #[test]
+fn summaries_by_id_match_the_list_and_leave_out_superseded_sessions() {
+    let env = Env::indexed(data_root(&["continued", "basic"]));
+    let all = SessionQuery {
+        descending: true,
+        ..SessionQuery::default()
+    };
+    let list = env.engine.list_sessions(&all).unwrap();
+    assert!(list.len() > 1);
+    // Asked in another order, with the superseded Session and an unknown id among them.
+    let mut ids: Vec<String> = list.iter().rev().map(|s| s.id.clone()).collect();
+    ids.push(OLD.into());
+    ids.push("00000000-0000-4000-8000-000000000000".into());
+    let got = env.engine.session_summaries(&ids).unwrap();
+    assert_eq!(
+        serde_json::to_value(&got).unwrap(),
+        serde_json::to_value(&list).unwrap()
+    );
+    assert!(env.engine.session_summaries(&[]).unwrap().is_empty());
+}
+
+#[test]
 fn the_continued_session_bills_the_copy_and_totals_do_not_change() {
     // Billed alone, with the old one's Subagent Runs in its own directory, the continued session
     // holds every message of the conversation.

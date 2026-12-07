@@ -497,7 +497,9 @@ function listSessions(q: SessionQuery): SessionSummary[] {
           : q.sort === "cost"
             ? s.cost
             : s.tokens.output;
-  rows.sort((a, b) => (q.descending ? key(b.s) - key(a.s) : key(a.s) - key(b.s)));
+  // Ties by id, as the Host orders them.
+  const byId = (a: SessionSummary, b: SessionSummary) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  rows.sort((a, b) => (q.descending ? key(b.s) - key(a.s) || byId(b.s, a.s) : key(a.s) - key(b.s) || byId(a.s, b.s)));
   return rows.map(({ s }) => s);
 }
 
@@ -725,6 +727,12 @@ export function createMockApi(): Api {
         return out;
       }),
     listSessions: (q) => later(() => listSessions(q)),
+    getSessionSummaries: (ids) =>
+      later(() =>
+        listSessions({ projectIds: [], sort: "lastActive", descending: true, timeRange: null, drill: null }).filter(
+          (s) => ids.includes(s.id),
+        ),
+      ),
     getSession: (id) => later(() => sessionDetail(id)),
     getTranscript: (req: TranscriptRequest) => later(() => serveTranscript(req)),
     getTranscriptChanges: (req, since) => later(() => transcriptChanges(req, since)),

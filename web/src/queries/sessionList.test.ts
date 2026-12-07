@@ -1,0 +1,62 @@
+import { expect, it } from "vitest";
+import type { SessionSummary } from "@/ipc/bindings";
+import { patchSessionList } from "./sessionList";
+
+/** A Host in miniature: Sessions with a last-active time, some not listed (superseded or empty). */
+type Row = { id: string; lastActiveMs: number; listed: boolean };
+
+const listOf = (rows: Map<string, Row>): SessionSummary[] =>
+  [...rows.values()]
+    .filter((r) => r.listed)
+    .sort((a, b) => b.lastActiveMs - a.lastActiveMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    .map((r) => ({ id: r.id, lastActiveMs: r.lastActiveMs }) as SessionSummary);
+
+it("a list patched with the changed Sessions equals the list read again", () => {
+  // xorshift32: an LCG's low bits repeat too soon, and some kinds of change never came up.
+  let seed = 7;
+  const rand = (n: number) => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) % n;
+  };
+  const kinds = [0, 0, 0, 0];
+  const rows = new Map<string, Row>();
+  for (let i = 0; i < 30; i++) rows.set("s" + i, { id: "s" + i, lastActiveMs: rand(20), listed: rand(5) > 0 });
+  let list = listOf(rows);
+  for (let step = 0; step < 500; step++) {
+    const changed = new Set<string>();
+    const removed = new Set<string>();
+    for (let k = rand(4); k >= 0; k--) {
+      const id = "s" + rand(40);
+      const r = rows.get(id);
+      const kind = rand(4);
+      if (kind === 0 || r) kinds[kind]!++;
+      switch (kind) {
+        case 0: // a new or updated Session, its last activity moved (ties included)
+          rows.set(id, { id, lastActiveMs: rand(25), listed: true });
+          changed.add(id);
+          break;
+        case 1: // superseded or emptied: reported as changed, no longer listed
+          if (r) {
+            r.listed = !r.listed;
+            changed.add(id);
+          }
+          break;
+        case 2: // its files gone
+          if (r) {
+            rows.delete(id);
+            changed.delete(id);
+            removed.add(id);
+          }
+          break;
+        default: // reported without any difference
+          if (r) changed.add(id);
+      }
+    }
+    const got = listOf(rows).filter((s) => changed.has(s.id));
+    list = patchSessionList(list, [...changed], got, [...removed]);
+    expect(list).toEqual(listOf(rows));
+  }
+  for (const n of kinds) expect(n).toBeGreaterThan(50);
+});

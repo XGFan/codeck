@@ -24,6 +24,9 @@ macro_rules! for_each_method {
             local fn rebuild_index() -> ();
             remote fn list_projects() -> Vec<$crate::types::ProjectSummary>;
             remote fn list_sessions(query: $crate::types::SessionQuery) -> Vec<$crate::types::SessionSummary>;
+            /// The listed Sessions among `session_ids`, as an unfiltered `list_sessions` gives them (newest first); a
+            /// superseded, empty or unknown one is left out. Clients patch their list with it after `sessions-changed`.
+            remote fn get_session_summaries(session_ids: Vec<String>) -> Vec<$crate::types::SessionSummary>;
             remote fn get_session(session_id: String) -> $crate::types::SessionDetail;
             remote fn get_transcript(req: $crate::types::TranscriptRequest) -> $crate::types::Transcript;
             /// What changed since the Transcript with revision `since`; `None` when the Host does not know that one (any

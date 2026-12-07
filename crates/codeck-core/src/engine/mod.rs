@@ -415,8 +415,20 @@ impl Engine {
     }
 
     pub fn list_sessions(&self, q: &SessionQuery) -> CoreResult<Vec<SessionSummary>> {
+        let rows = self.index.read(|c| reader::list_sessions(c, q))?;
+        self.decorate(rows)
+    }
+
+    /// The listed Sessions among `ids`, as an unfiltered `list_sessions` gives them (newest first); a
+    /// superseded, empty or unknown one is left out. Clients patch their list with it after a change.
+    pub fn session_summaries(&self, ids: &[String]) -> CoreResult<Vec<SessionSummary>> {
+        let rows = self.index.read(|c| reader::listed_summaries(c, ids))?;
+        self.decorate(rows)
+    }
+
+    /// Adds what the index does not hold: the Live state and the haa Workers.
+    fn decorate(&self, mut rows: Vec<SessionSummary>) -> CoreResult<Vec<SessionSummary>> {
         let live = self.live_map()?;
-        let mut rows = self.index.read(|c| reader::list_sessions(c, q))?;
         for s in &mut rows {
             s.live = live.get(&s.id).cloned();
         }

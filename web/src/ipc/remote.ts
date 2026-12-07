@@ -224,6 +224,7 @@ export function createRemoteApi(target: string | RemoteTransport): RemoteApi {
     getSidebarProjects: () => rpc("get_sidebar_projects"),
     setSidebarProjects: (projects) => rpc("set_sidebar_projects", { projects }),
     listSessions: (query) => rpc("list_sessions", { query }),
+    getSessionSummaries: (sessionIds) => rpc("get_session_summaries", { sessionIds }),
     getSession: (sessionId) => rpc("get_session", { sessionId }),
     getTranscript: (req) => rpc("get_transcript", { req }),
     getTranscriptChanges: (req, since) => rpc("get_transcript_changes", { req, since }),
