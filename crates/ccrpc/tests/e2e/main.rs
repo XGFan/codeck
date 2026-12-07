@@ -14,4 +14,5 @@
 
 mod harness;
 mod mock_model;
+mod probe_slash;
 mod real;

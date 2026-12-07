@@ -42,7 +42,7 @@ fn option_id(choice: &Value, label: &str) -> Value {
 /// `MOCK-LINES` with three lines of text, 300 ms apart (shown a few lines at a time); `MOCK-SPLIT` with
 /// text, a Glob call and more text in one message; `MOCK-NARRATION` with narration and text;
 /// anything else (tool results too) with text `ok`.
-fn mock_model() -> String {
+pub(crate) fn mock_model() -> String {
     use std::net::TcpListener;
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
