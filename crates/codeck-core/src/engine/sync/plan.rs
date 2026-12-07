@@ -1,6 +1,7 @@
 //! Sync planning: pure functions from the scan, the `files` rows and the previous sidecar
 //! state to per-session plans and batches.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::engine::SidecarState;
@@ -9,7 +10,7 @@ use crate::index::reader::FileRecord;
 use crate::model::FileRole;
 use crate::scan::{ScanResult, ScannedFile, SidecarFile};
 
-/// Bytes parsed per write transaction during a sync.
+/// Bytes parsed per write transaction during a sync (about 0.2 s each on a rebuild).
 const BATCH_BYTES: u64 = 256 << 20;
 
 // -------------------------------------------------------------------- sync planning
@@ -43,6 +44,11 @@ impl SessionPlan {
             .iter()
             .map(|i| i.file.size.saturating_sub(i.from))
             .sum()
+    }
+
+    /// When the Session was last written: the newest modification time among its files.
+    fn newest_mtime(&self) -> i64 {
+        self.current.iter().map(|f| f.mtime_ns).max().unwrap_or(0)
     }
 
     /// Rough parse cost: ingested bytes plus main files that may need a full load.
@@ -200,8 +206,10 @@ pub(super) fn plan_sync(
     (plans, removed, moved)
 }
 
-/// Splits plans into batches of about [`BATCH_BYTES`] parse cost.
-pub(super) fn batches(plans: Vec<SessionPlan>) -> Vec<Vec<SessionPlan>> {
+/// Splits plans into batches of about [`BATCH_BYTES`] parse cost, the most recently written Sessions first: a rebuild
+/// or a first run lists those while the rest are still being read.
+pub(super) fn batches(mut plans: Vec<SessionPlan>) -> Vec<Vec<SessionPlan>> {
+    plans.sort_by_cached_key(|p| (Reverse(p.newest_mtime()), p.sid.clone()));
     let mut out: Vec<Vec<SessionPlan>> = Vec::new();
     let mut cur = Vec::new();
     let mut bytes = 0u64;
@@ -372,33 +380,45 @@ mod tests {
         );
     }
 
-    #[test]
-    fn batches_split_by_parse_cost_and_never_leave_one_empty() {
-        let plan = |sid: &str, size: u64| SessionPlan {
+    fn sized_plan(sid: &str, size: u64, mtime_ns: i64) -> SessionPlan {
+        let mut f = file(sid, sid, size);
+        f.mtime_ns = mtime_ns;
+        SessionPlan {
             sid: sid.into(),
             reparse: false,
             ingest: vec![Ingest {
-                file: file(sid, sid, size),
+                file: f.clone(),
                 from: 0,
                 existing: None,
             }],
             stat_only: Vec::new(),
             recompute: false,
-            current: Vec::new(),
+            current: vec![f],
             sidecars: Vec::new(),
-        };
+        }
+    }
+
+    fn sids(out: &[Vec<SessionPlan>]) -> Vec<Vec<&str>> {
+        out.iter()
+            .map(|batch| batch.iter().map(|p| p.sid.as_str()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn batches_go_newest_first_split_by_parse_cost_and_never_leave_one_empty() {
         let b = BATCH_BYTES / 10;
         let out = batches(vec![
-            plan("a", 6 * b),
-            plan("b", 3 * b),
-            plan("c", 5 * b),
-            plan("d", 20 * b),
+            sized_plan("c", 5 * b, 7),
+            sized_plan("d", 20 * b, 6),
+            sized_plan("b2", 2 * b, 8),
+            sized_plan("a", 6 * b, 9),
+            sized_plan("b1", b, 8),
         ]);
-        let sids: Vec<Vec<&str>> = out
-            .iter()
-            .map(|batch| batch.iter().map(|p| p.sid.as_str()).collect())
-            .collect();
-        assert_eq!(sids, vec![vec!["a", "b"], vec!["c"], vec!["d"]]);
+        // Written at the same time: by id.
+        assert_eq!(
+            sids(&out),
+            vec![vec!["a", "b1", "b2"], vec!["c"], vec!["d"]]
+        );
     }
 
     #[test]

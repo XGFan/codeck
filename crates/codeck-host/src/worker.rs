@@ -276,6 +276,34 @@ fn send_status(sink: &EventSink, sent: &Mutex<Option<IndexStatus>>, status: &Ind
     true
 }
 
+/// While a full scan or a rebuild commits its transactions, the newest Sessions first (`sync::plan::batches`), clients
+/// read the whole list again at most once a second (`projects_changed`): a rebuild or a first run lists the newest in
+/// about a second, not when all of them are read (7–8 s at a few thousand Sessions).
+#[derive(Default)]
+struct ScanListing {
+    last: Option<Instant>,
+}
+
+impl ScanListing {
+    const INTERVAL: Duration = Duration::from_secs(1);
+
+    /// After a commit that more will follow (the last one is the scan's own `sessions-changed`).
+    fn due(&mut self, status: &IndexStatus, now: Instant) -> bool {
+        let committed = status.phase == IndexPhase::Scanning
+            && status.files_done > 0
+            && status.bytes_done < status.bytes_total;
+        if !committed
+            || self
+                .last
+                .is_some_and(|t| now.duration_since(t) < Self::INTERVAL)
+        {
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
 fn log_err(op: &str, e: &CoreError) {
     match e {
         CoreError::Cancelled => tracing::debug!("{op}: {e}"),
@@ -305,7 +333,7 @@ impl Worker {
                 // `Queue::next` absorbs backlog requests; kept for exhaustiveness.
                 Job::TextBacklog => self.queue.backlog = true,
                 Job::Rebuild => {
-                    let result = engine.rebuild(&self.progress());
+                    let result = engine.rebuild(&self.scan_progress());
                     self.scan_done(&engine, "rebuild", result);
                 }
                 Job::RefreshPrices => self.refresh_prices(&engine),
@@ -442,8 +470,29 @@ impl Worker {
         }
     }
 
+    /// [`Self::progress`] for a full scan or a rebuild, which also tells clients to read the list again as its
+    /// transactions are committed ([`ScanListing`]).
+    fn scan_progress(&self) -> impl Fn(&IndexStatus) + 'static {
+        let publish = self.progress();
+        let sink = self.sink.clone();
+        let sent = self.sent_status.clone();
+        let listing = Mutex::new(ScanListing::default());
+        move |status: &IndexStatus| {
+            if listing.lock().due(status, Instant::now()) {
+                // Scanning reaches clients first, whatever the throttle dropped: they wait for its end (「添加 Project」).
+                send_status(&sink, &sent, status);
+                sink(HostEvent::SessionsChanged(SessionsChanged {
+                    changed: Vec::new(),
+                    removed: Vec::new(),
+                    projects_changed: true,
+                }));
+            }
+            publish(status);
+        }
+    }
+
     fn full_scan(&self, engine: &Engine) {
-        let result = engine.scan_all(&self.progress());
+        let result = engine.scan_all(&self.scan_progress());
         self.scan_done(engine, "scan_all", result);
     }
 
@@ -608,5 +657,32 @@ mod tests {
         assert!(matches!(q.next(), Some(Step::Job(Job::Rebuild))));
         drop(jobs);
         assert!(q.next().is_none());
+    }
+
+    #[test]
+    fn a_scan_lists_its_commits_at_most_once_a_second_until_the_last() {
+        let status = |files_done: u32, bytes_done: f64| IndexStatus {
+            phase: IndexPhase::Scanning,
+            files_done,
+            bytes_done,
+            bytes_total: 100.0,
+            ..IndexStatus::default()
+        };
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut l = ScanListing::default();
+        assert!(!l.due(&status(0, 0.0), at(0)), "nothing committed yet");
+        assert!(l.due(&status(5, 10.0), at(200)));
+        assert!(!l.due(&status(9, 30.0), at(700)));
+        assert!(l.due(&status(14, 50.0), at(1300)));
+        assert!(
+            !l.due(&status(20, 100.0), at(2500)),
+            "the scan's own event follows the last"
+        );
+        let idle = IndexStatus {
+            phase: IndexPhase::Idle,
+            ..status(20, 50.0)
+        };
+        assert!(!l.due(&idle, at(4000)));
     }
 }

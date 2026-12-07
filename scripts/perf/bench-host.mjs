@@ -612,18 +612,49 @@ let markerSeq = 0;
 const RUN = randomUUID().slice(0, 8);
 const nextMarker = () => "perfmark-" + RUN + "-" + ++markerSeq;
 
-async function rebuildTimeline(d) {
+async function rebuildTimeline(d, files) {
   // The main daemon starts on an empty state: its first index is the rebuild being timed.
   const phases = {};
   const lists = [];
   let lastList = -Infinity;
   let doneMs = null;
+  // The most recently written Sessions, polled every 100 ms (a few KB): when do the newest ones get listed?
+  const candidates = [
+    ...new Set(
+      files
+        .map((f) => ({ id: f.id, m: lstatSync(f.path).mtimeMs }))
+        .sort((a, b) => b.m - a.m)
+        .map((f) => f.id),
+    ),
+  ].slice(0, 50);
+  const seen = [];
+  // A client: reads the list on each sessions-changed event, as the apps do (without their 1 s throttle).
+  const events = { firstSessionsChangedMs: null, sessionsChanged: 0 };
+  const clientReads = [];
+  const ws = new WebSocket(d.base.replace(/^http/, "ws") + "/v1/events");
+  ws.addEventListener("message", (e) => {
+    if (!String(e.data).includes('"sessions-changed-event"')) return;
+    const t = nodeNow() - d.t0;
+    events.sessionsChanged++;
+    events.firstSessionsChangedMs ??= t;
+    clientReads.push(
+      rpc(d, "get_session_summaries", { sessionIds: candidates }).then((got) => ({
+        t,
+        ids: new Set(got.map((s) => s.id)),
+      })),
+    );
+  });
   // Each time is when the answer arrived: an upper bound for what it reports.
   for (;;) {
     const st = await rpc(d, "get_index_status", {});
     const t = nodeNow() - d.t0;
     if (t > 30 * 60_000) throw new Error("索引 30 分钟内没有完成");
     phases[st.phase] ??= t;
+    // The newest are listed while scanning; the full-text phase after it changes nothing here.
+    if (phases.indexingText == null) {
+      const got = await rpc(d, "get_session_summaries", { sessionIds: candidates });
+      seen.push({ t: nodeNow() - d.t0, ids: new Set(got.map((s) => s.id)) });
+    }
     if (t - lastList >= 1000) {
       const list = await rpc(d, "list_sessions", LIST_QUERY);
       lastList = nodeNow() - d.t0;
@@ -637,7 +668,11 @@ async function rebuildTimeline(d) {
     await delay(100);
   }
   const final = await rpc(d, "list_sessions", LIST_QUERY);
+  ws.close();
   const fp = fingerprint(final);
+  const newest = final.slice(0, 10).map((s) => s.id);
+  const listedAt = (ids, reads = seen) => reads.find((p) => ids.every((id) => p.ids.has(id)))?.t ?? null;
+  const client = await Promise.all(clientReads);
   // The last answer is itself an upper bound for both the first non-empty list and the final one.
   lists.push({ t: nodeNow() - d.t0, n: final.length, fp });
   return {
@@ -648,6 +683,12 @@ async function rebuildTimeline(d) {
     finalListReachedMs: lists.find((l) => l.fp === fp)?.t ?? null,
     finalCount: final.length,
     listPolls: lists.length,
+    newestListedMs: listedAt(newest.slice(0, 1)),
+    newest10ListedMs: listedAt(newest),
+    newestNotPolled: newest.filter((id) => !candidates.includes(id)).length,
+    clientNewestMs: listedAt(newest.slice(0, 1), client),
+    clientNewest10Ms: listedAt(newest, client),
+    ...events,
   };
 }
 
@@ -1136,7 +1177,7 @@ async function main() {
   }
   results.meta.localMethodsRefused = ["get_plan_usage", "haa_watch"];
   console.log("daemon 就绪：pid " + d.pid + "，端口 " + d.port + "，health " + f1(d.healthAt) + " ms");
-  const rebuild = await rebuildTimeline(d);
+  const rebuild = await rebuildTimeline(d, files);
   if (opts.scenarios.includes("rebuild")) {
     results.scenarios.rebuild = rebuild;
     console.log("\n[rebuild] 从空状态启动（从 spawn 计时）");
@@ -1156,6 +1197,23 @@ async function main() {
         " ms（" +
         rebuild.finalCount +
         " 个，每 1 s 轮询）",
+    );
+    console.log(
+      "  最新 Session 进入列表 " +
+        f1(rebuild.newestListedMs) +
+        " ms，最新 10 个 " +
+        f1(rebuild.newest10ListedMs) +
+        " ms" +
+        (rebuild.newestNotPolled ? "（" + rebuild.newestNotPolled + " 个不在按 mtime 取的候选里，没测到）" : "") +
+        "；客户端看到最新 1 个 " +
+        f1(rebuild.clientNewestMs) +
+        " ms，最新 10 个 " +
+        f1(rebuild.clientNewest10Ms) +
+        " ms；首个 sessions-changed 事件 " +
+        f1(rebuild.firstSessionsChangedMs) +
+        " ms（共 " +
+        rebuild.sessionsChanged +
+        " 个）",
     );
   }
   const byPct = (p) => files[Math.min(files.length - 1, Math.floor((files.length * p) / 100))];

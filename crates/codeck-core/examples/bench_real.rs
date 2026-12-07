@@ -187,18 +187,33 @@ fn main() {
 
     // ---------------------------------------------------------------- indexing from scratch
     let engine = Engine::open(cfg.clone()).unwrap();
+    let list = SessionQuery {
+        descending: true,
+        ..SessionQuery::default()
+    };
     let t0 = Instant::now();
-    let changed = engine.scan_all(&|_| {}).unwrap();
+    // What the list holds once the first transaction is committed.
+    let first_listed: std::cell::RefCell<Option<(f64, Vec<String>)>> = Default::default();
+    let changed = engine
+        .scan_all(&|s| {
+            if s.phase == IndexPhase::Scanning
+                && s.files_done > 0
+                && first_listed.borrow().is_none()
+            {
+                let ids = engine.list_sessions(&list).unwrap();
+                *first_listed.borrow_mut() = Some((
+                    t0.elapsed().as_secs_f64(),
+                    ids.into_iter().map(|s| s.id).collect(),
+                ));
+            }
+        })
+        .unwrap();
     let meta = t0.elapsed().as_secs_f64();
     println!(
         "metadata index: {meta:.2} s ({} sessions)",
         changed.changed.len()
     );
     peak("metadata index");
-    let list = SessionQuery {
-        descending: true,
-        ..SessionQuery::default()
-    };
     let newest: Vec<String> = engine
         .list_sessions(&list)
         .unwrap()
@@ -206,6 +221,14 @@ fn main() {
         .take(10)
         .map(|s| s.id.to_string())
         .collect();
+    if let Some((at, ids)) = first_listed.into_inner() {
+        println!(
+            "first metadata commit: {at:.2} s, {} sessions listed, {} of the newest {}",
+            ids.len(),
+            newest.iter().filter(|id| ids.contains(id)).count(),
+            newest.len()
+        );
+    }
     let db = Connection::open_with_flags(
         codeck_core::paths::index_db_path(&index_dir),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
