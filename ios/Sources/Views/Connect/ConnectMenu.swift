@@ -74,6 +74,13 @@ struct ConnectMenu: View {
             }
         }
         .sensoryFeedback(.warning, trigger: confirming) { _, new in new }
+        .onChange(of: model.connect.closeAsked.contains(sessionId)) { _, asked in
+            guard asked else { return }
+            model.connect.closeAsked.remove(sessionId)
+            guard let c, !closing, c.isBusy || c.state == .idle else { return }
+            flow = CloseFlow()
+            confirming = true
+        }
     }
 
     private var forkOffer: StartOffer {

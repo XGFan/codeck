@@ -151,58 +151,250 @@ struct InputBlock: Equatable {
 
 // MARK: Slash commands (composer/slash.ts)
 
-/// A command from `list_slash_commands`.
+/// A command from `list_slash_commands`. An older Host sends no `handling`, `aliases` or `argumentHint`.
 struct SlashCommand: Decodable, Equatable, Sendable {
+    /// What the Host says is to be done with a command: `text` goes to the terminal as typed, `native` is done by
+    /// CoDeck's own screens, `view` is a read-only view, `terminal` needs the terminal, `terminalOnly` means
+    /// something to the terminal alone.
+    enum Handling: String, Decodable, Sendable { case text, native, view, terminal, terminalOnly }
+
     var name: String
-    /// `builtin`, `user`, `project` or `plugin`.
+    var description: String?
+    var argumentHint: String?
+    var aliases: [String]
+    /// `builtin`, `user`, `project`, `plugin`, `synced` or `other`.
     var source: String
-    /// Opens a panel or picker in the terminal rather than running (built-in commands only).
+    /// Without arguments; nil from an older Host.
+    var handling: Handling?
+    /// With arguments; nil from an older Host.
+    var argsHandling: Handling?
+    /// Opens a panel or picker in the terminal rather than running (built-in commands only): what an older Host says.
     var interactive: Bool
 
-    enum CodingKeys: String, CodingKey { case name, source, interactive }
+    enum CodingKeys: String, CodingKey { case name, description, argumentHint, aliases, source, handling, argsHandling, interactive }
 
-    init(name: String, source: String = "builtin", interactive: Bool = false) {
+    init(
+        name: String, source: String = "builtin", interactive: Bool = false, description: String? = nil,
+        argumentHint: String? = nil, aliases: [String] = [], handling: Handling? = nil, argsHandling: Handling? = nil
+    ) {
         self.name = name
+        self.description = description
+        self.argumentHint = argumentHint
+        self.aliases = aliases
         self.source = source
+        self.handling = handling
+        self.argsHandling = argsHandling ?? handling
         self.interactive = interactive
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
+        description = c.lenient(String.self, .description)
+        argumentHint = c.lenient(String.self, .argumentHint)
+        aliases = c.lenient([String].self, .aliases) ?? []
         source = c.lenient(String.self, .source) ?? ""
+        handling = c.lenient(Handling.self, .handling)
+        argsHandling = c.lenient(Handling.self, .argsHandling) ?? handling
         interactive = c.lenient(Bool.self, .interactive) ?? false
     }
 }
 
+/// What to do with a message typed in the box.
+enum SlashDecision: Equatable {
+    /// As typed, to the terminal.
+    case send
+    /// CoDeck does it: the command's canonical name and its arguments.
+    case native(String, String)
+    /// Not sent; the text says why.
+    case blocked(String)
+}
+
 enum SlashRules {
+    /// The commands the iPhone does itself, by the names a Host may report them under.
+    private static let canonical = ["bashes": "tasks", "quit": "exit", "checkpoint": "rewind", "undo": "rewind"]
+    private static let handled: Set<String> = ["help", "model", "effort", "plan", "tasks", "exit", "rewind"]
+    /// The read-only views (and `/export`) the iPhone shows itself; another command the Host calls a view has no screen here.
+    private static let viewed: Set<String> = ["status", "hooks", "permissions", "skills", "export"]
+
     /// The name typed at the start of `body` (`/name args`), without the slash; empty when `body` is no `/name`.
     static func typedName(_ body: String) -> String {
         guard body.hasPrefix("/") else { return "" }
         return String(body.dropFirst().prefix { !$0.isWhitespace })
     }
 
-    /// The command named at the start of `body`, when it is one in `list`. As in Claude Code, a plugin's command
-    /// may be named without its plugin when no other has that name.
+    /// What follows the name in `body`, trimmed.
+    static func arguments(_ body: String) -> String {
+        guard body.hasPrefix("/") else { return "" }
+        return String(body.dropFirst().drop { !$0.isWhitespace }).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The command named at the start of `body`, by its name or an alias, when it is one in `list`. As in Claude Code,
+    /// a plugin's command may be named without its plugin when no other has that name.
     static func commandOf(_ body: String, _ list: [SlashCommand]?) -> SlashCommand? {
         let name = typedName(body)
         guard !name.isEmpty, let list else { return nil }
         if let exact = list.first(where: { $0.name == name }) { return exact }
+        if let alias = list.first(where: { $0.aliases.contains(name) }) { return alias }
         if name.contains(":") { return nil }
         let short = list.filter { $0.source == "plugin" && $0.name.split(separator: ":").last.map(String.init) == name }
         return short.count == 1 ? short[0] : nil
     }
 
-    /// Why `body` is not sent at all: going back to a prompt means picking it in the transcript, not here.
+    /// Why a command is not sent: the sentence for the input box's error, and the phrase beside it in the menu.
+    private enum Block {
+        case terminal, terminalOnly, noScreen, whenIdle, panelWhenIdle
+
+        var phrase: String {
+            switch self {
+            case .terminal, .panelWhenIdle: "需在终端"
+            case .terminalOnly: "只对终端"
+            case .noScreen: "iPhone 无"
+            case .whenIdle: "等空闲"
+            }
+        }
+
+        func sentence(_ name: String) -> String {
+            switch self {
+            case .terminal: "/\(name) 需要在终端里操作"
+            case .terminalOnly: "/\(name) 只对终端有效"
+            case .noScreen: "/\(name) 在 iPhone 上没有对应界面"
+            case .whenIdle: "/\(name) 等空闲时再发"
+            case .panelWhenIdle: "/\(name) 会在终端里打开界面，等空闲时再发"
+            }
+        }
+    }
+
+    private static func block(_ cmd: SlashCommand, hasArgs: Bool, busy: Bool) -> Block? {
+        guard let handling = hasArgs ? cmd.argsHandling : cmd.handling else {
+            // An older Host.
+            return busy && cmd.source == "builtin" && cmd.interactive ? .panelWhenIdle : nil
+        }
+        if cmd.name == "add-dir", busy { return .whenIdle }
+        // Claude Code takes `/model` and `/effort` only while idle, as the controls under the box do.
+        if handling == .native, busy, ["model", "effort"].contains(nativeName(cmd)) { return .whenIdle }
+        switch handling {
+        case .text: return nil
+        case .terminal: return .terminal
+        case .terminalOnly: return .terminalOnly
+        case .view: return viewed.contains(nativeName(cmd)) ? nil : .noScreen
+        case .native: return handled.contains(nativeName(cmd)) ? nil : .noScreen
+        }
+    }
+
+    private static func nativeName(_ cmd: SlashCommand) -> String { canonical[cmd.name] ?? cmd.name }
+
+    /// What to do with `body`: the arguments pick `argsHandling`, otherwise `handling`. Words in a sentence are the
+    /// ones typed.
+    static func decide(_ body: String, _ list: [SlashCommand]?, busy: Bool) -> SlashDecision {
+        guard let cmd = commandOf(body, list) else { return .send }
+        let args = arguments(body)
+        if cmd.handling == nil, let hint = refusedHere(body) { return .blocked(hint) }
+        if let block = block(cmd, hasArgs: !args.isEmpty, busy: busy) { return .blocked(block.sentence(typedName(body))) }
+        let handling = args.isEmpty ? cmd.handling : cmd.argsHandling
+        let own = handling == .native || (handling == .view && viewed.contains(nativeName(cmd)))
+        return own ? .native(nativeName(cmd), args) : .send
+    }
+
+    /// Whether `list` is what claude answered: it has `compact`, which the Host's built-in table lacks.
+    static func fromClaude(_ list: [SlashCommand]) -> Bool { list.contains { $0.name == "compact" } }
+
+    /// What differs in the commands that are not built in, `base` to `now`: the names (added, changed, then removed;
+    /// a command's source counts) and whether a plugin's command, on either side, is among them (a Reload then takes `reload-plugins` too); nil without a change.
+    static func changes(base: [SlashCommand], now: [SlashCommand]) -> (names: [String], plugins: Bool)? {
+        func custom(_ list: [SlashCommand]) -> [SlashCommand] { list.filter { $0.source != "builtin" } }
+        let (was, cur) = (custom(base), custom(now))
+        func same(_ a: SlashCommand, _ b: SlashCommand) -> Bool {
+            a.description == b.description && a.argumentHint == b.argumentHint && a.source == b.source
+        }
+        let changed = cur.filter { n in was.first { $0.name == n.name }.map { !same($0, n) } ?? true }
+            + was.filter { w in !cur.contains { $0.name == w.name } }
+        guard !changed.isEmpty else { return nil }
+        // A plugin's command on either side: it is the one that was replaced, or the one that came.
+        let plugins = changed.contains { c in [was, cur].contains { $0.contains { $0.name == c.name && $0.source == "plugin" } } }
+        return (changed.map(\.name), plugins)
+    }
+
+    /// The short phrase for a command the menu shows greyed (not sent with arguments or without), nil when it can be
+    /// picked.
+    static func menuBlock(_ cmd: SlashCommand, busy: Bool) -> String? {
+        guard let bare = block(cmd, hasArgs: false, busy: busy), block(cmd, hasArgs: true, busy: busy) != nil else {
+            return nil
+        }
+        return bare.phrase
+    }
+
+    /// The commands `query` (the name typed after the slash) calls up, best first: the name is it, starts with it,
+    /// has a part after a plugin's colon that starts with it, contains it; a command's aliases count too.
+    static func matches(_ query: String, _ list: [SlashCommand]) -> [SlashCommand] {
+        let q = query.lowercased()
+        func rank(_ name: String) -> Int? {
+            let n = name.lowercased()
+            if n == q { return 0 }
+            if n.hasPrefix(q) { return 1 }
+            if let i = n.firstIndex(of: ":"), n[n.index(after: i)...].hasPrefix(q) { return 2 }
+            return n.contains(q) ? 3 : nil
+        }
+        let ranked = list.compactMap { cmd -> (Int, SlashCommand)? in
+            ([cmd.name] + cmd.aliases).compactMap(rank).min().map { ($0, cmd) }
+        }
+        return ranked.enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }.map(\.element.1)
+    }
+
+    /// Why `body` is not sent at all (an older Host): going back to a prompt means picking it in the transcript, not here.
     static func refusedHere(_ body: String) -> String? {
         body.range(of: #"^/(rewind|checkpoint)(\s|$)"#, options: .regularExpression) == nil
             ? nil : "回退请点对话里提示词下方的「回退」"
     }
+}
 
-    /// Why `body` is not sent while busy: a panel opened from the queue would hold the turn until someone closes it.
-    static func refusedWhileBusy(_ body: String, _ list: [SlashCommand]?) -> String? {
-        guard let panel = commandOf(body, list), panel.source == "builtin", panel.interactive else { return nil }
-        return "/\(panel.name) 会在终端里打开界面，等空闲时再发"
+/// What `slash_view` returns: sections of rows that Claude Code's own read-only commands show.
+struct SlashView: Decodable, Equatable, Sendable {
+    struct Row: Decodable, Equatable, Sendable {
+        var label: String
+        var value: String
+        var note: String?
+
+        enum CodingKeys: String, CodingKey { case label, value, note }
+
+        init(label: String, value: String, note: String? = nil) {
+            (self.label, self.value, self.note) = (label, value, note)
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            label = c.lenient(String.self, .label) ?? ""
+            value = c.lenient(String.self, .value) ?? ""
+            note = c.lenient(String.self, .note)
+        }
+    }
+
+    struct Section: Decodable, Equatable, Sendable {
+        var title: String
+        var rows: [Row]
+
+        enum CodingKeys: String, CodingKey { case title, rows }
+
+        init(title: String, rows: [Row]) {
+            (self.title, self.rows) = (title, rows)
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = c.lenient(String.self, .title) ?? ""
+            rows = c.lenient(Lossy<Row>.self, .rows)?.items ?? []
+        }
+    }
+
+    var sections: [Section]
+
+    enum CodingKeys: String, CodingKey { case sections }
+
+    init(sections: [Section]) { self.sections = sections }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sections = c.lenient(Lossy<Section>.self, .sections)?.items ?? []
     }
 }
 

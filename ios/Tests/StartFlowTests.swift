@@ -316,6 +316,24 @@ final class ResumeAgainstHostTests: XCTestCase {
         XCTFail("timed out: \(what)")
     }
 
+    func testNoBaselineBeforeTheSessionHasItsDirectory() async {
+        let list = { (extra: String) in
+            #"{"result": [{"name": "compact", "source": "builtin"}"# + extra + "]}"
+        }
+        StubHost.set(["list_slash_commands": list("")])
+        let store = store()
+        var c = ConnState(conn: "c1")
+        _ = await store.fetchSlashCommands(c)
+        XCTAssertNotNil(store.slashLists["c1"])
+        c.cwd = "/w"
+        StubHost.answer("list_slash_commands", list(#", {"name": "mine", "source": "project"}"#))
+        _ = await store.fetchSlashCommands(c)
+        XCTAssertNil(store.slashChanges["c1"], "the first list with a directory is the baseline")
+        StubHost.answer("list_slash_commands", list(#", {"name": "mine", "source": "project"}, {"name": "new", "source": "user"}"#))
+        _ = await store.fetchSlashCommands(c)
+        XCTAssertEqual(store.slashChanges["c1"]?.names, ["new"])
+    }
+
     func testASecondTapStartsNothing() async {
         StubHost.set(["ccrpc_resume": #"{"result": "c1"}"#, "connect_states": starting])
         let store = store()

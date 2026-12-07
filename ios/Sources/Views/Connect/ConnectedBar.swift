@@ -7,6 +7,7 @@ struct ConnectedBar: View {
     let sessionId: String
     let panelMaxHeight: CGFloat
     @Environment(HostModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @State private var toast: String?
     @State private var seenNotice = Int.min
     // Up here so a draft outlives the requests that replace the input box.
@@ -35,8 +36,11 @@ struct ConnectedBar: View {
                     if let error {
                         ErrorLine(text: error) { store.setError(sessionId, nil) }
                     }
+                    if let change = store.slashChanges[c.conn] {
+                        ReloadNotice(c: c, names: change.names)
+                    }
                     if !c.queue.isEmpty { QueueChips(queue: c.queue, c: c, sessionId: sessionId) }
-                    Composer(c: c, sessionId: sessionId, text: $text, images: $images, focused: $focused) {
+                    Composer(c: c, sessionId: sessionId, text: $text, images: $images, showingTasks: $showingTasks, focused: $focused) {
                         ConnectControls(c: c, sessionId: sessionId, showingTasks: $showingTasks)
                     }
                 }
@@ -73,6 +77,18 @@ struct ConnectedBar: View {
             TasksSheet(sessionId: sessionId, conn: c.conn)
         }
         .sensoryFeedback(trigger: requests.count) { old, new in new > old ? .warning : nil }
+        .task(id: "\(c.conn)|\(c.cwd ?? "")") {
+            // The list is read again now and then: a skill added after the Session began asks for a Reload. Not
+            // before the Session has its directory.
+            guard c.cwd != nil else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                if !Task.isCancelled { _ = await store.fetchSlashCommands(c) }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { _ = await store.fetchSlashCommands(c) } }
+        }
         .onAppear { seenNotice = c.notices.last?.id ?? Int.min }
         .onChange(of: c.notices.last?.id) { _, id in
             guard let id, id > seenNotice, let text = c.notices.last?.text else { return }
@@ -99,6 +115,39 @@ struct ConnectedBar: View {
             try? await Task.sleep(for: .seconds(3))
             if toast == text { withAnimation { toast = nil } }
         }
+    }
+}
+
+/// Skills or commands changed after the Session began: Reload (idle only) has claude read them again.
+private struct ReloadNotice: View {
+    let c: ConnState
+    let names: [String]
+    @Environment(HostModel.self) private var model
+
+    var body: some View {
+        let store = model.connect
+        let shown = names.prefix(3).map { "/\($0)" }.joined(separator: "、")
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("检测到 skill 或命令有改动").font(.subheadline)
+                Text(names.count > 3 ? "\(shown) 等 \(names.count) 个" : shown)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Reload") { Task { await store.reloadCommands(c) } }
+                .font(.subheadline.weight(.semibold))
+                .disabled(c.state != .idle || store.reloading.contains(c.conn))
+            Button("关闭", systemImage: "xmark") { store.dismissSlashChanges(c.conn) }
+                .labelStyle(.iconOnly)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .padding(.leading, 16)
+        .glass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 

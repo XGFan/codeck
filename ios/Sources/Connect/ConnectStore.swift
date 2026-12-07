@@ -23,6 +23,8 @@ final class ConnectStore {
     private(set) var lsError: String?
     /// The last failure to show on a Session's page, by Session id.
     var errors: [String: String] = [:]
+    /// Sessions whose input box asked for 「关闭 Session」 (`/exit`): the header's menu takes it from here.
+    var closeAsked: Set<String> = []
     /// Sessions a Connect is on its way for.
     private(set) var connecting: Set<String> = []
     /// Connects this app is ending (Disconnect, 关闭 Session, a failed start): gone without a trace when the Host
@@ -51,6 +53,15 @@ final class ConnectStore {
     var sentPrompts: [String: SentPrompt] = [:]
     /// Something to say briefly on a Connect's page, by conn id, until shown.
     var notes: [String: String] = [:]
+    /// The first list claude answered with, per Connect, and the newest one: a change from the first asks for a Reload.
+    private var slashBaseline: [String: [SlashCommand]] = [:]
+    private var slashLatest: [String: [SlashCommand]] = [:]
+    /// The commands that changed since the baseline (names, and whether a plugin's is among them), per Connect.
+    private(set) var slashChanges: [String: (names: [String], plugins: Bool)] = [:]
+    private(set) var reloading: Set<String> = []
+    /// The newest list the Host gave for each Connect (claude's answer or not), for the menu.
+    private(set) var slashLists: [String: [SlashCommand]] = [:]
+    @ObservationIgnored private(set) var slashFetchedAt: [String: Date] = [:]
     /// `/clear` and the like took the Connect of an open page to another Session: the new id, by the old one, until
     /// the page follows.
     var moved: [String: String] = [:]
@@ -90,6 +101,12 @@ final class ConnectStore {
         restoredPrompts = [:]
         sentPrompts = [:]
         notes = [:]
+        slashBaseline = [:]
+        slashLatest = [:]
+        slashChanges = [:]
+        reloading = []
+        slashLists = [:]
+        slashFetchedAt = [:]
     }
 
     // MARK: Snapshot and events
@@ -346,9 +363,67 @@ final class ConnectStore {
     }
 
     /// The slash commands available in `cwd`; nil when the Host cannot say (the text then goes as a prompt).
-    func slashCommands(cwd: String?) async -> [SlashCommand]? {
+    func slashCommands(cwd: String?, refresh: Bool = false) async -> [SlashCommand]? {
         guard let client else { return nil }
-        return (try? await client.call("list_slash_commands", args: ["cwd": cwd], as: Lossy<SlashCommand>.self))?.items
+        return (try? await client.call("list_slash_commands", args: SlashArgs(cwd: cwd, refresh: refresh), as: Lossy<SlashCommand>.self))?.items
+    }
+
+    /// The list for `c`, which also feeds the check for commands changed since the Connect began. Without a `cwd`
+    /// (before the Session has started) the Host answers for its own directory: that list is no baseline.
+    func fetchSlashCommands(_ c: ConnState) async -> [SlashCommand]? {
+        let gen = generation
+        guard let list = await slashCommands(cwd: c.cwd, refresh: false), generation == gen else { return nil }
+        // The Session got its directory meanwhile: this answer is for the one before.
+        if let now = conns[c.conn], now.cwd != c.cwd { return nil }
+        slashLists[c.conn] = list
+        slashFetchedAt[c.conn] = Date()
+        guard c.cwd != nil, SlashRules.fromClaude(list) else { return list }
+        slashLatest[c.conn] = list
+        if let base = slashBaseline[c.conn] {
+            slashChanges[c.conn] = SlashRules.changes(base: base, now: list)
+        } else {
+            slashBaseline[c.conn] = list
+        }
+        return list
+    }
+
+    /// Takes the newest list as the baseline: the change it shows is not asked about again.
+    func dismissSlashChanges(_ conn: String) {
+        slashBaseline[conn] = slashLatest[conn]
+        slashChanges[conn] = nil
+    }
+
+    /// Has claude read the changed skills (and plugins) again; one at a time per Connect.
+    func reloadCommands(_ c: ConnState) async {
+        guard let change = slashChanges[c.conn], !reloading.contains(c.conn) else { return }
+        let (gen, target) = (generation, slashLatest[c.conn])
+        reloading.insert(c.conn)
+        defer { if generation == gen { reloading.remove(c.conn) } }
+        for name in change.plugins ? ["reload-skills", "reload-plugins"] : ["reload-skills"] {
+            guard generation == gen else { return }
+            let r = await command(c.conn, ["type": "slash", "command": .string(name)])
+            guard generation == gen else { return }
+            guard r.success else {
+                if let id = c.sessionId { errors[id] = "Reload 失败：\(r.errorText)" }
+                return
+            }
+        }
+        // What came meanwhile is still a change from what was reloaded.
+        slashBaseline[c.conn] = target
+        slashChanges[c.conn] = target.flatMap { base in slashLatest[c.conn].flatMap { SlashRules.changes(base: base, now: $0) } }
+        notes[c.conn] = "已提交 Reload"
+    }
+
+    /// What Claude Code's read-only command `name` shows, read by a claude on the Host in `cwd`.
+    func slashView(cwd: String?, name: String) async throws -> SlashView {
+        guard let client else { throw HostError.badResponse }
+        return try await client.call("slash_view", args: SlashViewArgs(cwd: cwd, name: name), as: SlashView.self, timeout: 60)
+    }
+
+    /// The Session's current branch as Markdown.
+    func exportMarkdown(sessionId: String) async throws -> String {
+        guard let client else { throw HostError.badResponse }
+        return try await client.call("export_markdown", args: ["sessionId": sessionId], as: String.self, timeout: 60)
     }
 
     /// Saves an image on the Host for a prompt's `parts`; returns its path there.
@@ -367,6 +442,16 @@ final class ConnectStore {
     }
 
     private struct Empty: Encodable, Sendable {}
+
+    private struct SlashArgs: Encodable, Sendable {
+        var cwd: String?
+        var refresh: Bool
+    }
+
+    private struct SlashViewArgs: Encodable, Sendable {
+        var cwd: String?
+        var name: String
+    }
 
     private struct ConnectCommandArgs: Encodable, Sendable {
         var conn: String

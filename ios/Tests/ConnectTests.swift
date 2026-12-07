@@ -663,11 +663,149 @@ final class SlashRulesTests: XCTestCase {
         XCTAssertEqual(parts[1]["image"], .string("/i/1.jpg"))
     }
 
-    func testAPanelIsRefusedWhileBusy() {
-        XCTAssertEqual(SlashRules.refusedWhileBusy("/model opus", list), "/model 会在终端里打开界面，等空闲时再发")
-        XCTAssertNil(SlashRules.refusedWhileBusy("/compact", list))
-        XCTAssertNil(SlashRules.refusedWhileBusy("/model", nil))
-        XCTAssertNil(SlashRules.refusedWhileBusy("继续", list))
+    func testAnOlderHostKeepsTheOldRules() {
+        XCTAssertEqual(SlashRules.decide("/model opus", list, busy: true), .blocked("/model 会在终端里打开界面，等空闲时再发"))
+        XCTAssertEqual(SlashRules.decide("/model opus", list, busy: false), .send)
+        XCTAssertEqual(SlashRules.decide("/compact", list, busy: true), .send)
+        XCTAssertEqual(SlashRules.decide("/model", nil, busy: true), .send)
+        XCTAssertEqual(SlashRules.decide("继续", list, busy: true), .send)
+        let old = [Self.cmd("rewind"), Self.cmd("checkpoint")]
+        XCTAssertEqual(SlashRules.decide("/rewind", old, busy: false), .blocked("回退请点对话里提示词下方的「回退」"))
+    }
+
+    private let hosted: [SlashCommand] = [
+        SlashCommand(name: "tasks", description: "Background tasks", aliases: ["bashes"], handling: .native),
+        SlashCommand(name: "exit", aliases: ["quit"], handling: .native),
+        SlashCommand(name: "rewind", aliases: ["checkpoint", "undo"], handling: .native),
+        SlashCommand(name: "plan", argumentHint: "[open|prompt]", handling: .native),
+        SlashCommand(name: "rename", handling: .native, argsHandling: .native),
+        SlashCommand(name: "usage", handling: .native),
+        SlashCommand(name: "diff", handling: .view),
+        SlashCommand(name: "login", handling: .terminal),
+        SlashCommand(name: "vim", handling: .terminalOnly),
+        SlashCommand(name: "add-dir", argumentHint: "<path>", handling: .terminal, argsHandling: .text),
+        SlashCommand(name: "compact", handling: .text),
+        SlashCommand(name: "model", handling: .native, argsHandling: .native),
+        SlashCommand(name: "kit:review", source: "plugin", handling: .text),
+    ]
+
+    func testViewCommandsAreTakenOverOnlyWhenTheyHaveAScreen() {
+        let list = [
+            SlashCommand(name: "status", handling: .view),
+            SlashCommand(name: "mcp", handling: .terminal),
+            SlashCommand(name: "export", handling: .view, argsHandling: .text),
+            SlashCommand(name: "diff", handling: .view),
+        ]
+        XCTAssertEqual(SlashRules.decide("/status", list, busy: false), .native("status", ""))
+        XCTAssertEqual(SlashRules.decide("/mcp", list, busy: false), .blocked("/mcp 需要在终端里操作"))
+        XCTAssertEqual(SlashRules.decide("/export", list, busy: false), .native("export", ""))
+        XCTAssertEqual(SlashRules.decide("/export a.md", list, busy: false), .send)
+        XCTAssertEqual(SlashRules.decide("/diff", list, busy: false), .blocked("/diff 在 iPhone 上没有对应界面"))
+    }
+
+    private static func custom(_ name: String, _ source: String = "user", _ description: String? = nil) -> SlashCommand {
+        SlashCommand(name: name, source: source, description: description)
+    }
+
+    func testChangesNameWhatWasAddedChangedOrRemoved() {
+        let base = [Self.custom("a", "user", "x"), Self.custom("b"), Self.custom("old")]
+        XCTAssertNil(SlashRules.changes(base: base, now: base))
+        let now = [Self.custom("a", "user", "y"), Self.custom("b"), Self.custom("new")]
+        let r = SlashRules.changes(base: base, now: now)
+        XCTAssertEqual(r?.names, ["a", "new", "old"])
+        XCTAssertEqual(r?.plugins, false)
+        let hint = [SlashCommand(name: "b", source: "user", argumentHint: "<x>")]
+        XCTAssertEqual(SlashRules.changes(base: [Self.custom("b")], now: hint)?.names, ["b"])
+    }
+
+    func testAPluginsChangeAsksForReloadPlugins() {
+        let r = SlashRules.changes(base: [Self.custom("a")], now: [Self.custom("a"), Self.custom("k:x", "plugin")])
+        XCTAssertEqual(r?.names, ["k:x"])
+        XCTAssertEqual(r?.plugins, true)
+        XCTAssertEqual(SlashRules.changes(base: [Self.custom("k:x", "plugin")], now: [])?.plugins, true)
+    }
+
+    func testASourceChangeCountsAndEitherSideMakesAPlugin() {
+        let r = SlashRules.changes(base: [Self.custom("a", "plugin", "d")], now: [Self.custom("a", "project", "d")])
+        XCTAssertEqual(r?.names, ["a"])
+        XCTAssertEqual(r?.plugins, true)
+        let r2 = SlashRules.changes(base: [Self.custom("a", "project", "d")], now: [Self.custom("a", "plugin", "d")])
+        XCTAssertEqual(r2?.plugins, true)
+        XCTAssertEqual(SlashRules.changes(base: [Self.custom("a", "user")], now: [Self.custom("a", "project")])?.plugins, false)
+    }
+
+    func testBuiltInCommandsDoNotCountAsChanges() {
+        let base = [Self.custom("a"), SlashCommand(name: "cost", source: "builtin")]
+        let now = [Self.custom("a"), SlashCommand(name: "cost", source: "builtin", description: "new"), SlashCommand(name: "vim")]
+        XCTAssertNil(SlashRules.changes(base: base, now: now))
+    }
+
+    func testOnlyAListWithCompactIsClaudes() {
+        XCTAssertTrue(SlashRules.fromClaude([SlashCommand(name: "compact")]))
+        XCTAssertFalse(SlashRules.fromClaude([Self.custom("a"), SlashCommand(name: "cost")]))
+        XCTAssertFalse(SlashRules.fromClaude([]))
+    }
+
+    func testASlashViewDecodesLeniently() throws {
+        let json = #"{"sections":[{"title":"Hooks","rows":[{"label":"PreToolUse","value":"2","note":"user"},{"label":"Stop","value":"1"},"junk"]},{"rows":5},7]}"#
+        let v = try JSONDecoder().decode(SlashView.self, from: Data(json.utf8))
+        XCTAssertEqual(v.sections.count, 2)
+        XCTAssertEqual(v.sections[0].rows, [.init(label: "PreToolUse", value: "2", note: "user"), .init(label: "Stop", value: "1")])
+        XCTAssertEqual(v.sections[1], .init(title: "", rows: []))
+        XCTAssertEqual(try JSONDecoder().decode(SlashView.self, from: Data("{}".utf8)).sections, [])
+    }
+
+    func testAliasesFindTheirCommand() {
+        XCTAssertEqual(SlashRules.commandOf("/bashes", hosted)?.name, "tasks")
+        XCTAssertEqual(SlashRules.decide("/bashes", hosted, busy: false), .native("tasks", ""))
+        XCTAssertEqual(SlashRules.decide("/quit", hosted, busy: true), .native("exit", ""))
+        XCTAssertEqual(SlashRules.decide("/undo", hosted, busy: false), .native("rewind", ""))
+    }
+
+    func testArgumentsPickTheHandling() {
+        XCTAssertEqual(SlashRules.decide("/add-dir", hosted, busy: false), .blocked("/add-dir 需要在终端里操作"))
+        XCTAssertEqual(SlashRules.decide("/add-dir  /tmp/x", hosted, busy: false), .send)
+        XCTAssertEqual(SlashRules.decide("/add-dir /tmp/x", hosted, busy: true), .blocked("/add-dir 等空闲时再发"))
+        XCTAssertEqual(SlashRules.decide("/add-dir   ", hosted, busy: false), .blocked("/add-dir 需要在终端里操作"))
+        XCTAssertEqual(SlashRules.decide("/plan fix the bug", hosted, busy: false), .native("plan", "fix the bug"))
+        XCTAssertEqual(SlashRules.decide("/model opus", hosted, busy: false), .native("model", "opus"))
+        XCTAssertEqual(SlashRules.decide("/model opus", hosted, busy: true), .blocked("/model 等空闲时再发"))
+        // Sent with arguments: not greyed.
+        XCTAssertNil(SlashRules.menuBlock(hosted[9], busy: false))
+    }
+
+    func testWhatTheIPhoneCannotDoIsBlocked() {
+        XCTAssertEqual(SlashRules.decide("/rename x", hosted, busy: false), .blocked("/rename 在 iPhone 上没有对应界面"))
+        XCTAssertEqual(SlashRules.decide("/usage", hosted, busy: false), .blocked("/usage 在 iPhone 上没有对应界面"))
+        XCTAssertEqual(SlashRules.decide("/diff", hosted, busy: false), .blocked("/diff 在 iPhone 上没有对应界面"))
+        XCTAssertEqual(SlashRules.decide("/login", hosted, busy: false), .blocked("/login 需要在终端里操作"))
+        XCTAssertEqual(SlashRules.decide("/vim", hosted, busy: false), .blocked("/vim 只对终端有效"))
+        XCTAssertEqual(SlashRules.decide("/compact", hosted, busy: true), .send)
+        XCTAssertEqual(SlashRules.decide("/unknown", hosted, busy: false), .send)
+        XCTAssertEqual(SlashRules.decide("hello /vim", hosted, busy: false), .send)
+        XCTAssertEqual(SlashRules.menuBlock(hosted[7], busy: false), "需在终端")
+        XCTAssertEqual(SlashRules.menuBlock(hosted[5], busy: false), "iPhone 无")
+        XCTAssertNil(SlashRules.menuBlock(hosted[0], busy: false))
+    }
+
+    func testMatchesRankLikeTheDesktop() {
+        let names = { (q: String) in SlashRules.matches(q, self.list).map(\.name) }
+        XCTAssertEqual(names("re"), ["release-notes", "release", "review", "kit:review"])
+        XCTAssertEqual(names("review"), ["review", "kit:review"])
+        XCTAssertEqual(names("plan"), ["omc:plan", "kit:plan"])
+        XCTAssertEqual(names("ease").count, 2)
+        XCTAssertEqual(names("").count, list.count)
+        XCTAssertEqual(SlashRules.matches("bash", hosted).map(\.name), ["tasks"])
+        XCTAssertEqual(SlashRules.matches("qu", hosted).map(\.name), ["exit"])
+    }
+
+    func testANewHostsFieldsDecode() throws {
+        let json = #"[{"name":"plan","description":null,"argumentHint":"[x]","aliases":["p"],"source":"builtin","handling":"native","argsHandling":"text","interactive":false},{"name":"old","source":"user"}]"#
+        let items = try JSONDecoder().decode(Lossy<SlashCommand>.self, from: Data(json.utf8)).items
+        XCTAssertEqual(items[0].argsHandling, .text)
+        XCTAssertEqual(items[0].aliases, ["p"])
+        XCTAssertEqual(items[1].handling, nil)
+        XCTAssertEqual(items[1].aliases, [])
     }
 }
 

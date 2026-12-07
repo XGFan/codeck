@@ -25,19 +25,59 @@ struct Composer<Footer: View>: View {
     let sessionId: String
     @Binding var text: String
     @Binding var images: [ComposerImage]
+    @Binding var showingTasks: Bool
     var focused: FocusState<Bool>.Binding
     @ViewBuilder let footer: Footer
     @Environment(HostModel.self) private var model
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var sending = false
     @State private var sent = 0
+    @State private var picking: Picking?
+    @State private var viewing: Viewed?
+    @State private var exported: Exported?
+
+    private struct Viewed: Identifiable { let id: String }
+    private struct Exported: Identifiable {
+        let id = UUID()
+        let markdown: String
+    }
+
+    /// What `/model` and `/effort` without arguments offer.
+    private enum Picking { case model, effort }
 
     private var body_: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var uploading: Bool { images.contains { $0.path == nil && !$0.failed } }
     private var hasContent: Bool { !body_.isEmpty || images.contains { $0.path != nil } }
     private var live: Bool { c.canCommand }
 
+    /// The box holds a `/` and a name without whitespace: it calls up the commands.
+    private var slashTyped: Bool { live && text.hasPrefix("/") && !text.contains(where: \.isWhitespace) }
+
+    /// What the menu above the box lists, from the list the store keeps for this Connect.
+    private var menuMatches: [SlashCommand] {
+        guard slashTyped, let commands = model.connect.slashLists[c.conn] else { return [] }
+        return SlashRules.matches(String(text.dropFirst()), commands)
+    }
+
     var body: some View {
+        VStack(spacing: 8) {
+            let matches = menuMatches
+            if !matches.isEmpty {
+                SlashMenu(commands: matches, busy: c.isBusy) { text = "/\($0.name) " }
+            }
+            card
+        }
+        // Again once the Session has its directory.
+        .task(id: c.cwd) { _ = await model.connect.fetchSlashCommands(c) }
+        .onChange(of: slashTyped) { _, typed in
+            let store = model.connect
+            if typed, Date().timeIntervalSince(store.slashFetchedAt[c.conn] ?? .distantPast) > 15 || store.slashLists[c.conn] == nil {
+                Task { _ = await store.fetchSlashCommands(c) }
+            }
+        }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !images.isEmpty {
                 thumbnails
@@ -75,6 +115,24 @@ struct Composer<Footer: View>: View {
         .glass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .opacity(live && c.state != .waiting ? 1 : 0.6)
         .sensoryFeedback(.success, trigger: sent)
+        .confirmationDialog(
+            picking == .effort ? "思考等级" : "模型",
+            isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }),
+            titleVisibility: .visible
+        ) {
+            if picking == .effort {
+                ForEach(ConnectWords.efforts, id: \.level) { e in
+                    Button(e.label) { Task { _ = await run(["type": "set_effort", "level": .string(e.level)], "切换思考等级") } }
+                }
+            } else {
+                ForEach(ConnectWords.models, id: \.alias) { m in
+                    Button(m.label) { Task { _ = await run(["type": "set_model", "model": .string(m.alias)], "切换模型") } }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .sheet(item: $viewing) { SlashViewSheet(name: $0.id, c: c) }
+        .sheet(item: $exported) { ShareSheet(text: $0.markdown) }
         .onChange(of: pickerItems) { _, items in
             guard !items.isEmpty else { return }
             pickerItems = []
@@ -139,24 +197,38 @@ struct Composer<Footer: View>: View {
 
     private var canSend: Bool { live && hasContent && !sending && !uploading }
 
-    private func send(_ type: String) async {
+    /// `plain`: the text is a prompt as it is, not looked at for a command (what follows `/plan`).
+    private func send(_ type: String, plain: Bool = false) async {
         guard canSend else { return }
         let body = body_
         let paths = images.compactMap(\.path)
-        if let refused = SlashRules.refusedHere(body) { return model.connect.setError(sessionId, refused) }
-        if type == "steer", body.hasPrefix("/") {
-            // A panel opened from the queue would hold the turn until someone closes it.
-            sending = true
-            let list = await model.connect.slashCommands(cwd: c.cwd)
-            sending = false
-            if let refused = SlashRules.refusedWhileBusy(body, list) {
-                return model.connect.setError(sessionId, refused)
+        let slash = body.hasPrefix("/") && !plain
+        if slash {
+            // The list fetched with the box (the Host keeps it a while), else now; without it, the text goes as typed.
+            var list = model.connect.slashLists[c.conn]
+            if list == nil {
+                sending = true
+                list = await model.connect.fetchSlashCommands(c)
+                sending = false
+            }
+            switch SlashRules.decide(body, list, busy: c.isBusy) {
+            case .send: break
+            case .blocked(let why): return model.connect.setError(sessionId, why)
+            case .native(let name, let args):
+                // `/plan <words>`: the words go as typed, now in plan mode.
+                guard let words = await native(name, args) else { return }
+                // Not over what was typed meanwhile.
+                guard body_ == body else { return }
+                text = words
+                // Words that start with `/` or `!` would be a command or a shell command to the terminal: left in the box.
+                if words.hasPrefix("/") || words.hasPrefix("!") { return }
+                return await send(type, plain: true)
             }
         }
         let cmd = Composer<EmptyView>.command(type: type, text: body, paths: paths)
         let (keptText, keptImages) = (text, images)
         // A command may leave no prompt (a panel, a local command).
-        let shown = type == "prompt" && (!body.hasPrefix("/") || body.contains("\n") || !paths.isEmpty)
+        let shown = type == "prompt" && (!slash || body.contains("\n") || !paths.isEmpty)
         if shown {
             model.connect.sentPrompts[c.conn] = SentPrompt(
                 text: body.isEmpty ? "图片" : body,
@@ -181,6 +253,64 @@ struct Composer<Footer: View>: View {
             if type != "steer", text.isEmpty, images.isEmpty { (text, images) = (keptText, keptImages) }
             model.connect.setError(sessionId, "发送失败：\(r.errorText)")
         }
+    }
+
+    /// A command CoDeck does itself; the box is emptied once it is taken. Returns what to send after it, if anything.
+    private func native(_ name: String, _ args: String) async -> String? {
+        let store = model.connect
+        switch name {
+        case "help":
+            text = "/"
+        case "model" where args.isEmpty, "effort" where args.isEmpty:
+            text = ""
+            picking = name == "model" ? .model : .effort
+        case "model":
+            if await run(["type": "set_model", "model": .string(args)], "切换模型") { text = "" }
+        case "effort":
+            if await run(["type": "set_effort", "level": .string(args)], "切换思考等级") { text = "" }
+        case "plan":
+            guard await run(["type": "set_mode", "mode": "plan"], "切换权限模式") else { return nil }
+            if args.isEmpty || args == "open" { text = "" } else { return args }
+        case "tasks":
+            text = ""
+            showingTasks = true
+        case "exit":
+            text = ""
+            store.closeAsked.insert(sessionId)
+        case "status", "hooks", "permissions", "skills":
+            text = ""
+            viewing = Viewed(id: name)
+        case "export":
+            guard let id = c.sessionId else {
+                store.setError(sessionId, "这个 Session 还没有对话")
+                return nil
+            }
+            sending = true
+            defer { sending = false }
+            do {
+                exported = Exported(markdown: try await store.exportMarkdown(sessionId: id))
+                text = ""
+                store.setError(sessionId, nil)
+            } catch {
+                store.setError(sessionId, "导出失败：\(ConnectStore.text(error))")
+            }
+        default:
+            // rewind: going back to a prompt means picking it in the transcript.
+            store.setError(sessionId, "回退请点对话里提示词下方的「回退」")
+        }
+        return nil
+    }
+
+    private func run(_ cmd: JSONValue, _ what: String) async -> Bool {
+        sending = true
+        let r = await model.connect.command(c.conn, cmd)
+        sending = false
+        if r.success {
+            model.connect.setError(sessionId, nil)
+        } else {
+            model.connect.setError(sessionId, "\(what)失败：\(r.errorText)")
+        }
+        return r.success
     }
 
     private func abort() async {
@@ -280,5 +410,44 @@ struct ComposerImage: Identifiable {
             image.draw(in: CGRect(origin: .zero, size: target))
         }
         return out.jpegData(compressionQuality: 0.85)
+    }
+}
+
+/// The commands a `/` calls up above the input box: one that cannot be sent now is grey, with the reason beside it.
+private struct SlashMenu: View {
+    let commands: [SlashCommand]
+    let busy: Bool
+    let pick: (SlashCommand) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(commands, id: \.name) { cmd in
+                    let reason = SlashRules.menuBlock(cmd, busy: busy)
+                    Button { pick(cmd) } label: {
+                        HStack(spacing: 6) {
+                            Text("/\(cmd.name)").fontWeight(.medium).lineLimit(1)
+                            if let hint = cmd.argumentHint, !hint.isEmpty {
+                                Text(hint).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            if let description = cmd.description, !description.isEmpty {
+                                Text(description).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                            }
+                            Spacer(minLength: 0)
+                            if let reason { Text(reason).foregroundStyle(.tertiary).lineLimit(1).layoutPriority(1) }
+                        }
+                        .font(.footnote)
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(reason != nil)
+                    .opacity(reason == nil ? 1 : 0.5)
+                }
+            }
+        }
+        .frame(height: CGFloat(min(commands.count, 8)) * 36)
+        .glass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
