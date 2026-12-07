@@ -7,7 +7,6 @@ struct ConnectedBar: View {
     let sessionId: String
     let panelMaxHeight: CGFloat
     @Environment(HostModel.self) private var model
-    @Environment(\.scenePhase) private var scenePhase
     @State private var toast: String?
     @State private var seenNotice = Int.min
     // Up here so a draft outlives the requests that replace the input box.
@@ -77,18 +76,6 @@ struct ConnectedBar: View {
             TasksSheet(sessionId: sessionId, conn: c.conn)
         }
         .sensoryFeedback(trigger: requests.count) { old, new in new > old ? .warning : nil }
-        .task(id: "\(c.conn)|\(c.cwd ?? "")") {
-            // The list is read again now and then: a skill added after the Session began asks for a Reload. Not
-            // before the Session has its directory.
-            guard c.cwd != nil else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                if !Task.isCancelled { _ = await store.fetchSlashCommands(c) }
-            }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { _ = await store.fetchSlashCommands(c) } }
-        }
         .onAppear { seenNotice = c.notices.last?.id ?? Int.min }
         .onChange(of: c.notices.last?.id) { _, id in
             guard let id, id > seenNotice, let text = c.notices.last?.text else { return }
