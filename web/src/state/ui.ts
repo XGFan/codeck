@@ -8,6 +8,7 @@ const COLLAPSED_KEY = "codeck.collapsedPanes";
 const WEEKLY_RESET_KEY = "codeck.weeklyReset";
 const CONV_WIDTH_KEY = "codeck.conversationWidth";
 const AUTO_CONNECT_KEY = "codeck.autoConnect";
+const QUOTA_REFRESH_KEY = "codeck.quotaAutoRefresh";
 const SIDEBAR_EXPANDED_KEY = "codeck.sidebarExpanded";
 const SIDEBAR_WIDTH_KEY = "codeck.sidebarWidth";
 const RECENT_ROWS_KEY = "codeck.recentRows";
@@ -118,6 +119,9 @@ interface UiState {
   /** Opening a Session that can be Connected connects it (on by default); remembered across launches. */
   autoConnect: boolean;
   setAutoConnect: (on: boolean) => void;
+  /** The subscription quota is read every 5 minutes while a Session works (on by default); remembered across launches. */
+  quotaAutoRefresh: boolean;
+  setQuotaAutoRefresh: (on: boolean) => void;
   /** The sidebar's open / closed groups, by the keys in `features/sessions/groups.ts`; remembered across launches. */
   sidebarExpanded: Record<string, boolean>;
   setSidebarExpanded: (changes: Record<string, boolean>) => void;
@@ -181,6 +185,11 @@ export const useUi = create<UiState>()((set) => ({
   setAutoConnect: (on) => {
     save(AUTO_CONNECT_KEY, { on });
     set({ autoConnect: on });
+  },
+  quotaAutoRefresh: load(QUOTA_REFRESH_KEY, { on: true }).on !== false,
+  setQuotaAutoRefresh: (on) => {
+    save(QUOTA_REFRESH_KEY, { on });
+    set({ quotaAutoRefresh: on });
   },
   convWidth: clampWidth(load(CONV_WIDTH_KEY, { px: CONV_WIDTH.default }).px),
   sidebarExpanded: load(SIDEBAR_EXPANDED_KEY, {} as Record<string, boolean>),

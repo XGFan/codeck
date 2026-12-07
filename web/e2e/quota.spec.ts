@@ -264,7 +264,19 @@ test("侧栏隐藏时圆环移入顶部工具栏可打开浮层；读取失败�
   );
 });
 
-test("窗口失焦时不轮询，重新聚焦且过期后重取一次，前台每 5 分钟轮询", async ({ page }) => {
+const RICH_ID = "7f3a9c10-0001-4000-8000-000000000001";
+const setRich = (page: Page, status: "busy" | "idle") =>
+  page.evaluate(
+    ([id, status]) => window.__cvMock!.setLive(id, { status, rawStatus: null, waitingFor: null, pid: 48211 }),
+    [RICH_ID, status] as const,
+  );
+const setFocus = (page: Page, on: boolean) =>
+  page.evaluate((on) => {
+    Object.defineProperty(document, "hasFocus", { value: () => on, configurable: true });
+    window.dispatchEvent(new Event(on ? "focus" : "blur"));
+  }, on);
+
+test("有 Session 在工作且窗口在前台时每 5 分钟轮询；回到前台或开始工作时距上次超过 5 分钟才重取", async ({ page }) => {
   await page.clock.install({ time: new Date("2026-11-25T14:11:00") });
   await page.goto("/");
   await page.clock.runFor(100);
@@ -272,32 +284,20 @@ test("窗口失焦时不轮询，重新聚焦且过期后重取一次，前台�
   expect(await planCalls(page)).toEqual({ calls: 1, refreshCalls: 0 });
 
   // 模拟 Tauri 窗口失焦但仍可见：推进 10 分钟不应触发轮询。
-  await page.evaluate(() => {
-    Object.defineProperty(document, "hasFocus", { value: () => false, configurable: true });
-    window.dispatchEvent(new Event("blur"));
-  });
+  await setFocus(page, false);
   await page.clock.fastForward("10:00");
   await page.clock.runFor(100);
   expect(await planCalls(page)).toEqual({ calls: 1, refreshCalls: 0 });
 
-  // 回到前台且数据已过期（> 60 秒）：重取一次。
-  await page.evaluate(() => {
-    Object.defineProperty(document, "hasFocus", { value: () => true, configurable: true });
-    window.dispatchEvent(new Event("focus"));
-  });
+  // 回到前台且距上次读取已超过 5 分钟：重取一次。
+  await setFocus(page, true);
   await page.clock.runFor(100);
   await expect.poll(() => planCalls(page)).toEqual({ calls: 2, refreshCalls: 0 });
 
-  // 60 秒内失焦再聚焦（未过期）：不重取。
+  // 刚读过，失焦再聚焦：不重取。
   await page.clock.runFor(10_000);
-  await page.evaluate(() => {
-    Object.defineProperty(document, "hasFocus", { value: () => false, configurable: true });
-    window.dispatchEvent(new Event("blur"));
-  });
-  await page.evaluate(() => {
-    Object.defineProperty(document, "hasFocus", { value: () => true, configurable: true });
-    window.dispatchEvent(new Event("focus"));
-  });
+  await setFocus(page, false);
+  await setFocus(page, true);
   await page.clock.runFor(100);
   expect(await planCalls(page)).toEqual({ calls: 2, refreshCalls: 0 });
 
@@ -305,4 +305,49 @@ test("窗口失焦时不轮询，重新聚焦且过期后重取一次，前台�
   await page.clock.fastForward("05:05");
   await page.clock.runFor(100);
   await expect.poll(() => planCalls(page)).toEqual({ calls: 3, refreshCalls: 0 });
+
+  // 没有 Session 在工作：不轮询。
+  await setRich(page, "idle");
+  await page.clock.runFor(1500);
+  await page.clock.fastForward("12:00");
+  await page.clock.runFor(100);
+  expect(await planCalls(page)).toEqual({ calls: 3, refreshCalls: 0 });
+
+  // 又开始工作，距上次已超过 5 分钟：重取一次，之后照常轮询。
+  await setRich(page, "busy");
+  await page.clock.runFor(100);
+  await expect.poll(() => planCalls(page)).toEqual({ calls: 4, refreshCalls: 0 });
+});
+
+test("关闭「自动刷新额度」后不轮询，点开额度时读一次", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-11-25T14:11:00") });
+  await page.goto("/");
+  await page.clock.runFor(100);
+  const ring = page.getByTestId("nav-quota");
+  await expect(ring).toBeVisible();
+  expect(await planCalls(page)).toEqual({ calls: 1, refreshCalls: 0 });
+
+  await page.getByTestId("settings-button").click();
+  await page.getByRole("tab", { name: "通用" }).click();
+  await expect(page.getByTestId("quota-refresh-true")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("quota-refresh-false").click();
+  await page.keyboard.press("Escape");
+
+  // 有 Session 在工作，推进 12 分钟也不读。
+  await page.clock.fastForward("12:00");
+  await page.clock.runFor(100);
+  expect(await planCalls(page)).toEqual({ calls: 1, refreshCalls: 0 });
+
+  await ring.click();
+  await expect(page.getByTestId("quota-popover")).toBeVisible();
+  await expect.poll(() => planCalls(page)).toEqual({ calls: 2, refreshCalls: 1 });
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("quota-popover")).toHaveCount(0);
+
+  // 记住设置。
+  await page.reload();
+  await page.clock.runFor(100);
+  await page.getByTestId("settings-button").click();
+  await page.getByRole("tab", { name: "通用" }).click();
+  await expect(page.getByTestId("quota-refresh-false")).toHaveAttribute("aria-checked", "true");
 });

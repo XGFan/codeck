@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { api } from "@/ipc";
 import type { CycleRule } from "@/lib/cycle";
-import { queryKeys } from "@/queries/hooks";
+import { queryKeys, useAllSessions } from "@/queries/hooks";
 import { useUi } from "@/state/ui";
 import {
   cycleRuleFrom,
@@ -15,7 +15,8 @@ import {
 
 const PLAN_STALE_MS = 60_000;
 const PLAN_POLL_MS = 5 * 60_000;
-const PLAN_ENABLED = import.meta.env.VITE_IPC !== "remote";
+/** Desktop only: a paired device does not read the subscription quota. */
+export const PLAN_ENABLED = import.meta.env.VITE_IPC !== "remote";
 
 function loadSavedAnchor(): number | null {
   try {
@@ -78,9 +79,10 @@ function subscribeForeground(cb: () => void): () => void {
 }
 
 /**
- * Shared subscription quota query for the sidebar ring, popover, stats strip, and cycle rule.
- * Stale after 60s; polls every 5 minutes only while the window is visible AND focused; refetches when
- * returning to the foreground if stale; `refresh()` calls `getPlanUsage(true)` and writes back to the same key.
+ * Shared subscription quota query for the sidebar ring, popover, stats strip, and cycle rule. Read once at launch;
+ * with 「自动刷新额度」 on, again every 5 minutes while a Session is busy and the window is visible AND focused (and on
+ * coming back to the foreground or a Session starting to work, when the last read is 5 minutes old); otherwise only by
+ * `refresh()`, which calls `getPlanUsage(true)` and writes back to the same key.
  */
 export function usePlanUsage(): {
   state: PlanState;
@@ -90,31 +92,35 @@ export function usePlanUsage(): {
 } {
   const qc = useQueryClient();
   const foreground = useSyncExternalStore(subscribeForeground, isForeground, () => true);
+  const auto = useUi((s) => s.quotaAutoRefresh);
+  const { data: sessions } = useAllSessions(PLAN_ENABLED && auto);
+  // Each read starts a headless claude on the Host; the quota only moves while a Session works.
+  const polling = foreground && auto && (sessions ?? []).some((s) => s.live?.status === "busy");
 
   const q = useQuery({
     queryKey: queryKeys.planUsage,
     queryFn: () => api.getPlanUsage(false),
     staleTime: PLAN_STALE_MS,
-    refetchInterval: foreground ? () => (isForeground() ? PLAN_POLL_MS : false) : false,
+    refetchInterval: polling ? () => (isForeground() ? PLAN_POLL_MS : false) : false,
     refetchIntervalInBackground: false,
     // Handled explicitly below using both `window` focus/blur and `visibilitychange` (Tauri windows stay visible when blurred).
     refetchOnWindowFocus: false,
     retryOnMount: false,
-    // Opening Stats / Settings right after a failed refresh should not immediately re-probe `claude`.
-    refetchOnMount: (query) => query.state.error == null,
+    // Opening Stats / Settings, or the ring moving into the toolbar, does not read again.
+    refetchOnMount: false,
     enabled: PLAN_ENABLED,
   });
 
-  // Reset TanStack Query's interval timer immediately when foreground state flips (e.g. window blur/focus).
+  // Polling (re)starts on coming back to the foreground or a Session starting to work: read now if it is due.
   useEffect(() => {
-    if (!PLAN_ENABLED || !foreground) return;
+    if (!PLAN_ENABLED || !polling) return;
     const qs = qc.getQueryState(queryKeys.planUsage);
     if (!qs || qs.fetchStatus === "fetching") return;
     const lastAt = Math.max(qs.dataUpdatedAt, qs.errorUpdatedAt);
-    if (lastAt > 0 && Date.now() - lastAt >= PLAN_STALE_MS) {
+    if (lastAt > 0 && Date.now() - lastAt >= PLAN_POLL_MS) {
       void qc.refetchQueries({ queryKey: queryKeys.planUsage });
     }
-  }, [qc, foreground]);
+  }, [qc, polling]);
 
   const saved = useSyncExternalStore(subscribeAnchor, getSavedAnchor);
   const state = useMemo(() => derivePlanState({ data: q.data, error: q.error }), [q.data, q.error]);

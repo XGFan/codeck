@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { DiagnosticsContent } from "@/features/diagnostics";
 import { notifyAvailable } from "@/features/attention";
 import { CcrpcSettings } from "@/features/connect";
-import { formatAnchorReset, useCycleRule } from "@/features/quota";
+import { formatAnchorReset, PLAN_ENABLED, useCycleRule } from "@/features/quota";
 import { formatCount } from "@/lib/format";
 import { useHotkey } from "@/lib/hotkeys";
 import { api } from "@/ipc";
@@ -415,6 +415,8 @@ function GeneralTab() {
   const theme = useThemePref();
   const autoConnect = useUi((s) => s.autoConnect);
   const setAutoConnect = useUi((s) => s.setAutoConnect);
+  const quotaAuto = useUi((s) => s.quotaAutoRefresh);
+  const setQuotaAuto = useUi((s) => s.setQuotaAutoRefresh);
   return (
     <div className="divide-y divide-border">
       <Row label="界面主题" testId="set-theme">
@@ -440,6 +442,25 @@ function GeneralTab() {
           </div>
         </div>
       </Row>
+      {PLAN_ENABLED && (
+        <Row label="自动刷新额度" testId="set-quota-refresh">
+          <div className="flex flex-col gap-1.5">
+            <Segmented
+              label="自动刷新额度"
+              value={quotaAuto}
+              options={[
+                { value: true, label: "开启" },
+                { value: false, label: "关闭" },
+              ]}
+              onChange={setQuotaAuto}
+              testId="quota-refresh"
+            />
+            <div className="text-[12px] text-secondary">
+              开启时，有 Session 在工作才每 5 分钟读一次订阅额度；关闭后只在点开额度时读。
+            </div>
+          </div>
+        </Row>
+      )}
       {notifyAvailable && (
         <>
           <Row label="等待作答通知" testId="set-notify-waiting">

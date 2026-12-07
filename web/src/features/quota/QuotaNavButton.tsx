@@ -90,6 +90,7 @@ function QuotaPopoverBody({
  */
 export function QuotaNavButton({ className, side = "top" }: { className?: string; side?: "top" | "bottom" }) {
   const { state, isFetching, refresh } = usePlanUsage();
+  const auto = useUi((s) => s.quotaAutoRefresh);
   const [open, setOpen] = useState(false);
 
   if (state.kind !== "ok") return <StatsToggle className={className} />;
@@ -97,7 +98,14 @@ export function QuotaNavButton({ className, side = "top" }: { className?: string
   const ring = buildRingView(state.usage);
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        // Not read on its own: opening it reads it.
+        if (next && !auto) refresh();
+      }}
+    >
       <Popover.Trigger asChild>
         <button
           type="button"
