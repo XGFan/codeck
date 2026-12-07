@@ -48,8 +48,19 @@ export const commands = {
 	syncSession: (sessionId: string) => __TAURI_INVOKE<null>("sync_session", { sessionId }),
 	getStats: (req: StatsRequest) => __TAURI_INVOKE<Stats>("get_stats", { req }),
 	getDiagnostics: () => __TAURI_INVOKE<Diagnostics>("get_diagnostics"),
-	/**  Slash commands for completion while connected to a Session started in `cwd`. */
-	listSlashCommands: (cwd: string | null) => __TAURI_INVOKE<SlashCommand[]>("list_slash_commands", { cwd }),
+	/**
+	 *  Slash commands for completion while connected to a Session started in `cwd`: claude's own list
+	 *  (asked again after 15 s, or now with `refresh`) and the built-in commands CoDeck knows, each with how
+	 *  CoDeck handles it.
+	 */
+	listSlashCommands: (cwd: string | null, refresh: boolean | null) => __TAURI_INVOKE<SlashCommand[]>("list_slash_commands", { cwd, refresh }),
+	/**
+	 *  A read-only view of built-in command `name`'s terminal panel (`status`, `hooks`, `permissions`, `skills`) for a
+	 *  Session started in `cwd`.
+	 */
+	slashView: (cwd: string | null, name: string) => __TAURI_INVOKE<SlashView>("slash_view", { cwd, name }),
+	/**  Session `session_id`'s conversation as Markdown (`/export`). */
+	exportMarkdown: (sessionId: string) => __TAURI_INVOKE<string>("export_markdown", { sessionId }),
 	/**  Paths to complete `partial` with in a Session started in `cwd`: directories (`/add-dir`), or files too (`@`). */
 	completePaths: (cwd: string | null, partial: string, files: boolean) => __TAURI_INVOKE<string[]>("complete_paths", { cwd, partial, files }),
 	/**  The Projects in the sidebar; `None` before any were added. */
@@ -983,21 +994,62 @@ export type SlashCommand = {
 	/**  As typed, without the slash: `compact`, `review`, `oh-my-claudecode:ask`. */
 	name: string,
 	description: string | null,
+	/**  What to type after the name (`<model>`, `[on|off]`). */
+	argumentHint: string | null,
+	/**  Other names it runs under (`cost` for `usage`). */
+	aliases: string[],
 	source: SlashSource,
-	/**  Opens a panel or picker in the terminal rather than running (built-in commands only). */
+	handling: SlashHandling,
+	/**  What CoDeck does when it is typed with arguments (`/fast on` runs where `/fast` opens a panel). */
+	argsHandling: SlashHandling,
+	/**  For iPhone builds before `handling` (they refuse it while busy): a built-in not sent as text. */
 	interactive: boolean,
 };
 
-/**  Where a slash command comes from. */
+/**  What CoDeck does with a slash command (see `codeck_core::slash::KNOWN`). */
+export type SlashHandling = 
+/**  Sent to the Session as typed. */
+"text" | 
+/**  CoDeck's own screen or command instead of the terminal's panel. */
+"native" | 
+/**  A read-only view of what the terminal's panel shows. */
+"view" | 
+/**  Needs the terminal: refused here. */
+"terminal" | 
+/**  Only means something in a terminal: refused here. */
+"terminalOnly";
+
+/**  Where a slash command comes from, as claude's `initialize` says. */
 export type SlashSource = 
-/**  Claude Code's own command (a static list, see `codeck_core::slash`). */
+/**  Claude Code's own command or bundled skill. */
 "builtin" | 
-/**  `<data root>/commands/*.md` or `<data root>/skills/*\/SKILL.md`. */
+/**  The user's command or skill (`<data root>/commands`, `<data root>/skills`). */
 "user" | 
-/**  `<cwd>/.claude/commands` or `<cwd>/.claude/skills`. */
+/**  The Project's (`<cwd>/.claude/commands`, `<cwd>/.claude/skills`). */
 "project" | 
-/**  A command or skill of an enabled plugin. */
-"plugin";
+/**  An enabled plugin's. */
+"plugin" | 
+/**  A skill synced from claude.ai. */
+"synced" | 
+/**  Anything else (a dynamic workflow, an MCP prompt). */
+"other";
+
+/**  What a built-in command's terminal panel shows, read-only (`/status`, `/hooks`, `/permissions`, `/skills`). */
+export type SlashView = {
+	sections: SlashViewSection[],
+};
+
+export type SlashViewRow = {
+	label: string,
+	value: string,
+	/**  Where it comes from (`User settings`, a plugin). */
+	note: string | null,
+};
+
+export type SlashViewSection = {
+	title: string,
+	rows: SlashViewRow[],
+};
 
 export type SnippetPart = {
 	text: string,

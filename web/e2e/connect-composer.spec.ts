@@ -493,27 +493,41 @@ test("忙时 Enter 插话（和终端里一样进 Claude Code 的队列）；数
   expect((await probe(page)).guiLog).toContain("reconnect mui0000000001");
 });
 
-test("斜杠命令：输入 / 列出补全，Tab 补全；一律走 prompt、不留占位气泡，打开的面板可关闭", async ({ page }) => {
+test("斜杠命令：输入 / 列出补全，Tab 补全；CoDeck 接手的打开自己的界面，要终端的拦下，其余走 prompt", async ({
+  page,
+}) => {
   await page.goto("/");
+  // A claude whose `/cost` CoDeck does not know of: sent, its panel shown as is (the recording has it).
+  await page.evaluate(() => window.__cvMock!.editSlashCommands((l) => l.filter((c) => c.name !== "usage")));
   await page.locator('[data-testid=session-row][data-session-id="c1a70000-0000-4000-8000-0000000000c1"]').click();
   await pick(page, "connect-button");
   await expect(state(page)).toContainText("空闲");
   const input = page.getByTestId("connect-input");
   const menu = page.getByTestId("slash-menu");
   const options = menu.getByTestId("slash-option");
+  const refused = page.getByTestId("slash-refused");
 
   // `/` alone lists every command; the list scrolls with the pick.
   await input.fill("/");
-  await expect(options).toHaveCount(11);
+  await expect(options).toHaveCount(19);
   await input.press("ArrowUp");
   await expect(options.last()).toHaveAttribute("aria-selected", "true");
   await expect(options.last()).toBeInViewport();
 
+  // An alias finds its command (`reset` is `/clear`'s); what to type after a name is shown.
   await input.fill("/re");
-  await expect(options).toHaveText([/^\/rename/, /^\/release-notes/, /^\/release/, /^\/kit:review/]);
+  await expect(options).toHaveText([
+    /^\/clear/,
+    /^\/rename/,
+    /^\/release-notes/,
+    /^\/release/,
+    /^\/rewind/,
+    /^\/kit:review/,
+  ]);
   await expect(options.first()).toHaveAttribute("aria-selected", "true");
   await input.press("ArrowDown");
-  await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+  await input.press("ArrowDown");
+  await expect(options.nth(2)).toHaveAttribute("aria-selected", "true");
   await input.press("Tab");
   await expect(input).toHaveValue("/release-notes ");
   await expect(menu).toHaveCount(0);
@@ -524,13 +538,55 @@ test("斜杠命令：输入 / 列出补全，Tab 补全；一律走 prompt、不
   await expect(page.getByTestId("pending-prompt")).toHaveCount(0);
   expect((await probe(page)).sent.some((s) => s.msg.type === "slash")).toBe(false);
 
+  // What needs the terminal is greyed with why, and skipped by the arrows; one that runs with arguments says so.
+  await input.fill("/co");
+  await expect(options).toHaveText([/^\/compact/, /^\/config/]);
+  const config = options.filter({ hasText: "/config" });
+  await expect(config).toHaveAttribute("aria-disabled", "true");
+  await expect(config.getByTestId("slash-option-note")).toHaveText("需在终端");
+  await input.press("ArrowDown");
+  await expect(options.first()).toHaveAttribute("aria-selected", "true");
+  await input.fill("/fa");
+  await expect(options.first().getByTestId("slash-option-note")).toHaveText("需带参数");
+  await expect(options.first()).toContainText("[on|off]");
   // Esc only hides the list.
   await input.fill("/co");
-  await expect(options.first()).toContainText("/compact");
-  await expect(menu.getByTestId("slash-option").filter({ hasText: "/cost" })).toContainText("打开界面");
   await input.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(input).toHaveValue("/co");
+
+  // Typed anyway: not sent; the Session's terminal window can run it.
+  const sent = (await probe(page)).sent.length;
+  await input.fill("/settings");
+  await input.press("Enter");
+  await expect(refused).toContainText("/settings 需要在终端里操作");
+  await expect(refused.getByTestId("slash-open-terminal")).toBeVisible();
+  await input.fill("/theme");
+  await input.press("Enter");
+  await expect(refused).toContainText("/theme 只对终端有效");
+  await expect(refused.getByTestId("slash-open-terminal")).toHaveCount(0);
+  expect((await probe(page)).sent.length).toBe(sent);
+  await expect(input).toHaveValue("/theme");
+
+  // CoDeck's own: `/model` opens the model menu, `/help` the list, `/tasks` says there are none.
+  await input.fill("/model");
+  await input.press("Enter");
+  await expect(page.getByTestId("model-menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(input).toHaveValue("");
+  await input.fill("/help");
+  await input.press("Enter");
+  await expect(input).toHaveValue("/");
+  await expect(options).toHaveCount(19);
+  await input.fill("/bashes");
+  await input.press("Enter");
+  await expect(refused).toContainText("没有后台任务");
+  // The list is hidden, not covering it.
+  await expect(menu).toHaveCount(0);
+  await refused.getByRole("button", { name: "关闭" }).click();
+  await expect(refused).toHaveCount(0);
+  await input.fill("");
+  expect((await probe(page)).sent.length).toBe(sent);
 
   // A project command waits for its record in the transcript: `prompt`.
   await input.fill("/release v1");
@@ -538,7 +594,7 @@ test("斜杠命令：输入 / 列出补全，Tab 补全；一律走 prompt、不
   await expect.poll(() => lastSent(page, "prompt")).toMatchObject({ text: "/release v1" });
   await expect(input).toHaveValue("");
 
-  // `/cost` opens a panel ccrpc cannot read: shown as is, closed from the card.
+  // `/cost` (not known here) opens a panel ccrpc cannot read: shown as is, closed from the card.
   await expect(state(page)).toContainText("空闲");
   await input.fill("/cost");
   await input.press("Enter");
@@ -564,6 +620,147 @@ test("斜杠命令：输入 / 列出补全，Tab 补全；一律走 prompt、不
   await expect(btw).toHaveCount(0);
   expect(await lastSent(page, "close_btw")).toBeTruthy();
   await expect(state(page)).toContainText("空闲");
+});
+
+test("斜杠命令：/status、/hooks 是只读视图，/export 复制对话的 Markdown", async ({ page }) => {
+  await connectTo(page, TURNS);
+  await expect(state(page)).toContainText("空闲");
+  const input = page.getByTestId("connect-input");
+  const view = page.getByTestId("slash-view");
+  await input.fill("/status");
+  await input.press("Enter");
+  await expect(view).toContainText("/status");
+  // The Session's own first, then what the background claude read.
+  await expect(view.getByTestId("slash-view-section").first()).toContainText("这个 Session");
+  await expect(view).toContainText("Claude Max account");
+  await expect(input).toHaveValue("");
+  await page.keyboard.press("Escape");
+  await expect(view).toHaveCount(0);
+  await input.fill("/hooks");
+  await input.press("Enter");
+  await expect(view.getByTestId("slash-view-section")).toHaveCount(2);
+  await expect(view).toContainText("~/.claude/hooks/guard.sh");
+  await page.keyboard.press("Escape");
+  await input.fill("/export");
+  await input.press("Enter");
+  await expect(page.getByTestId("slash-refused")).toContainText("已复制对话的 Markdown");
+  const copied = await page.evaluate(() =>
+    window.__cvCalls!.filter((c) => c.method === "copyText").map((c) => c.args[0]),
+  );
+  expect(String(copied.at(-1))).toContain("## 你");
+  expect(await lastSent(page, "prompt")).toBeUndefined();
+});
+
+test("斜杠命令：Connect 后新增的命令提示 Reload，Reload 发 /reload-skills", async ({ page }) => {
+  // A recording whose Session's directory is known (the list is that directory's).
+  await page.goto("/");
+  await page.locator('[data-testid=session-row][data-session-id="c1a70000-0000-4000-8000-0000000000c1"]').click();
+  await pick(page, "connect-button");
+  await expect(state(page)).toContainText("空闲");
+  const input = page.getByTestId("connect-input");
+  await input.fill("/");
+  await expect(page.getByTestId("slash-menu")).toBeVisible();
+  const changed = page.getByTestId("slash-changed");
+  await expect(changed).toHaveCount(0);
+  // A command added meanwhile: the list read again shows it.
+  await page.evaluate(() =>
+    window.__cvMock!.editSlashCommands((l) => [
+      ...l,
+      {
+        name: "tidy",
+        description: "整理",
+        argumentHint: null,
+        aliases: [],
+        source: "user",
+        handling: "text",
+        argsHandling: "text",
+        interactive: false,
+      },
+    ]),
+  );
+  await page.getByTestId("slash-refresh").dispatchEvent("mousedown");
+  await expect(changed).toContainText("检测到 skill 或命令有改动");
+  await expect(changed).toContainText("/tidy");
+  await input.fill("");
+  await changed.getByTestId("slash-reload").click();
+  await expect.poll(() => lastSent(page, "slash")).toMatchObject({ command: "reload-skills" });
+  await expect(changed).toHaveCount(0);
+  await expect(page.getByTestId("slash-reloaded")).toBeVisible();
+});
+
+test("斜杠命令：输入置灰命令的全名回车是拦下，不补全成别的命令", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() =>
+    window.__cvMock!.editSlashCommands((l) => [
+      ...l,
+      {
+        name: "update-config",
+        description: "改设置的 skill",
+        argumentHint: null,
+        aliases: [],
+        source: "user",
+        handling: "text",
+        argsHandling: "text",
+        interactive: false,
+      },
+    ]),
+  );
+  // Not `connectTo`: it loads the page again, and the list with it.
+  await open(page, TURNS);
+  await pick(page, "connect-button");
+  await expect(state(page)).toContainText("空闲");
+  const input = page.getByTestId("connect-input");
+  await input.fill("/config");
+  await expect(page.getByTestId("slash-menu").getByTestId("slash-option")).toHaveText([
+    /^\/config/,
+    /^\/update-config/,
+  ]);
+  await input.press("Enter");
+  await expect(page.getByTestId("slash-refused")).toContainText("/config 需要在终端里操作");
+  await expect(input).toHaveValue("/config");
+  expect(await lastSent(page, "prompt")).toBeUndefined();
+  // ↑↓ to another: Enter takes that one.
+  await input.fill("/release");
+  await input.press("ArrowDown");
+  await input.press("Enter");
+  await expect(input).toHaveValue("/release-notes ");
+  expect(await lastSent(page, "prompt")).toBeUndefined();
+});
+
+test("斜杠命令：/model x 发 set_model；/plan 文字先切到计划模式再作为提示词发出", async ({ page }) => {
+  await connectTo(page, TURNS);
+  await expect(state(page)).toContainText("空闲");
+  const input = page.getByTestId("connect-input");
+  await input.fill("/model haiku");
+  await input.press("Enter");
+  await expect.poll(() => lastSent(page, "set_model")).toMatchObject({ model: "haiku" });
+  await expect(input).toHaveValue("");
+  expect(await lastSent(page, "prompt")).toBeUndefined();
+  await input.fill("/plan 怎么拆这个模块");
+  await input.press("Enter");
+  await expect.poll(() => lastSent(page, "set_mode")).toMatchObject({ mode: "plan" });
+  await expect.poll(() => lastSent(page, "prompt")).toMatchObject({ text: "怎么拆这个模块" });
+  await expect(page.getByTestId("connect-mode")).toContainText("计划模式");
+  // Words that start like a command would be one to the terminal: left in the box.
+  const prompts = (await probe(page)).sent.filter((s) => s.msg.type === "prompt").length;
+  await input.fill("/plan /help 再看看");
+  await input.press("Enter");
+  await expect(input).toHaveValue("/help 再看看");
+  await input.fill("/plan !ls");
+  await input.press("Enter");
+  await expect(input).toHaveValue("!ls");
+  expect((await probe(page)).sent.filter((s) => s.msg.type === "prompt").length).toBe(prompts);
+});
+
+test("斜杠命令：/cost 打开统计", async ({ page }) => {
+  await connectTo(page, TURNS);
+  await expect(state(page)).toContainText("空闲");
+  const input = page.getByTestId("connect-input");
+  await input.fill("/cost");
+  await input.press("Enter");
+  await expect(page.getByTestId("stats")).toBeVisible();
+  await expect(input).toHaveValue("");
+  expect(await lastSent(page, "prompt")).toBeUndefined();
 });
 
 test("粘贴的图片插在光标处，悬停预览，随提示词按位置发出", async ({ page }) => {

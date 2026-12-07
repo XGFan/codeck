@@ -1,7 +1,7 @@
 import { Network, Radar, Square, SquareTerminal, Workflow, type LucideIcon } from "lucide-react";
 import { Popover } from "radix-ui";
 import { footBtn } from "./Header";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useCurrentTranscript } from "@/queries";
 import { useUi } from "@/state/ui";
 import { scrollToNode } from "@/features/transcript/nodes/scroll";
@@ -9,6 +9,7 @@ import type { Transcript } from "@/ipc/bindings";
 import type { ConnState } from "./state/conn";
 import type { Task } from "@/ipc/protocol/ccrpc";
 import { errorKey, useConnect } from "./state/store";
+import { useOpened, useOpening } from "./composer/native";
 
 /** The kinds in the order they are listed; an unknown kind (a newer ccrpc) goes last under its own name. */
 const KINDS: { kind: string; label: string; Icon: LucideIcon }[] = [
@@ -74,6 +75,15 @@ export function Tasks({ c }: { c: ConnState }) {
   const running = listed.filter((t) => t.status === "running");
   // Its last task went idle: the button goes with no close event, and must not come back open.
   if (openKind && !listed.some((t) => t.kind === openKind)) setOpenKind(null);
+  // `/tasks` typed: the first kind's popover, a running one's if any.
+  const asked = useOpened(c.conn, "tasks");
+  const take = useOpening((s) => s.take);
+  const first = byKind(running)[0]?.[0] ?? byKind(listed)[0]?.[0];
+  useEffect(() => {
+    if (!asked) return;
+    take();
+    if (first) setOpenKind(first);
+  }, [asked, first, take]);
   const kinds = byKind(running).map(([kind, ts]) => ({ kind, n: ts.length }));
   if (openKind && !kinds.some((k) => k.kind === openKind) && listed.some((t) => t.kind === openKind))
     kinds.push({ kind: openKind, n: 0 });

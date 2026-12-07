@@ -161,10 +161,19 @@ export const usePathCompletions = (cwd: string | null, partial: string, files: b
     enabled,
   });
 
+/** As long as the Host keeps a directory's list: asked again after that, claude is asked again. */
+export const SLASH_STALE_MS = 15_000;
+
+/**
+ * A Session's slash commands; asked again when the window comes back and every minute while it is shown, so a skill or
+ * command added meanwhile is noticed (`composer/reload.ts`).
+ */
 export const useSlashCommands = (cwd: string | null, enabled = true) =>
   useQuery({
     queryKey: queryKeys.slashCommands(cwd),
     queryFn: () => api.listSlashCommands(cwd),
-    staleTime: 30_000,
+    staleTime: SLASH_STALE_MS,
+    refetchOnWindowFocus: true,
+    refetchInterval: 60_000,
     enabled,
   });

@@ -1,14 +1,30 @@
-import { ArrowUp, Clock, File, Folder, MessageSquareText, Square, X } from "lucide-react";
+import { ArrowUp, Clock, File, Folder, Info, MessageSquareText, Square, SquareTerminal, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "@/ipc";
 import type { SlashCommand, SlashSource } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
 import { isComposingKey } from "@/lib/hotkeys";
-import { queryKeys, usePathCompletions, useSlashCommands } from "@/queries";
+import { queryKeys, SLASH_STALE_MS, usePathCompletions, useSlashCommands } from "@/queries";
 import type { ConnState } from "../state/conn";
 import type { FeedbackDraft, QueueItem } from "@/ipc/protocol/ccrpc";
-import { applyPath, commandOf, matchCommands, pathAt, typedCommand, typedName } from "./slash";
+import {
+  applyPath,
+  commandOf,
+  matchCommands,
+  menuState,
+  namedBy,
+  pathAt,
+  slashAction,
+  typedCommand,
+  typedName,
+} from "./slash";
+import { NATIVE_HERE, useOpening, VIEWS } from "./native";
+import { SlashViewDialog } from "./SlashViewDialog";
+import { ReloadNotice } from "./ReloadNotice";
+import { termAvailable } from "@/features/terminal/bridge";
+import { openTerminalWindow } from "@/features/terminal/windows";
+import { useUi } from "@/state/ui";
 import { ConnectFooter } from "../Header";
 import { EMPTY_DRAFT, isDraft, type Draft } from "../state/drafts";
 import { draftKey, useConnect } from "../state/store";
@@ -43,7 +59,14 @@ import {
 /** Copied tokens carry their images along (pasted back into an input box, they come back). */
 const TOKENS_MIME = "application/x-codeck-images";
 
-const SOURCE_LABEL: Record<SlashSource, string> = { builtin: "内置", user: "用户", project: "项目", plugin: "插件" };
+const SOURCE_LABEL: Record<SlashSource, string> = {
+  builtin: "内置",
+  user: "用户",
+  project: "项目",
+  plugin: "插件",
+  synced: "claude.ai",
+  other: "其他",
+};
 
 const extOf = (type: string) =>
   ({ "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" })[type];
@@ -139,6 +162,7 @@ export function Composer({ c }: { c: ConnState }) {
   const setPicking = useConnect((s) => s.setPicking);
   const rewoundSent = useConnect((s) => s.rewoundSent);
   const setPending = useConnect((s) => s.setPending);
+  const openUi = useOpening((s) => s.open);
   const key = draftKey(c);
   const { text, images } = useConnect((s) => s.drafts[key]) ?? EMPTY_DRAFT;
   const setDraft = useConnect((s) => s.setDraft);
@@ -159,28 +183,50 @@ export function Composer({ c }: { c: ConnState }) {
   const setText = (f: string | ((t: string) => string)) =>
     update((d) => ({ ...d, text: typeof f === "function" ? f(d.text) : f }));
   const [error, setError] = useState<string | null>(null);
+  /** A command not sent from here, and why; `terminal` when the Session's terminal window can run it. */
+  const [refused, setRefusedNote] = useState<{ text: string; terminal: boolean } | null>(null);
   const [sending, setSending] = useState(false);
+  /** The read-only view a command opened (`/status`…). */
+  const [view, setView] = useState<string | null>(null);
   const live = !c.procExit && !c.sessionExited && c.ready;
   const { state } = c;
   const typed = typedCommand(text);
-  const { data: commands } = useSlashCommands(c.cwd, live && text.startsWith("/"));
+  // Fetched once Connected, so the list is there at the first `/`; again when the list opens on an older one.
+  const { data: commands, dataUpdatedAt, isStale, refetch } = useSlashCommands(c.cwd, live);
+  const listOpen = typed != null && live;
+  useEffect(() => {
+    if (listOpen && isStale) void refetch();
+    // Only on opening.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listOpen]);
   const qc = useQueryClient();
-  // Sent before the list arrived (pasted and Enter at once): wait for it; without it, a `prompt`.
+  const refreshList = () =>
+    void api
+      .listSlashCommands(c.cwd, true)
+      .then((l) => qc.setQueryData(queryKeys.slashCommands(c.cwd), l))
+      .catch(() => {});
   const commandList = async () =>
     commands ??
     (await qc
       .fetchQuery({
         queryKey: queryKeys.slashCommands(c.cwd),
         queryFn: () => api.listSlashCommands(c.cwd),
-        staleTime: 30_000,
+        staleTime: SLASH_STALE_MS,
       })
       .catch(() => undefined));
   const [pick, setPick] = useState(0);
   /** The pick moved by a key (not the pointer): scroll it into view. */
   const keyMoved = useRef(false);
   const [hiddenFor, setHiddenFor] = useState<string | null>(null);
+  /** Shows why a command was not sent; the list over the box would cover it, so it is hidden for what is typed. */
+  const setRefused = (note: { text: string; terminal: boolean } | null) => {
+    if (note) setHiddenFor(text);
+    setRefusedNote(note);
+  };
   const matches = typed != null && live && commands && hiddenFor !== text ? matchCommands(commands, typed) : [];
-  const picked = matches[Math.min(pick, matches.length - 1)];
+  // Greyed ones are shown, not picked.
+  const pickable = matches.filter((m) => !menuState(m, NATIVE_HERE).greyed);
+  const picked = pickable[Math.min(pick, pickable.length - 1)];
   // How much of the text is a known command's `/name`.
   const named = live ? commandOf(text, commands) : null;
   // While an input method composes: where its text starts, and how long the text is besides it.
@@ -207,6 +253,7 @@ export function Composer({ c }: { c: ConnState }) {
   const complete = (cmd: SlashCommand) => {
     setText(`/${cmd.name} `);
     setPick(0);
+    setNavigated(false);
   };
   // A path being typed (`/add-dir <dir>`, `@file`): what is there (relative to the Session's cwd, `../` and `~/`
   // as in a shell).
@@ -294,37 +341,158 @@ export function Composer({ c }: { c: ConnState }) {
     if (!r.success) setError(`撤回排队的消息失败：${r.error?.message ?? r.error?.code ?? ""}`);
   };
 
-  const submit = async (now = false) => {
-    const body = text.trim();
+  /**
+   * A command CoDeck takes over (see `slash.ts`), typed as `body`: done here, or what to send after it (the words of
+   * `/plan <words>`, once in plan mode).
+   */
+  const runNative = async (name: string, args: string, body: string): Promise<string | null> => {
+    const clear = () => setText((t) => (t.trim() === body ? "" : t));
+    const later = () => {
+      setRefused({ text: `/${typedName(body)} 等空闲时再发`, terminal: false });
+      return null;
+    };
+    const run = async (msg: Record<string, unknown>, what: string) => {
+      setSending(true);
+      const r = await command(c.conn, msg);
+      setSending(false);
+      if (!r.success) setError(`${what}失败：${r.error?.message ?? r.error?.code ?? ""}`);
+      return r.success;
+    };
+    const idle = state === "idle";
+    switch (name) {
+      case "help":
+        setText("/");
+        break;
+      case "usage":
+        clear();
+        useUi.getState().setStatsOpen(true);
+        break;
+      case "resume":
+        clear();
+        useUi.getState().setSearchOpen(true);
+        break;
+      case "tasks":
+        if (!c.tasks.some((t) => !t.idle)) {
+          setRefused({ text: "没有后台任务", terminal: false });
+          break;
+        }
+        clear();
+        openUi(c.conn, "tasks");
+        break;
+      case "model":
+      case "effort":
+        if (!idle) return later();
+        if (!args) {
+          clear();
+          openUi(c.conn, "model");
+        } else if (
+          name === "model"
+            ? await run({ type: "set_model", model: args }, "切换模型")
+            : await run({ type: "set_effort", level: args }, "切换思考等级")
+        )
+          clear();
+        break;
+      case "plan":
+        if (!(await run({ type: "set_mode", mode: "plan" }, "切换到计划模式"))) break;
+        if (!args || args === "open") {
+          clear();
+          break;
+        }
+        // The words go as a prompt, in the box meanwhile (back there should sending fail). Words that start with
+        // `/` or `!` would be a command or a shell command to the terminal: left in the box.
+        update((d) => (d.text.trim() === body ? { ...d, text: args } : d));
+        if (/^[/!]/.test(args)) break;
+        return args;
+      case "rename": {
+        const title = args.replace(/\s+/g, " ");
+        if (title) {
+          if (await run({ type: "rename", title }, "重命名")) clear();
+          break;
+        }
+        if (!c.sessionId) {
+          setRefused({ text: "这个 Session 还没有对话", terminal: false });
+          break;
+        }
+        const id = c.sessionId;
+        const now = await qc
+          .fetchQuery({ queryKey: queryKeys.session(id), queryFn: () => api.getSession(id) })
+          .then((s) => s.summary.title)
+          .catch(() => "");
+        clear();
+        useUi.getState().setRenaming({ id, title: now });
+        break;
+      }
+      case "exit":
+        clear();
+        openUi(c.conn, "close");
+        break;
+      case "rewind":
+        // Not for the terminal: the prompt to go back to is picked in the transcript.
+        if (!idle) return later();
+        setPicking(c.conn, true);
+        clear();
+        break;
+      case "export": {
+        // With a file name it is the terminal's (`/export x.md` writes it): this is the bare command.
+        const id = c.sessionId;
+        if (!id) {
+          setRefused({ text: "这个 Session 还没有对话", terminal: false });
+          break;
+        }
+        setSending(true);
+        const md = await api.exportMarkdown(id).catch((e: unknown) => {
+          setError(`导出失败：${errorText(e)}`);
+          return null;
+        });
+        setSending(false);
+        if (md == null) break;
+        try {
+          await api.copyText(md);
+        } catch (e) {
+          setError(`导出失败：${errorText(e)}`);
+          break;
+        }
+        clear();
+        setRefused({ text: "已复制对话的 Markdown", terminal: false });
+        break;
+      }
+      default:
+        if (VIEWS.includes(name)) {
+          clear();
+          setView(name);
+        }
+    }
+    return null;
+  };
+
+  const submit = async (now = false, words?: string): Promise<void> => {
+    const body = (words ?? text).trim();
     if (live && state === "waiting") return focusFirstCard();
     if (live && now && state === "busy" && !body && c.queue.length > 0 && !sending) return sendNow();
     if (!body || sending || !live) return;
-    // Not for the terminal: the prompt to go back to is picked in the transcript.
-    if (state === "idle" && /^\/(rewind|checkpoint)(\s|$)/.test(body)) {
-      setPicking(c.conn, true);
-      setText((t) => (t.trim() === body ? "" : t));
-      return;
-    }
-    if (c.picking) setPicking(c.conn, false);
-    let msg: Record<string, unknown>;
-    // With images: the words and the images in the order they are in the box (`parts`), else the text alone.
-    const content = images.length ? { parts: toParts(body, images) } : { text: body };
-    // Words go as `prompt` with `if_busy: "steer"` either way: ccrpc picks prompt or steer by the state as it runs
-    // (a background task's notice may start a turn, or the turn end, just before), and runs a slash command itself.
-    if (state === "idle") msg = { type: "prompt", ...content, if_busy: "steer" };
-    else if (state === "busy") {
-      let list: SlashCommand[] | undefined;
-      if (body.startsWith("/")) {
+    if (state !== "idle" && state !== "busy") return setError("Session 还没准备好");
+    setRefused(null);
+    if (body.startsWith("/")) {
+      // Sent before the list arrived (pasted and Enter at once): wait for it; without it, a `prompt`.
+      let list = commands;
+      if (!list) {
         setSending(true);
         list = await commandList();
         setSending(false);
       }
-      // A panel opened from the queue would hold the turn until someone closes it in the terminal.
-      const panel = commandOf(body, list);
-      if (panel?.source === "builtin" && panel.interactive)
-        return setError(`/${panel.name} 会在终端里打开界面，等空闲时再发`);
-      msg = { type: "prompt", ...content, if_busy: "steer" };
-    } else return setError("Session 还没准备好");
+      const act = slashAction(body, list, NATIVE_HERE, state === "idle");
+      if (act.kind === "blocked") return setRefused(act);
+      if (act.kind === "native") {
+        const next = await runNative(act.name, act.args, body);
+        return next == null ? undefined : submit(now, next);
+      }
+    }
+    if (c.picking) setPicking(c.conn, false);
+    // With images: the words and the images in the order they are in the box (`parts`), else the text alone.
+    const content = images.length ? { parts: toParts(body, images) } : { text: body };
+    // Words go as `prompt` with `if_busy: "steer"` either way: ccrpc picks prompt or steer by the state as it runs
+    // (a background task's notice may start a turn, or the turn end, just before), and runs a slash command itself.
+    const msg: Record<string, unknown> = { type: "prompt", ...content, if_busy: "steer" };
     setSending(true);
     setError(null);
     // Sent: to the end of the transcript (its placeholder, the queue, the reply), as a chat app does.
@@ -512,6 +680,32 @@ export function Composer({ c }: { c: ConnState }) {
         {c.feedbackDraft && <FeedbackDraftNotice c={c} draft={c.feedbackDraft} onError={setError} />}
         {c.picking && <RewindPickNotice c={c} />}
         {error && <ErrorNotice text={error} onClose={() => setError(null)} />}
+        {live && <ReloadNotice c={c} commands={commands} fetchedAt={dataUpdatedAt} />}
+        {view && <SlashViewDialog c={c} name={view} onClose={() => setView(null)} />}
+        {refused && (
+          <NoticeCard
+            testId="slash-refused"
+            icon={
+              refused.terminal ? <SquareTerminal size={18} strokeWidth={1.7} /> : <Info size={18} strokeWidth={1.7} />
+            }
+            title={refused.text}
+            onClose={() => setRefused(null)}
+            action={
+              refused.terminal && termAvailable && c.holderId
+                ? {
+                    label: "在终端窗口中打开",
+                    testId: "slash-open-terminal",
+                    onClick: () => {
+                      setRefused(null);
+                      void openTerminalWindow(c.holderId!, c.cwd?.split("/").pop() ?? "").catch((e: unknown) =>
+                        setError(`打开终端窗口失败：${errorText(e)}`),
+                      );
+                    },
+                  }
+                : undefined
+            }
+          />
+        )}
       </div>
       <div
         className={cn(
@@ -525,49 +719,66 @@ export function Composer({ c }: { c: ConnState }) {
             className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-lg border border-border bg-ground shadow-lg"
           >
             <ul role="listbox" aria-label="斜杠命令" className="max-h-72 overflow-y-auto py-1">
-              {matches.map((m) => (
-                <li
-                  key={m.name}
-                  role="option"
-                  aria-selected={m === picked}
-                  data-testid="slash-option"
-                  // Arrow keys move past the visible rows: keep the picked one in view.
-                  ref={
-                    m === picked
-                      ? (el) => {
-                          // Not on detaching (null, before the next pick attaches): that would drop the move.
-                          if (!el) return;
-                          if (keyMoved.current) el.scrollIntoView({ block: "nearest" });
-                          keyMoved.current = false;
-                        }
-                      : undefined
-                  }
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    complete(m);
-                  }}
-                  onMouseEnter={() => setPick(matches.indexOf(m))}
-                  className={cn(
-                    "flex cursor-default items-baseline gap-2 px-3 py-1 text-[12px]",
-                    m === picked && "bg-selection",
-                  )}
-                >
-                  <span className="shrink-0 font-mono text-accent">/{m.name}</span>
-                  <span className="min-w-0 flex-1 truncate text-secondary">{m.description}</span>
-                  {m.interactive && (
-                    <span
-                      className="shrink-0 text-[11px] text-secondary"
-                      title="会在终端里打开界面；可在请求卡片上按「关闭」退出"
-                    >
-                      打开界面
+              {matches.map((m) => {
+                const { greyed, argsOnly } = menuState(m, NATIVE_HERE);
+                return (
+                  <li
+                    key={m.name}
+                    role="option"
+                    aria-selected={m === picked}
+                    aria-disabled={greyed ? true : undefined}
+                    data-testid="slash-option"
+                    // Arrow keys move past the visible rows: keep the picked one in view.
+                    ref={
+                      m === picked
+                        ? (el) => {
+                            // Not on detaching (null, before the next pick attaches): that would drop the move.
+                            if (!el) return;
+                            if (keyMoved.current) el.scrollIntoView({ block: "nearest" });
+                            keyMoved.current = false;
+                          }
+                        : undefined
+                    }
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      if (!greyed) complete(m);
+                    }}
+                    onMouseEnter={() => !greyed && setPick(pickable.indexOf(m))}
+                    className={cn(
+                      "flex cursor-default items-baseline gap-2 px-3 py-1 text-[12px]",
+                      m === picked && "bg-selection",
+                      greyed && "opacity-50",
+                    )}
+                  >
+                    <span className={cn("shrink-0 font-mono", greyed ? "text-secondary" : "text-accent")}>
+                      /{m.name}
                     </span>
-                  )}
-                  <span className="shrink-0 text-[11px] text-secondary">{SOURCE_LABEL[m.source]}</span>
-                </li>
-              ))}
+                    {m.argumentHint && <span className="shrink-0 font-mono text-secondary">{m.argumentHint}</span>}
+                    <span className="min-w-0 flex-1 truncate text-secondary">{m.description}</span>
+                    {(greyed ?? argsOnly) && (
+                      <span data-testid="slash-option-note" className="shrink-0 text-[11px] text-secondary">
+                        {greyed ?? "需带参数"}
+                      </span>
+                    )}
+                    <span className="shrink-0 text-[11px] text-secondary">{SOURCE_LABEL[m.source]}</span>
+                  </li>
+                );
+              })}
             </ul>
-            <div className="border-t border-border px-3 py-1 text-[11px] text-secondary">
-              ↑↓ 选择 · Tab 补全 · Esc 收起
+            <div className="flex border-t border-border px-3 py-1 text-[11px] text-secondary">
+              <span className="flex-1">↑↓ 选择 · Tab 补全 · Esc 收起</span>
+              <button
+                type="button"
+                data-testid="slash-refresh"
+                title="重新读取这个 Session 的命令与 skill"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  refreshList();
+                }}
+                className="hover:text-text"
+              >
+                刷新
+              </button>
             </div>
           </div>
         )}
@@ -717,26 +928,33 @@ export function Composer({ c }: { c: ConnState }) {
               if (picked) {
                 if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                   e.preventDefault();
-                  const n = matches.length;
+                  const n = pickable.length;
                   keyMoved.current = true;
-                  setPick((matches.indexOf(picked) + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
+                  setNavigated(true);
+                  setPick((pickable.indexOf(picked) + (e.key === "ArrowDown" ? 1 : n - 1)) % n);
                   return;
                 }
                 if (
                   e.key === "Tab" ||
-                  (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && picked.name !== typed)
+                  (e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    // A command named in full (a greyed one too, not picked) is sent, or refused, as typed, unless
+                    // ↑↓ picked another.
+                    (navigated || !matches.some((m) => namedBy(m, typed))))
                 ) {
                   e.preventDefault();
                   complete(picked);
                   return;
                 }
-                if (e.key === "Escape") {
-                  // Only the list: not an abort, not closing a panel.
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setHiddenFor(text);
-                  return;
-                }
+              }
+              if (matches.length > 0 && e.key === "Escape") {
+                // Only the list: not an abort, not closing a panel.
+                e.preventDefault();
+                e.stopPropagation();
+                setHiddenFor(text);
+                return;
               }
               // ↑ on the first row while messages wait in the queue: back into the box to edit (↑ in the terminal).
               if (e.key === "ArrowUp" && !e.shiftKey && !e.metaKey && !e.altKey && !e.ctrlKey && canEditQueue) {

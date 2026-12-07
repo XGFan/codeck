@@ -7,6 +7,7 @@ import type {
   IndexStatus,
   SessionUsage,
   SlashCommand,
+  SlashView,
   Stats,
   StatsRequest,
   TimeSpan,
@@ -259,20 +260,83 @@ export function buildMockStats(req: StatsRequest): Stats {
   return { overview, daily, hourly, hourlyModels, sessions };
 }
 
-/** Completion while driving (`listSlashCommands`): a few built-in commands, a project command, a plugin skill. */
+/**
+ * A command as the Host lists it; `handling` "text" unless given (`argsHandling` as `handling`), `interactive` derived
+ * as the Host does.
+ */
+const slash = (
+  name: string,
+  description: string,
+  source: SlashCommand["source"],
+  more: Partial<SlashCommand> = {},
+): SlashCommand => {
+  const handling = more.handling ?? "text";
+  return {
+    name,
+    description,
+    argumentHint: null,
+    aliases: [],
+    source,
+    handling,
+    argsHandling: handling,
+    interactive: source === "builtin" && handling !== "text",
+    ...more,
+  };
+};
+
+/**
+ * Completion while driving (`listSlashCommands`): built-in commands CoDeck takes over, sends, or refuses (needing the
+ * terminal, or only meaning something there), a project command, a plugin skill.
+ */
 export const slashCommands: SlashCommand[] = [
-  { name: "add-dir", description: "添加工作目录", source: "builtin", interactive: false },
-  { name: "clear", description: "清空对话，开始新的 Session", source: "builtin", interactive: false },
-  { name: "compact", description: "压缩对话上下文（可附压缩说明）", source: "builtin", interactive: false },
-  { name: "cost", description: "查看用量与花费", source: "builtin", interactive: true },
-  { name: "model", description: "切换模型（带模型名时直接切换）", source: "builtin", interactive: true },
-  { name: "rename", description: "重命名 Session", source: "builtin", interactive: false },
-  { name: "release-notes", description: "查看更新说明", source: "builtin", interactive: false },
-  { name: "release", description: "按仓库的发布规则发版", source: "project", interactive: false },
-  { name: "kit:review", description: "审查改动", source: "plugin", interactive: false },
-  { name: "help", description: "帮助与命令列表", source: "builtin", interactive: true },
-  { name: "vim", description: "切换 Vim 编辑模式", source: "builtin", interactive: false },
+  slash("add-dir", "添加工作目录", "builtin", { argumentHint: "<path>" }),
+  slash("clear", "清空对话，开始新的 Session", "builtin", { aliases: ["reset", "new"] }),
+  slash("compact", "压缩对话上下文（可附压缩说明）", "builtin", {
+    argumentHint: "<optional custom summarization instructions>",
+  }),
+  slash("usage", "用量、花费与额度", "builtin", { aliases: ["cost", "stats"], handling: "native" }),
+  slash("model", "切换模型", "builtin", { argumentHint: "[model]", handling: "native" }),
+  slash("rename", "重命名 Session", "builtin", { handling: "native" }),
+  slash("release-notes", "更新说明", "builtin"),
+  slash("release", "按仓库的发布规则发版", "project"),
+  slash("kit:review", "审查改动", "plugin"),
+  slash("help", "帮助与命令列表", "builtin", { handling: "native" }),
+  slash("rewind", "回退到之前的提示词", "builtin", { aliases: ["checkpoint", "undo"], handling: "native" }),
+  slash("tasks", "后台任务", "builtin", { aliases: ["bashes"], handling: "native" }),
+  slash("plan", "计划模式", "builtin", { argumentHint: "[open|<description>]", handling: "native" }),
+  slash("config", "打开设置", "builtin", { aliases: ["settings"], handling: "terminal" }),
+  slash("fast", "快速模式", "builtin", { argumentHint: "[on|off]", handling: "terminal", argsHandling: "text" }),
+  slash("theme", "终端主题", "builtin", { handling: "terminalOnly" }),
+  slash("vim", "切换 Vim 编辑模式", "builtin"),
+  slash("status", "版本、账户与 Session 状态", "builtin", { handling: "view" }),
+  slash("hooks", "Hook 配置", "builtin", { handling: "view" }),
+  slash("export", "导出对话", "builtin", { argumentHint: "[filename]", handling: "view", argsHandling: "text" }),
 ];
+
+/** What `slashView` shows: the account for `/status`, two hooks; no permission rules. */
+export const slashViews: Record<string, SlashView> = {
+  status: {
+    sections: [
+      {
+        title: "Session",
+        rows: [
+          { label: "Version", value: "2.1.337", note: null },
+          { label: "Login method", value: "Claude Max account", note: null },
+        ],
+      },
+    ],
+  },
+  hooks: {
+    sections: [
+      { title: "PreToolUse", rows: [{ label: "Bash", value: "~/.claude/hooks/guard.sh", note: "User settings" }] },
+      { title: "Stop", rows: [{ label: "", value: "notify.sh", note: "kit@kit" }] },
+    ],
+  },
+  permissions: { sections: [] },
+  skills: {
+    sections: [{ title: "Skills", rows: [{ label: "release", value: "按仓库的发布规则发版", note: "project" }] }],
+  },
+};
 
 /** The paths `completePaths` knows (`/add-dir` and `@` completion), as on a disk: a directory ends in `/`. */
 const mockPaths = [

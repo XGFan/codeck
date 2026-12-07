@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { SlashCommand } from "@/ipc/bindings";
-import { applyPath, commandOf, matchCommands, pathAt, typedCommand } from "./slash";
+import { applyPath, commandOf, matchCommands, menuState, pathAt, slashAction, typedCommand } from "./slash";
 
-const cmd = (name: string, source: SlashCommand["source"] = "builtin"): SlashCommand => ({
+const cmd = (
+  name: string,
+  source: SlashCommand["source"] = "builtin",
+  more: Partial<SlashCommand> = {},
+): SlashCommand => ({
   name,
   description: null,
+  argumentHint: null,
+  aliases: [],
   source,
+  handling: "text",
+  // As the Host has it: taken with arguments as without, unless said otherwise.
+  argsHandling: more.handling ?? "text",
   interactive: false,
+  ...more,
 });
 const LIST = [
   cmd("clear"),
@@ -56,6 +66,75 @@ describe("commandOf", () => {
     // Only a plugin's: a project command in a folder keeps its full name.
     expect(commandOf("/test", LIST)).toBeNull();
     expect(commandOf("autopilot", LIST)).toBeNull();
+  });
+});
+
+describe("aliases", () => {
+  const list = [cmd("usage", "builtin", { aliases: ["cost", "stats"] }), cmd("compact")];
+  it("find and name a command as its name does", () => {
+    expect(matchCommands(list, "cos").map((c) => c.name)).toEqual(["usage"]);
+    expect(matchCommands(list, "co").map((c) => c.name)).toEqual(["usage", "compact"]);
+    expect(commandOf("/stats", list)?.name).toBe("usage");
+  });
+});
+
+describe("slashAction / menuState", () => {
+  const natives = new Set(["model", "rewind"]);
+  const list = [
+    cmd("model", "builtin", { handling: "native" }),
+    cmd("rewind", "builtin", { aliases: ["undo"], handling: "native" }),
+    cmd("usage", "builtin", { handling: "native" }),
+    cmd("config", "builtin", { handling: "terminal" }),
+    cmd("skills", "builtin", { handling: "view" }),
+    cmd("theme", "builtin", { handling: "terminalOnly" }),
+    cmd("fast", "builtin", { handling: "terminal", argsHandling: "text" }),
+    cmd("add-dir"),
+    cmd("compact"),
+  ];
+  const act = (body: string, idle = true) => slashAction(body, list, natives, idle);
+
+  it("CoDeck takes over its commands, by an alias too, with the arguments", () => {
+    expect(act("/model opus")).toEqual({ kind: "native", name: "model", args: "opus" });
+    expect(act("/undo")).toEqual({ kind: "native", name: "rewind", args: "" });
+  });
+
+  it("refuses what needs the terminal, and what CoDeck has no screen for here", () => {
+    expect(act("/config")).toEqual({ kind: "blocked", text: "/config 需要在终端里操作", terminal: true });
+    expect(act("/skills")).toEqual({ kind: "blocked", text: "/skills 需要在终端里操作", terminal: true });
+    // A view CoDeck has here is its own.
+    expect(slashAction("/skills", list, new Set(["skills"]), true)).toEqual({
+      kind: "native",
+      name: "skills",
+      args: "",
+    });
+    expect(act("/theme")).toEqual({ kind: "blocked", text: "/theme 只对终端有效", terminal: false });
+    expect(act("/usage")).toEqual({ kind: "blocked", text: "/usage 仅桌面端支持", terminal: false });
+  });
+
+  it("with arguments a command may be sent where it alone is refused", () => {
+    expect(act("/fast")).toMatchObject({ kind: "blocked", terminal: true });
+    expect(act("/fast on")).toEqual({ kind: "send" });
+  });
+
+  it("sends the rest; /add-dir only while idle", () => {
+    expect(act("/compact", false)).toEqual({ kind: "send" });
+    expect(act("/unknown")).toEqual({ kind: "send" });
+    expect(act("hello")).toEqual({ kind: "send" });
+    expect(act("/add-dir ../x")).toEqual({ kind: "send" });
+    expect(act("/add-dir ../x", false)).toEqual({ kind: "blocked", text: "/add-dir 等空闲时再发", terminal: false });
+  });
+
+  it("the list greys what cannot be sent at all, and notes what needs arguments", () => {
+    const state = (name: string) =>
+      menuState(
+        list.find((c) => c.name === name)!,
+        natives,
+      );
+    expect(state("config")).toEqual({ greyed: "需在终端", argsOnly: false });
+    expect(state("theme")).toEqual({ greyed: "只对终端", argsOnly: false });
+    expect(state("usage")).toEqual({ greyed: "仅桌面端", argsOnly: false });
+    expect(state("fast")).toEqual({ greyed: null, argsOnly: true });
+    expect(state("model")).toEqual({ greyed: null, argsOnly: false });
   });
 });
 

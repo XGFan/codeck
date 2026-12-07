@@ -21,6 +21,7 @@ import type {
   SessionsChanged,
   SessionSummary,
   SidebarProject,
+  SlashCommand,
   SnippetPart,
   Stats,
   StatsRequest,
@@ -42,6 +43,7 @@ import {
   diagnostics,
   indexStatus as indexStatusSeed,
   slashCommands,
+  slashViews,
   completeMockPaths,
 } from "@/mocks/data/misc";
 import { parseQuery } from "@/features/search/match";
@@ -84,6 +86,8 @@ declare global {
       /** Holds `getStats` responses pending until `releaseStats()` (or `holdStats(false)`) for placeholder E2E tests. */
       holdStats(on: boolean): void;
       releaseStats(): void;
+      /** `listSlashCommands` from now on gives `f` of the usual list (a claude with other commands). */
+      editSlashCommands(f: (list: SlashCommand[]) => SlashCommand[]): void;
     };
   }
 }
@@ -620,9 +624,13 @@ export function createMockApi(): Api {
     while (statsWaiters.length > 0) statsWaiters.shift()!();
   };
 
+  let slashList = slashCommands;
   const calls: NonNullable<Window["__cvCalls"]> = [];
   window.__cvCalls = calls;
   window.__cvMock = {
+    editSlashCommands(f) {
+      slashList = f(slashCommands);
+    },
     emit(eventName, payload) {
       const name = normalizeEventName(eventName);
       if (name === "indexStatus") currentIndexStatus = payload as IndexStatus;
@@ -764,7 +772,9 @@ export function createMockApi(): Api {
           })
         : later(() => getStats(req)),
     getDiagnostics: () => later(() => diagnostics),
-    listSlashCommands: () => later(() => slashCommands),
+    listSlashCommands: () => later(() => slashList),
+    slashView: (_cwd, name) => later(() => slashViews[name] ?? { sections: [] }),
+    exportMarkdown: (sessionId) => later(() => `## 你\n\n（${sessionId} 的对话）\n`),
     completePaths: (cwd, partial, files) => later(() => completeMockPaths(cwd, partial, files)),
     onIndexStatus: (cb) => subscribe("indexStatus", cb),
     onSessionsChanged: (cb) => subscribe<SessionsChanged>("sessionsChanged", cb),

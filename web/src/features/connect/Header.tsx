@@ -19,6 +19,7 @@ import { useUi } from "@/state/ui";
 import type { ConnState } from "./state/conn";
 import type { ModelInfo } from "@/ipc/protocol/ccrpc";
 import { ModelPicker } from "./Model";
+import { useOpened, useOpening } from "./composer/native";
 import { resumeOffer } from "./state/resume";
 import { connFor, errorKey, holderConnected, isLive, lsEntryFor, useConnect } from "./state/store";
 
@@ -30,6 +31,9 @@ const MODES: { id: string; label: string }[] = [
 ];
 /** Shown, never offered: claude started with bypass permissions allowed, and ccrpc's `set_mode` passes it by. */
 const BYPASS_LABEL = "跳过审批";
+/** A permission mode as the mode menu names it. */
+export const modeLabel = (id: string | null) =>
+  MODES.find((m) => m.id === id)?.label ?? (id === "bypass" ? BYPASS_LABEL : (id ?? "未记录"));
 /** The modes that let tools run unasked: in the warning color. */
 const RISKY = new Set(["auto", "bypass"]);
 
@@ -252,6 +256,17 @@ function ConnectClose({ c }: { c: ConnState }) {
       setConfirming(true);
     }
   };
+  // `/exit` typed: as a click here.
+  const asked = useOpened(c.conn, "close");
+  const take = useOpening((s) => s.take);
+  useEffect(() => {
+    if (!asked) return;
+    take();
+    if (busy || running > 0) setConfirming(true);
+    else void go(false);
+    // Once per ask.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asked]);
   const ends = [busy && "中止本轮", running > 0 ? `停掉 ${running} 个后台任务` : tasksRan && "停掉后台任务"]
     .filter(Boolean)
     .join("、");

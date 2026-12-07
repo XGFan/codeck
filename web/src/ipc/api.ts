@@ -31,6 +31,7 @@ import type {
   SessionsChanged,
   SessionSummary,
   SlashCommand,
+  SlashView,
   Stats,
   StatsRequest,
   ToolDetail,
@@ -71,7 +72,12 @@ export interface Api {
   getStats(req: StatsRequest): Promise<Stats>;
   getDiagnostics(): Promise<Diagnostics>;
   /** Slash commands for completion while connected to a Session started in `cwd`. */
-  listSlashCommands(cwd: string | null): Promise<SlashCommand[]>;
+  /** `refresh`: ask claude again even when the Host's list is recent. */
+  listSlashCommands(cwd: string | null, refresh?: boolean): Promise<SlashCommand[]>;
+  /** A read-only view of a built-in command's panel (`status`, `hooks`, `permissions`, `skills`). */
+  slashView(cwd: string | null, name: string): Promise<SlashView>;
+  /** A Session's conversation as Markdown (`/export`). */
+  exportMarkdown(sessionId: string): Promise<string>;
   /** Paths to complete `partial` with in a Session started in `cwd`: directories (`/add-dir`), or `files` too (`@`). */
   completePaths(cwd: string | null, partial: string, files: boolean): Promise<string[]>;
 

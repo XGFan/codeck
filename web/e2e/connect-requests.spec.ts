@@ -403,6 +403,8 @@ test("认不出的界面：「在终端窗口中处理」打开这个 Pane 的�
   page,
 }) => {
   await page.goto("/");
+  // A claude whose `/cost` CoDeck does not know of (it is sent, and opens its panel), as a newer claude's might be.
+  await page.evaluate(() => window.__cvMock!.editSlashCommands((l) => l.filter((c) => c.name !== "usage")));
   await page.locator('[data-testid=session-row][data-session-id="c1a70000-0000-4000-8000-0000000000c1"]').click();
   await pick(page, "connect-button");
   await expect(state(page)).toContainText("空闲");

@@ -575,6 +575,15 @@ function synth(id: string, c: Conn, msg: Record<string, unknown>) {
       if (/^\/exit(\s|$)/.test(text)) sessionEnds(id);
       return;
     }
+    // Shift+Tab to a mode: said at once.
+    case "set_mode":
+      respond(id, msg, {});
+      later(() => emit(id, { type: "session_info", ...c.info, mode: String(msg.mode) } as unknown as InMsg));
+      return;
+    // `/reload-skills`, `/reload-plugins` (the Reload notice): run, nothing to show.
+    case "slash":
+      if (c.state && (c.state as { state?: string }).state !== "idle") return respond(id, msg, null, "not_idle");
+      return respond(id, msg, {});
     // `/rename`, answered once the transcript has the title.
     case "rename":
       if (c.state && (c.state as { state?: string }).state !== "idle") return respond(id, msg, null, "not_idle");

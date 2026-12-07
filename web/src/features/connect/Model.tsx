@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -16,6 +16,7 @@ import { isComposingKey } from "@/lib/hotkeys";
 import type { ConnState } from "./state/conn";
 import type { ModelInfo } from "@/ipc/protocol/ccrpc";
 import { errorKey, isLive, useConnect } from "./state/store";
+import { useOpened, useOpening } from "./composer/native";
 
 const FAMILIES = ["opus", "fable", "sonnet", "haiku"] as const;
 
@@ -59,6 +60,14 @@ export function ModelPicker({ c }: { c: ConnState }) {
   const [other, setOther] = useState("");
   const [open, setOpen] = useState(false);
   const idle = isLive(c) && c.state === "idle";
+  // `/model`, `/effort` typed: this menu.
+  const asked = useOpened(c.conn, "model");
+  const take = useOpening((s) => s.take);
+  useEffect(() => {
+    if (!asked) return;
+    take();
+    if (idle) setOpen(true);
+  }, [asked, idle, take]);
   const family = modelFamily(c.model);
   const run = async (msg: Record<string, unknown>, what: string) => {
     setOpen(false);
