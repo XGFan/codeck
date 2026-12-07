@@ -244,6 +244,68 @@ fn project_filter_tool_inputs_and_grouping_limits() {
 }
 
 #[test]
+fn capped_search_keeps_exact_totals_and_breaks_timestamp_ties() {
+    let env = indexed(&["basic", "branch"]);
+    let db = env.db();
+    for (sid, node, ts) in [
+        (ids::BASIC, "old", Some(-10)),
+        (ids::BASIC, "null", None),
+        (ids::BASIC, "tie-first", Some(100)),
+        (ids::BASIC, "tie-second", Some(100)),
+        (ids::BRANCH, "other-session", Some(100)),
+    ] {
+        db.execute(
+            "INSERT INTO msg_text(file_id, session_id, node_uuid, block_idx, role, ts_ms, body)
+             VALUES ((SELECT id FROM files WHERE session_id=?1 LIMIT 1), ?1, ?2, 0, 0, ?3, 'synthrank body')",
+            rusqlite::params![sid, node, ts],
+        ).unwrap();
+    }
+    for force_like in [false, true] {
+        let request = SearchRequest {
+            max_sessions: 2,
+            hits_per_session: 3,
+            ..req("synthrank")
+        };
+        let r = fts::run(&db, &request, force_like).unwrap();
+        assert_eq!((r.total_sessions, r.total_hits), (2, 5));
+        let mut order = [ids::BASIC, ids::BRANCH];
+        order.sort_unstable();
+        assert_eq!(
+            r.groups
+                .iter()
+                .map(|g| g.session.id.as_str())
+                .collect::<Vec<_>>(),
+            order
+        );
+        let group = r
+            .groups
+            .iter()
+            .find(|g| g.session.id == ids::BASIC)
+            .unwrap();
+        assert_eq!(group.hit_count, 4);
+        assert_eq!(
+            group
+                .hits
+                .iter()
+                .map(|h| h.node_id.as_str())
+                .collect::<Vec<_>>(),
+            ["tie-second", "tie-first", "null"]
+        );
+
+        let request = SearchRequest {
+            max_sessions: 1,
+            hits_per_session: 1,
+            ..request
+        };
+        let r = fts::run(&db, &request, force_like).unwrap();
+        assert_eq!((r.total_sessions, r.total_hits), (2, 5));
+        assert_eq!(r.groups.len(), 1);
+        assert_eq!(r.groups[0].session.id, order[0]);
+        assert_eq!(r.groups[0].hits.len(), 1);
+    }
+}
+
+#[test]
 fn subagent_hit_carries_agent_and_jumps_into_scope() {
     let env = indexed(&["subagents"]);
     let agent_file = env.file(&format!(

@@ -128,11 +128,10 @@ fn scan_claude_sessions_into(
                 out.sidecars.extend(listing.sidecars);
             }
             let main = dir.join(format!("{sid}.jsonl"));
-            let Ok(md) = fs::metadata(&main) else {
+            let Ok((real, md)) = project_entry(main) else {
                 continue;
             };
             if md.is_file() && seen_files.insert((md.dev(), md.ino())) {
-                let real = fs::canonicalize(&main).unwrap_or(main);
                 out.files.push(scanned(
                     real,
                     &md,
@@ -163,6 +162,18 @@ fn project_dirs(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Entries directly below a canonical Project directory already have canonical paths unless
+/// that final component is a symlink. Follow links as before, including inode deduplication.
+fn project_entry(path: PathBuf) -> std::io::Result<(PathBuf, Metadata)> {
+    let md = fs::symlink_metadata(&path)?;
+    if md.file_type().is_symlink() {
+        let md = fs::metadata(&path)?;
+        Ok((fs::canonicalize(&path).unwrap_or(path), md))
+    } else {
+        Ok((path, md))
+    }
+}
+
 fn scan_project_dir(dir: &Path, seen: &mut HashSet<(u64, u64)>, out: &mut ScanResult) {
     let Ok(entries) = read_dir_sorted(dir) else {
         return;
@@ -171,7 +182,7 @@ fn scan_project_dir(dir: &Path, seen: &mut HashSet<(u64, u64)>, out: &mut ScanRe
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Ok(md) = fs::metadata(&path) else {
+        let Ok((real, md)) = project_entry(path.clone()) else {
             continue;
         };
         if md.is_file() {
@@ -181,7 +192,6 @@ fn scan_project_dir(dir: &Path, seen: &mut HashSet<(u64, u64)>, out: &mut ScanRe
             if !seen.insert((md.dev(), md.ino())) {
                 continue;
             }
-            let real = fs::canonicalize(&path).unwrap_or(path.clone());
             out.files.push(scanned(
                 real,
                 &md,
@@ -481,6 +491,38 @@ mod tests {
         );
         assert!(r.files.iter().all(|f| f.session_id == "s1"));
         assert_eq!(r.sidecars.len(), 3);
+    }
+
+    #[test]
+    fn direct_entries_and_linked_main_files_keep_canonical_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        let a = projects.join("-a");
+        let b = projects.join("-b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let linked = tmp.path().join("external.jsonl");
+        fs::write(&linked, "{}\n").unwrap();
+        std::os::unix::fs::symlink(&linked, a.join("linked.jsonl")).unwrap();
+        std::os::unix::fs::symlink(&linked, b.join("linked.jsonl")).unwrap();
+        let direct = a.join("direct.jsonl");
+        fs::write(&direct, "{}\n").unwrap();
+        let expected = [
+            direct.canonicalize().unwrap(),
+            linked.canonicalize().unwrap(),
+        ];
+        for scan in [
+            scan_root(tmp.path()),
+            scan_sessions(
+                tmp.path(),
+                &BTreeSet::from(["direct".into(), "linked".into()]),
+            ),
+        ] {
+            assert_eq!(
+                scan.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
+                expected.iter().collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

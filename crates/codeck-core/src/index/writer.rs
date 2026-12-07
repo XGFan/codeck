@@ -915,21 +915,33 @@ pub fn write_on_main_line(
     session_id: &str,
     main_set: &HashSet<String>,
 ) -> CoreResult<()> {
-    conn.execute_batch(
-        "CREATE TEMP TABLE IF NOT EXISTS temp_main(uuid TEXT PRIMARY KEY); DELETE FROM temp_main;",
-    )?;
-    let mut st = conn.prepare_cached("INSERT OR IGNORE INTO temp_main(uuid) VALUES (?1)")?;
-    for u in main_set {
-        st.execute([u])?;
+    // The Main Line is already a Rust hash set. Read only the index metadata and update
+    // transitions, rather than building a new SQL index of every Main Line UUID on every write.
+    let mut changed = Vec::new();
+    {
+        let mut query = conn.prepare_cached(
+            "SELECT id, node_uuid, coalesce(agent_id, '') != '', on_main_line
+             FROM msg_text WHERE session_id=?1",
+        )?;
+        let mut rows = query.query([session_id])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let uuid_val = row.get_ref(1)?;
+            let uuid = uuid_val.as_str().map_err(|_| {
+                rusqlite::Error::InvalidColumnType(1, "node_uuid".into(), uuid_val.data_type())
+            })?;
+            let agent: bool = row.get(2)?;
+            let was: i64 = row.get(3)?;
+            let flag = i64::from(agent || main_set.contains(uuid));
+            if was != flag {
+                changed.push((id, flag));
+            }
+        }
     }
-    // Only rows whose flag changes are written.
-    let flag = "(coalesce(agent_id, '') != '' OR node_uuid IN (SELECT uuid FROM temp_main))";
-    conn.prepare_cached(&format!(
-        "UPDATE msg_text SET on_main_line = {flag}
-         WHERE session_id=?1 AND on_main_line IS NOT {flag}"
-    ))?
-    .execute([session_id])?;
-    conn.execute("DELETE FROM temp_main", [])?;
+    let mut update = conn.prepare_cached("UPDATE msg_text SET on_main_line=?2 WHERE id=?1")?;
+    for (id, flag) in changed {
+        update.execute(params![id, flag])?;
+    }
     Ok(())
 }
 

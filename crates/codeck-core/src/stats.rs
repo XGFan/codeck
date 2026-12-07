@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, params_from_iter, types::ValueRef};
 
 use crate::error::CoreResult;
 use crate::index::schema::MSG_ASSISTANT;
@@ -87,6 +87,14 @@ impl TokenAgg {
     }
 }
 
+fn add_model(models: &mut BTreeMap<String, TokenAgg>, model: &str, tok: [f64; 4], cost: f64) {
+    match models.get_mut(model) {
+        Some(a) => a,
+        None => models.entry(model.to_owned()).or_default(),
+    }
+    .add(tok, cost);
+}
+
 struct SessionRow {
     title: String,
     is_empty: bool,
@@ -136,7 +144,7 @@ pub fn compute(conn: &Connection, r: &StatsRequest) -> CoreResult<Stats> {
     let mut cost = 0f64;
     let mut unpriced = 0u32;
     let mut requests = 0u32;
-    let mut daily: BTreeMap<(NaiveDate, String), TokenAgg> = BTreeMap::new();
+    let mut daily: BTreeMap<NaiveDate, BTreeMap<String, TokenAgg>> = BTreeMap::new();
     let mut hourly_counts: BTreeMap<NaiveDateTime, (u32, f64)> = BTreeMap::new();
     let mut hourly_models_map: BTreeMap<NaiveDateTime, BTreeMap<String, TokenAgg>> =
         BTreeMap::new();
@@ -184,10 +192,12 @@ pub fn compute(conn: &Connection, r: &StatsRequest) -> CoreResult<Stats> {
             }
             let added_cost = msg_cost.unwrap_or(0.0);
             let day = t.date();
-            let model = row
-                .get::<_, Option<String>>(2)?
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| UNKNOWN.to_owned());
+            let model = match row.get_ref(2)? {
+                ValueRef::Null | ValueRef::Text(b"") => UNKNOWN,
+                v => v.as_str().map_err(|_| {
+                    rusqlite::Error::InvalidColumnType(2, "model".into(), v.data_type())
+                })?,
+            };
 
             if want_hourly {
                 let hour = floor_hour(t);
@@ -196,14 +206,17 @@ pub fn compute(conn: &Connection, r: &StatsRequest) -> CoreResult<Stats> {
                 h.1 += added_cost;
 
                 if want_single_day {
-                    hourly_models_map
-                        .entry(hour)
-                        .or_default()
-                        .entry(model.clone())
-                        .or_default()
-                        .add(tok, added_cost);
+                    add_model(
+                        hourly_models_map.entry(hour).or_default(),
+                        model,
+                        tok,
+                        added_cost,
+                    );
                     if let Some(owner) = visible_owner(&sessions_meta, sid) {
-                        let s = session_aggs.entry(owner.to_owned()).or_default();
+                        let s = match session_aggs.get_mut(owner) {
+                            Some(s) => s,
+                            None => session_aggs.entry(owner.to_owned()).or_default(),
+                        };
                         s.cost += added_cost;
                         s.requests += 1;
                         s.timestamps.push(ts_ms);
@@ -211,7 +224,7 @@ pub fn compute(conn: &Connection, r: &StatsRequest) -> CoreResult<Stats> {
                 }
             }
 
-            daily.entry((day, model)).or_default().add(tok, added_cost);
+            add_model(daily.entry(day).or_default(), model, tok, added_cost);
         }
     }
 
@@ -224,15 +237,18 @@ pub fn compute(conn: &Connection, r: &StatsRequest) -> CoreResult<Stats> {
         },
         daily: daily
             .into_iter()
-            .map(|((day, model), a)| DailyModelTokens {
-                day: day.to_string(),
-                model,
-                input: a.tokens[0],
-                output: a.tokens[1],
-                cache_read: a.tokens[2],
-                cache_creation: a.tokens[3],
-                cost: a.cost,
-                requests: a.requests,
+            .flat_map(|(day, models)| {
+                let day = day.to_string();
+                models.into_iter().map(move |(model, a)| DailyModelTokens {
+                    day: day.clone(),
+                    model,
+                    input: a.tokens[0],
+                    output: a.tokens[1],
+                    cache_read: a.tokens[2],
+                    cache_creation: a.tokens[3],
+                    cost: a.cost,
+                    requests: a.requests,
+                })
             })
             .collect(),
         hourly: build_hourly(&hourly_counts, hourly_span),

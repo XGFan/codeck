@@ -15,7 +15,9 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 use crate::events::{EventSink, HostEvent};
 use crate::worker::{Job, JobSender};
 
-const DEBOUNCE: Duration = Duration::from_millis(400);
+// Keep burst coalescing, but don't make the visible Transcript wait half a second on a lone write.
+const PROJECT_DEBOUNCE: Duration = Duration::from_millis(100);
+const WORKER_DEBOUNCE: Duration = Duration::from_millis(400);
 /// How often codex's recent rollouts are checked (see [`follow_workers`]).
 const CODEX_POLL: Duration = Duration::from_secs(1);
 
@@ -209,8 +211,10 @@ pub fn external_links(root: &Path) -> Vec<(PathBuf, PathBuf)> {
 pub fn start(root: &Path, jobs: JobSender) -> Option<Watcher> {
     let links = external_links(root);
     let mapper = PathMapper::new(root, links.clone());
-    let mut debouncer =
-        match new_debouncer(DEBOUNCE, None, move |res: DebounceEventResult| match res {
+    let mut debouncer = match new_debouncer(
+        PROJECT_DEBOUNCE,
+        None,
+        move |res: DebounceEventResult| match res {
             Ok(events) => {
                 let mapper = &mapper;
                 let mut out: Vec<PathBuf> = events
@@ -244,13 +248,14 @@ pub fn start(root: &Path, jobs: JobSender) -> Option<Watcher> {
                 // Rescan.
                 jobs.send(Job::Rescan);
             }
-        }) {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!("cannot create watcher: {e}");
-                return None;
-            }
-        };
+        },
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("cannot create watcher: {e}");
+            return None;
+        }
+    };
     let mut watched = 0;
     let mut dirs: Vec<(PathBuf, RecursiveMode)> = vec![
         (paths::projects_dir(root), RecursiveMode::Recursive),
@@ -291,8 +296,10 @@ pub fn start_workers(roots: &WorkerRoots, sink: EventSink) -> Option<Watcher> {
         return None;
     }
     let mapper = WorkerMapper::new(roots);
-    let mut debouncer =
-        match new_debouncer(DEBOUNCE, None, move |res: DebounceEventResult| match res {
+    let mut debouncer = match new_debouncer(
+        WORKER_DEBOUNCE,
+        None,
+        move |res: DebounceEventResult| match res {
             Ok(events) => {
                 let mut ids: Vec<String> = events
                     .iter()
@@ -311,13 +318,14 @@ pub fn start_workers(roots: &WorkerRoots, sink: EventSink) -> Option<Watcher> {
                     tracing::warn!("Worker file watcher error: {e}");
                 }
             }
-        }) {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::warn!("cannot create the Worker file watcher: {e}");
-                return None;
-            }
-        };
+        },
+    ) {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!("cannot create the Worker file watcher: {e}");
+            return None;
+        }
+    };
     let mut watched = 0;
     for dir in dirs {
         match debouncer.watch(&dir, RecursiveMode::Recursive) {

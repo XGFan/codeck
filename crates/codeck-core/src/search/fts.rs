@@ -13,7 +13,8 @@
 //! - `SearchHit.node_id` is the entry uuid of the indexed fragment; `resolve_jump` maps it to the
 //!   display node (a merged assistant message's first fragment).
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::time::Instant;
 
 use rusqlite::types::Value;
@@ -21,7 +22,7 @@ use rusqlite::{Connection, params_from_iter};
 
 use super::query::{fts_phrase, is_fts_term, parse_query};
 use super::snippet::{self, HIT_END, HIT_START};
-use crate::error::CoreResult;
+use crate::error::{CoreError, CoreResult};
 use crate::index::reader;
 use crate::model::{SearchGroup, SearchHit, SearchMode, SearchRequest, SearchResponse, SearchRole};
 
@@ -108,36 +109,62 @@ pub fn run(conn: &Connection, r: &SearchRequest, force_like: bool) -> CoreResult
     if let Some(p) = &r.project_id {
         conds.push(reader::project_match(std::slice::from_ref(p), &mut args));
     }
-    let max_sessions = nonzero(r.max_sessions, DEFAULT_MAX_SESSIONS);
-    let per_session = nonzero(r.hits_per_session, DEFAULT_HITS_PER_SESSION);
-    args.push(Value::Integer(i64::from(max_sessions)));
-    args.push(Value::Integer(i64::from(per_session)));
+    let max_sessions = nonzero(r.max_sessions, DEFAULT_MAX_SESSIONS) as usize;
+    let per_session = nonzero(r.hits_per_session, DEFAULT_HITS_PER_SESSION) as usize;
     let sql = format!(
-        "WITH h AS MATERIALIZED (
-            SELECT t.id, t.session_id, coalesce(t.ts_ms, 0) AS ts
-            FROM {from} JOIN sessions s ON s.id = t.session_id AND s.is_empty = 0 AND s.superseded = 0
-            WHERE {conds}),
-         g AS MATERIALIZED (SELECT session_id, max(ts) AS last, count(*) AS n FROM h GROUP BY session_id),
-         top AS (SELECT session_id, last, n FROM g ORDER BY last DESC, session_id LIMIT ?),
-         ranked AS (SELECT h.id, h.session_id, h.ts,
-            row_number() OVER (PARTITION BY h.session_id ORDER BY h.ts DESC, h.id DESC) AS rn
-            FROM h JOIN top USING (session_id))
-         SELECT ranked.id, ranked.session_id, top.n,
-            (SELECT count(*) FROM g), (SELECT coalesce(sum(n), 0) FROM g)
-         FROM ranked JOIN top USING (session_id)
-         WHERE rn <= ?
-         ORDER BY top.last DESC, top.session_id, ranked.ts DESC, ranked.id DESC",
+        "SELECT t.id, t.session_id, coalesce(t.ts_ms, 0)
+         FROM {from} JOIN sessions s ON s.id = t.session_id AND s.is_empty = 0 AND s.superseded = 0
+         WHERE {conds}",
         conds = conds.join(" AND ")
     );
-    // (row id, session id, session hit count) in output order.
-    let mut picked: Vec<(i64, String, u32)> = Vec::new();
+    // A single pass over matching rows, retaining only each Session's newest hits. Avoid SQLite
+    // materializing all hits again for grouping and window ranking; bodies are still fetched only
+    // for the final output.
+    #[derive(Default)]
+    struct Recent {
+        hits: BinaryHeap<Reverse<(i64, i64)>>,
+        count: u64,
+        last: Option<i64>,
+    }
+    let mut groups: HashMap<String, Recent> = HashMap::new();
+    let mut total = 0u64;
     {
         let mut st = conn.prepare(&sql)?;
         let mut rows = st.query(params_from_iter(args))?;
         while let Some(row) = rows.next()? {
-            resp.total_sessions = row.get(3)?;
-            resp.total_hits = row.get(4)?;
-            picked.push((row.get(0)?, row.get(1)?, row.get(2)?));
+            let id = row.get(0)?;
+            let sid_ref = row.get_ref(1)?;
+            let sid = sid_ref.as_str().map_err(|_| {
+                rusqlite::Error::InvalidColumnType(1, "session_id".into(), sid_ref.data_type())
+            })?;
+            let ts = row.get(2)?;
+            let group = match groups.get_mut(sid) {
+                Some(group) => group,
+                None => groups.entry(sid.to_owned()).or_default(),
+            };
+            group.last = Some(group.last.map_or(ts, |old| old.max(ts)));
+            group.count += 1;
+            total += 1;
+            if group.hits.len() < per_session {
+                group.hits.push(Reverse((ts, id)));
+            } else if let Some(mut smallest) = group.hits.peek_mut()
+                && (ts, id) > smallest.0
+            {
+                *smallest = Reverse((ts, id));
+            }
+        }
+    }
+    let count = |n: u64| u32::try_from(n).map_err(|_| CoreError::Internal("搜索结果过多".into()));
+    resp.total_sessions = count(groups.len() as u64)?;
+    resp.total_hits = count(total)?;
+    let mut ranked: Vec<_> = groups.into_iter().collect();
+    ranked.sort_unstable_by(|a, b| b.1.last.cmp(&a.1.last).then_with(|| a.0.cmp(&b.0)));
+    let mut picked = Vec::new();
+    for (sid, group) in ranked.into_iter().take(max_sessions) {
+        let n = count(group.count)?;
+        // Reverse makes the ascending heap sort return (timestamp, row id) in descending order.
+        for Reverse((_, id)) in group.hits.into_sorted_vec() {
+            picked.push((id, sid.clone(), n));
         }
     }
     if picked.is_empty() {

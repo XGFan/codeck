@@ -99,12 +99,16 @@ pub fn session_files(conn: &Connection, session_id: &str) -> CoreResult<Vec<File
 /// them, most recently active first.
 pub fn list_projects(conn: &Connection) -> CoreResult<Vec<ProjectSummary>> {
     let mut st = conn.prepare(
-        "WITH rel AS (SELECT id AS session_id, project_id FROM sessions
-                UNION SELECT session_id, project_id FROM session_projects)
-         SELECT p.id, p.path, p.display_name, p.missing, count(s.id), max(s.last_active_ms)
+        "WITH rel AS (
+            SELECT project_id, last_active_ms FROM sessions WHERE is_empty = 0 AND superseded = 0
+            UNION ALL
+            SELECT sp.project_id, s.last_active_ms FROM session_projects sp
+            JOIN sessions s ON s.id = sp.session_id AND s.is_empty = 0 AND s.superseded = 0
+            WHERE sp.project_id != s.project_id
+         )
+         SELECT p.id, p.path, p.display_name, p.missing, count(*), max(rel.last_active_ms)
          FROM projects p JOIN rel ON rel.project_id = p.id
-            JOIN sessions s ON s.id = rel.session_id AND s.is_empty = 0 AND s.superseded = 0
-         GROUP BY p.id ORDER BY max(s.last_active_ms) DESC, p.id",
+         GROUP BY p.id ORDER BY max(rel.last_active_ms) DESC, p.id",
     )?;
     let rows = st.query_map([], |r| {
         Ok(ProjectSummary {
