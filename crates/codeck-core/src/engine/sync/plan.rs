@@ -9,9 +9,8 @@ use crate::index::reader::FileRecord;
 use crate::model::FileRole;
 use crate::scan::{ScanResult, ScannedFile, SidecarFile};
 
-/// Bytes parsed per transaction, limiting buffers and parsed entries during a cold scan.
-/// A single large Session still runs alone, without truncating any input.
-const BATCH_BYTES: u64 = 96 << 20;
+/// Bytes parsed per write transaction during a sync.
+const BATCH_BYTES: u64 = 256 << 20;
 
 // -------------------------------------------------------------------- sync planning
 
