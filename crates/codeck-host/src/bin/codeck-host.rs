@@ -337,8 +337,35 @@ fn main() {
         Command::Pair { state_dir } => run_pair(resolve_state_dir(state_dir)),
         Command::Devices { state_dir } => run_devices(resolve_state_dir(state_dir)),
         Command::Unpair { id, state_dir } => run_unpair(resolve_state_dir(state_dir), id),
-        Command::Daemon(args) => run_daemon(args),
+        Command::Daemon(args) => {
+            without_malloc_large_cache();
+            run_daemon(args)
+        }
     }
+}
+
+/// macOS malloc keeps the large blocks the Host frees (parsing big Sessions, the first index) and counts them as its
+/// memory: about 800 MB against some 60 MB in use. `MallocLargeCache=0` turns that off but is read only when the
+/// process starts, so the daemon starts over once with it; the tools it runs (ccrpc, and claude through it) do not
+/// inherit it. The app sets it in Info.plist instead.
+fn without_malloc_large_cache() {
+    const VAR: &str = "MallocLargeCache";
+    #[cfg(target_os = "macos")]
+    if std::env::var_os(VAR).is_none()
+        && let Ok(exe) = std::env::current_exe()
+    {
+        use std::os::unix::process::CommandExt;
+        let mut args = std::env::args_os();
+        let mut cmd = std::process::Command::new(exe);
+        if let Some(arg0) = args.next() {
+            cmd.arg0(arg0);
+        }
+        let e = cmd.args(args).env(VAR, "0").exec();
+        // Only returns when it failed: go on with the cache.
+        eprintln!("codeck-host: 带 {VAR}=0 重新启动失败：{e}");
+    }
+    // SAFETY: no other thread yet.
+    unsafe { std::env::remove_var(VAR) };
 }
 
 fn run_daemon(args: Args) {
