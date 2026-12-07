@@ -1,4 +1,4 @@
-//! FSEvents watchers (notify-debouncer-full, 400 ms): one on Claude Code's `<root>/projects` and
+//! FSEvents watchers (notify-debouncer-full; 50 ms and 400 ms, see below): one on Claude Code's `<root>/projects` and
 //! `<root>/sessions`, including external project symlink targets, for the index; one on the
 //! directories of the backends haa Workers run on (agy, codex, pi; ADR-0021), whose changes name the
 //! Worker conversations to re-read.
@@ -15,8 +15,10 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 use crate::events::{EventSink, HostEvent};
 use crate::worker::{Job, JobSender};
 
-// Keep burst coalescing, but don't make the visible Transcript wait half a second on a lone write.
-const PROJECT_DEBOUNCE: Duration = Duration::from_millis(100);
+// notify-debouncer-full drops an expired event while a newer one of the same kind waits on that path, so
+// writes closer together than this get no event until they stop. 50 ms still merges the lines Claude writes
+// together (a few ms apart) and lets writes 100 ms apart through.
+const PROJECT_DEBOUNCE: Duration = Duration::from_millis(50);
 const WORKER_DEBOUNCE: Duration = Duration::from_millis(400);
 /// How often codex's recent rollouts are checked (see [`follow_workers`]).
 const CODEX_POLL: Duration = Duration::from_secs(1);

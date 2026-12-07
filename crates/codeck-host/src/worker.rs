@@ -22,6 +22,8 @@ const LIVE_POLL: Duration = Duration::from_secs(3);
 /// The last resort for changes no filesystem batch reported (10 minutes).
 const RESCAN_EVERY_POLLS: u32 = 200;
 const STATUS_INTERVAL: Duration = Duration::from_millis(200); // <= 5 events/s
+/// A text backlog smaller than this is a live append's: its progress is not sent.
+const SMALL_BACKLOG_BYTES: f64 = (1 << 20) as f64;
 
 #[derive(Debug)]
 pub enum Job {
@@ -148,6 +150,7 @@ pub fn spawn(
                 backlog_cancel,
                 watcher: None,
                 last_status: Arc::new(Mutex::new(None)),
+                sent_status: Arc::new(Mutex::new(None)),
                 fetching_prices: Arc::new(AtomicBool::new(false)),
             }
             .run()
@@ -256,8 +259,21 @@ struct Worker {
     watcher: Option<Watcher>,
     /// Time of the last emitted progress status (throttle).
     last_status: Arc<Mutex<Option<Instant>>>,
+    /// The last status sent: the same one again is not sent (each append used to repeat it).
+    sent_status: Arc<Mutex<Option<IndexStatus>>>,
     /// A price fetch is in flight.
     fetching_prices: Arc<AtomicBool>,
+}
+
+/// Sends `status` unless it is the one sent last; tells whether it was sent.
+fn send_status(sink: &EventSink, sent: &Mutex<Option<IndexStatus>>, status: &IndexStatus) -> bool {
+    let mut sent = sent.lock();
+    if sent.as_ref() == Some(status) {
+        return false;
+    }
+    *sent = Some(status.clone());
+    sink(HostEvent::IndexStatus(status.clone()));
+    true
 }
 
 fn log_err(op: &str, e: &CoreError) {
@@ -389,7 +405,7 @@ impl Worker {
     }
 
     fn emit_status(&self, status: IndexStatus) {
-        (self.sink)(HostEvent::IndexStatus(status));
+        send_status(&self.sink, &self.sent_status, &status);
     }
 
     fn emit_error(&self, engine: &Engine, e: &CoreError) {
@@ -413,14 +429,16 @@ impl Worker {
     fn progress(&self) -> impl Fn(&IndexStatus) + 'static {
         let sink = self.sink.clone();
         let last = self.last_status.clone();
+        let sent = self.sent_status.clone();
         move |status: &IndexStatus| {
             let mut last = last.lock();
             let now = Instant::now();
             if last.is_some_and(|t| now.duration_since(t) < STATUS_INTERVAL) {
                 return;
             }
-            *last = Some(now);
-            sink(HostEvent::IndexStatus(status.clone()));
+            if send_status(&sink, &sent, status) {
+                *last = Some(now);
+            }
         }
     }
 
@@ -472,7 +490,20 @@ impl Worker {
     fn text_backlog(&self, engine: &Engine) -> bool {
         let publish = self.progress();
         let first = std::cell::Cell::new(None);
+        // A live append's backlog is one small transaction: its progress tells nothing the final status
+        // doesn't (its text_ready flip is what refreshes an open search), so none of it is sent.
+        let small = std::cell::Cell::new(None);
         let progress = |status: &IndexStatus| {
+            if status.phase == IndexPhase::IndexingText {
+                let is_small = small.get().unwrap_or_else(|| {
+                    let s = status.bytes_total - status.bytes_done < SMALL_BACKLOG_BYTES;
+                    small.set(Some(s));
+                    s
+                });
+                if is_small {
+                    return;
+                }
+            }
             // Expose the first searchable commit immediately. It can land inside the normal
             // progress throttle; waiting for the next large transaction masks the fast start.
             match first.get() {

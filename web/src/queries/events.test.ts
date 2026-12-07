@@ -28,6 +28,54 @@ it("a change reported while the first read is under way is read too, once that r
   vi.useRealTimers();
 });
 
+it("a change during a later read keeps that read and reads again after it", async () => {
+  vi.useFakeTimers();
+  try {
+    const qc = new QueryClient();
+    const reads: { done: (value: string) => void; signal: AbortSignal }[] = [];
+    const observer = new QueryObserver(qc, {
+      queryKey: ["transcript", "s"],
+      queryFn: ({ signal }) => new Promise<string>((done) => reads.push({ done, signal })),
+    });
+    const stop = observer.subscribe(() => {});
+    // Find in the Transcript is read again at the same pace, and is no quicker.
+    const finds: { done: (value: string) => void; signal: AbortSignal }[] = [];
+    const find = new QueryObserver(qc, {
+      queryKey: ["find", "s"],
+      queryFn: ({ signal }) => new Promise<string>((done) => finds.push({ done, signal })),
+    });
+    const stopFind = find.subscribe(() => {});
+    const follower = createFollower(qc);
+    reads[0]!.done("first");
+    finds[0]!.done("first");
+    await vi.advanceTimersByTimeAsync(10);
+    follower.follow("s");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reads).toHaveLength(2);
+    // On a slow link the read outlasts the throttle: the next change must not start it over.
+    await vi.advanceTimersByTimeAsync(300);
+    follower.follow("s");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reads).toHaveLength(2);
+    expect(reads[1]!.signal.aborted).toBe(false);
+    expect(finds).toHaveLength(2);
+    expect(finds[1]!.signal.aborted).toBe(false);
+    reads[1]!.done("second");
+    finds[1]!.done("second");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reads).toHaveLength(3);
+    expect(finds).toHaveLength(3);
+    reads[2]!.done("third");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(observer.getCurrentResult().data).toBe("third");
+    stop();
+    stopFind();
+    follower.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("refreshes an open search after a commit even when the initial read is pending", async () => {
   vi.useFakeTimers();
   try {
