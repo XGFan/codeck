@@ -754,6 +754,8 @@ dependencies = [
  "libc",
  "notify",
  "notify-debouncer-full",
+ "objc2",
+ "objc2-foundation",
  "parking_lot",
  "qrcode",
  "rcgen",

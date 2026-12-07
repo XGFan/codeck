@@ -3,6 +3,7 @@
 //! No tauri here: events go to an `EventSink`, paths come from `HostConfig`.
 
 pub mod attention;
+pub mod awake;
 pub mod ccrpc;
 mod claude_probe;
 pub mod commands;

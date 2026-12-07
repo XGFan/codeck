@@ -802,6 +802,8 @@ async fn run_ws_session(
             .as_ref()
             .map_or(Viewer::Loopback, |a| Viewer::Device(a.id.clone())),
     );
+    // A device follows the Host while this is open (the iPhone closes it when it goes to the background).
+    let _awake = crate::awake::Awake::new("A device is connected");
     // Wrap the entire post-upgrade session (including `touch`) inside the revocation select so a
     // device revoked while `touch` is writing to disk drops its WebSocket immediately.
     let session = async move {

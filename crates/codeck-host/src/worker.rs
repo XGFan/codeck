@@ -12,6 +12,7 @@ use codeck_core::{ChangeSet, CoreError, CoreResult, Engine, paths};
 use crossbeam_channel::{Receiver, Sender, TryRecvError};
 use parking_lot::Mutex;
 
+use crate::awake::Awake;
 use crate::events::{EventSink, HostEvent};
 use crate::prices;
 use crate::settings;
@@ -22,6 +23,8 @@ const LIVE_POLL: Duration = Duration::from_secs(3);
 /// The last resort for changes no filesystem batch reported (10 minutes).
 const RESCAN_EVERY_POLLS: u32 = 200;
 const STATUS_INTERVAL: Duration = Duration::from_millis(200); // <= 5 events/s
+/// Why App Nap is off while the worker scans or indexes text (`awake`).
+const INDEXING: &str = "Indexing Sessions";
 /// A text backlog smaller than this is a live append's: its progress is not sent.
 const SMALL_BACKLOG_BYTES: f64 = (1 << 20) as f64;
 
@@ -317,11 +320,17 @@ impl Worker {
             let engine = self.state.engine();
             let job = match step {
                 Step::Backlog => {
+                    let _awake = Awake::new(INDEXING);
                     self.queue.backlog = self.text_backlog(&engine);
                     continue;
                 }
                 Step::Job(job) => job,
             };
+            let _awake = matches!(
+                job,
+                Job::SetRoot | Job::Rescan | Job::SwapRoot { .. } | Job::FullScan | Job::Rebuild
+            )
+            .then(|| Awake::new(INDEXING));
             match job {
                 Job::SetRoot | Job::Rescan => {
                     self.restart_watcher(&engine);
