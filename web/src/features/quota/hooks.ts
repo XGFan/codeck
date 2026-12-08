@@ -105,6 +105,8 @@ export function usePlanUsage(): {
     refetchIntervalInBackground: false,
     // Handled explicitly below using both `window` focus/blur and `visibilitychange` (Tauri windows stay visible when blurred).
     refetchOnWindowFocus: false,
+    // Reading on reconnect would ignore the switch and the busy rule above.
+    refetchOnReconnect: false,
     retryOnMount: false,
     // Opening Stats / Settings, or the ring moving into the toolbar, does not read again.
     refetchOnMount: false,

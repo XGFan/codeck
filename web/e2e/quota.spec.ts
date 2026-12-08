@@ -351,3 +351,42 @@ test("关闭「自动刷新额度」后不轮询，点开额度时读一次", as
   await page.getByRole("tab", { name: "通用" }).click();
   await expect(page.getByTestId("quota-refresh-false")).toHaveAttribute("aria-checked", "true");
 });
+
+test("开着自动刷新但没有 Session 在工作，或关掉自动刷新时，网络恢复不读额度", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-11-25T14:11:00") });
+  await page.goto("/");
+  await page.clock.runFor(100);
+  const ring = page.getByTestId("nav-quota");
+  await expect(ring).toBeVisible();
+  expect(await planCalls(page)).toEqual({ calls: 1, refreshCalls: 0 });
+  const reconnect = () =>
+    page.evaluate(() => {
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+    });
+
+  // 开着自动刷新、没有 Session 在工作：上次读取已过期，网络恢复也不读。
+  await setRich(page, "idle");
+  await page.clock.runFor(1500);
+  await page.clock.fastForward("01:01");
+  await reconnect();
+  await page.clock.runFor(1000);
+  expect(await planCalls(page)).toEqual({ calls: 1, refreshCalls: 0 });
+
+  // 关掉自动刷新：有 Session 在工作，网络恢复也不读。
+  await page.getByTestId("settings-button").click();
+  await page.getByRole("tab", { name: "通用" }).click();
+  await page.getByTestId("quota-refresh-false").click();
+  await page.keyboard.press("Escape");
+  await setRich(page, "busy");
+  await page.clock.runFor(1500);
+  await page.clock.fastForward("01:01");
+  await reconnect();
+  await page.clock.runFor(1000);
+  expect(await planCalls(page)).toEqual({ calls: 1, refreshCalls: 0 });
+
+  // 点开额度时读一次。
+  await ring.click();
+  await expect(page.getByTestId("quota-popover")).toBeVisible();
+  await expect.poll(() => planCalls(page)).toEqual({ calls: 2, refreshCalls: 1 });
+});
