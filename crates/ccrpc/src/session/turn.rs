@@ -331,6 +331,9 @@ pub(super) fn parts_match(recorded: &str, typed: &str, images: Option<usize>) ->
     images.is_none_or(|n| rn == tn + n) && recognize::same_text(&r, &t)
 }
 
+/// A main-line reply's usage read before its turn opened: `(model, usage, logged cost)`.
+type EarlyUsage = (Option<String>, transcript::pricing::Usage, Option<f64>);
+
 /// What turn bookkeeping asks of the engine, in order.
 #[derive(Debug, PartialEq)]
 pub(super) enum TurnOut {
@@ -386,6 +389,9 @@ pub(super) struct TurnTracker {
     /// When ccrpc ran a `!` command (its turn already open): its transcript record, coming within
     /// [`BANG_RECORD`], opens nothing.
     bang_sent: Option<Instant>,
+    /// Main-line usage read before its turn opened (the transcript ran ahead of UserPromptSubmit),
+    /// with the prompt it answers `(model, usage, logged cost)`: counted once that turn opens.
+    early_usage: Option<(String, Vec<EarlyUsage>)>,
     prices: transcript::pricing::PriceTable,
 }
 
@@ -400,6 +406,7 @@ impl TurnTracker {
             deferred_stops: VecDeque::new(),
             ended_prompts: HashSet::new(),
             bang_sent: None,
+            early_usage: None,
             prices: transcript::pricing::PriceTable::embedded(),
         }
     }
@@ -529,7 +536,11 @@ impl TurnTracker {
             "prompt"
         };
         self.pending_steers.clear();
+        let early = self.early_usage.take().filter(|(p, _)| *p == pid);
         self.stats = TurnStats::start(Some(pid), trigger);
+        for (model, usage, cost) in early.map(|(_, u)| u).unwrap_or_default() {
+            self.add_usage(model.as_deref(), &usage, cost);
+        }
         self.stats.prompt_text = (!notice).then_some(text);
         self.active = true;
         self.last_text = None;
@@ -654,14 +665,21 @@ impl TurnTracker {
                 usage,
                 logged_cost,
                 ..
-            } if self.active => {
-                let t = &mut self.stats;
-                t.input += usage.input;
-                t.output += usage.output;
-                t.cache_read += usage.cache_read;
-                t.cache_creation += usage.cache_write_5m + usage.cache_write_1h;
-                let c = self.prices.cost(model.as_deref(), usage, *logged_cost);
-                t.cost = t.cost.zip(c).map(|(a, b)| a + b);
+            } if self.active => self.add_usage(model.as_deref(), usage, *logged_cost),
+            // A quick reply read before its UserPromptSubmit came: kept for that prompt's turn.
+            TxEvent::Usage {
+                main: true,
+                prompt_id: Some(p),
+                model,
+                usage,
+                logged_cost,
+                ..
+            } => {
+                let u = (model.clone(), *usage, *logged_cost);
+                match &mut self.early_usage {
+                    Some((q, list)) if q == p => list.push(u),
+                    _ => self.early_usage = Some((p.clone(), vec![u])),
+                }
             }
             // A `!` command has no UserPromptSubmit, yet runs as a turn (its output goes to the
             // model) ended by a Stop: one typed in the TUI opens here (unless its Stop
@@ -766,6 +784,21 @@ impl TurnTracker {
             out.push(TurnOut::Opened);
         }
         out
+    }
+
+    fn add_usage(
+        &mut self,
+        model: Option<&str>,
+        usage: &transcript::pricing::Usage,
+        logged_cost: Option<f64>,
+    ) {
+        let t = &mut self.stats;
+        t.input += usage.input;
+        t.output += usage.output;
+        t.cache_read += usage.cache_read;
+        t.cache_creation += usage.cache_write_5m + usage.cache_write_1h;
+        let c = self.prices.cost(model, usage, logged_cost);
+        t.cost = t.cost.zip(c).map(|(a, b)| a + b);
     }
 
     /// ccrpc is about to run a `!` command (no UserPromptSubmit comes): its turn opens before
@@ -1427,6 +1460,7 @@ mod tests {
         };
         let u = TxEvent::Usage {
             main: true,
+            prompt_id: Some("p1".into()),
             model: None,
             effort: None,
             usage,
@@ -1462,6 +1496,46 @@ mod tests {
         // The engine lists the tasks still running (merged from the Stop above).
         assert!(e[0].get("background_tasks").is_none());
         assert!(!t.active);
+    }
+
+    /// The transcript ran ahead of UserPromptSubmit (a quick reply): the usage read before the turn
+    /// opened counts for it, by prompt id; another prompt's does not.
+    #[test]
+    fn usage_read_before_its_turn_opened_counts_for_it() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        let read = |t: &mut TurnTracker, p: &str| {
+            let usage = transcript::pricing::Usage {
+                input: 10.0,
+                output: 3.0,
+                ..Default::default()
+            };
+            t.on_tx(
+                &TxEvent::Usage {
+                    main: true,
+                    prompt_id: Some(p.into()),
+                    model: None,
+                    effort: None,
+                    usage,
+                    logged_cost: Some(0.5),
+                },
+                now,
+            );
+        };
+        read(&mut t, "p0");
+        read(&mut t, "p1");
+        submit(&mut t, now, "p1", "hi");
+        hook(&mut t, now, "Stop", json!({"prompt_id": "p1"}));
+        let out = marker(&mut t, now, 10);
+        let e = ends(&out);
+        assert_eq!(e[0]["usage"]["input_tokens"], 10);
+        assert_eq!(e[0]["api_cost"], 0.5);
+        // Read for a prompt whose turn opened already: not the next one's.
+        read(&mut t, "p1");
+        submit(&mut t, now, "p2", "again");
+        hook(&mut t, now, "Stop", json!({"prompt_id": "p2"}));
+        let out = marker(&mut t, now, 10);
+        let e = ends(&out);
+        assert_eq!(e[0]["usage"]["input_tokens"], 0);
     }
 
     /// Moved to the background while busy (agents page): the background claude finishes the reply

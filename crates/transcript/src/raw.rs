@@ -50,6 +50,9 @@ pub struct RawEntry {
     /// Assistant entries: the effort level the reply ran at (`low` … `max`; newer versions only).
     #[serde(default, deserialize_with = "lenient::string")]
     pub effort: Option<String>,
+    /// User entries: the prompt they belong to (UserPromptSubmit's `prompt_id`).
+    #[serde(default, deserialize_with = "lenient::string")]
+    pub prompt_id: Option<String>,
     /// Cost Claude Code itself logged on assistant entries (older versions only).
     #[serde(rename = "costUSD", default, deserialize_with = "lenient::number")]
     pub cost_usd: Option<f64>,

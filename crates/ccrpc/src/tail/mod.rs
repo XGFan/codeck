@@ -74,6 +74,8 @@ pub enum TxEvent {
     Usage {
         /// From the main file (not a Subagent Run).
         main: bool,
+        /// The prompt a main-line reply answers (its last user entry's `promptId`).
+        prompt_id: Option<String>,
         model: Option<String>,
         /// The effort level the reply ran at, when Claude Code recorded one.
         effort: Option<String>,
@@ -186,6 +188,8 @@ pub struct Tailer {
     main_only: bool,
     /// Assistant message ids whose usage was reported.
     usage_seen: HashSet<String>,
+    /// The prompt id of the main file's last user entry: the one its next reply answers.
+    main_prompt: Option<String>,
     tasks: Tasks,
     teammates: Teammates,
     /// Byte offset of every main-file entry, kept when `main_only` or `keep_offsets`.
@@ -227,6 +231,7 @@ impl Tailer {
             offsets: HashMap::new(),
             keep_offsets: false,
             usage_seen: HashSet::new(),
+            main_prompt: None,
             tasks: Tasks::default(),
             teammates: Teammates::default(),
             queue: Queue::default(),
@@ -677,6 +682,13 @@ impl Tailer {
         let Some(msg) = &e.message else {
             return;
         };
+        // An assistant entry carries no prompt id: it answers the last user entry's.
+        if !assistant
+            && agent.is_none()
+            && let Some(p) = &e.prompt_id
+        {
+            self.main_prompt = Some(p.clone());
+        }
         if assistant {
             if e.is_api_error_message == Some(true) {
                 if agent.is_none() {
@@ -704,6 +716,7 @@ impl Tailer {
                     .and_then(|c| c.ephemeral_1h_input_tokens);
                 out.push(TxEvent::Usage {
                     main: agent.is_none(),
+                    prompt_id: agent.is_none().then(|| self.main_prompt.clone()).flatten(),
                     model: msg.model.clone(),
                     effort: e.effort.clone(),
                     usage: transcript::pricing::Usage::from_tokens(
