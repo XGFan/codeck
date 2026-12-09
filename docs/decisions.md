@@ -104,3 +104,11 @@ agy、codex、pi 都这样，只在派活的 Session 里打开，接新后端也
 - 探针 claude 会写自己的进程文件，Engine 按 pid 排除。spawn 到登记之间若恰好扫描，会多出一闪 Live，不处理。
 - 没选扫描 `commands`、`skills` 目录：漏掉插件开关与同步的 skill，名字也可能和 claude 的不一致。
 - 没选在 CoDeck 里操作终端面板：面板随版本变，稳定性保证不了；需要终端的命令拦下，桌面可打开终端窗口。
+
+## ADR-0024 用量另从 claude 的 OTel 事件补
+
+/btw、提示建议、标题生成等请求不进 transcript，只在 claude 的 OTel 事件 `claude_code.api_request` 里有。Host 在 127.0.0.1:38472 接收，CoDeck 启动 claude 时经 `--settings` 的 env 打开，用户自己配了遥测就不加。事件只留用量字段，记进设置目录的 `usage/api-requests.jsonl`，索引重建时从它回放；统计与 transcript 按 request_id 去重。缓存保活据此核对自己那次 /btw：整段重写了缓存就停，等再有主线请求。
+
+- 只覆盖 Host 启动的 claude，`codeck new` 与终端里起的没有；启动规则的 `--settings` 是文件时也不加，免得把文件内容带上命令行。
+- 接收端只挡网页，不防本机进程伪造用量。
+- 没选读 `~/.claude.json` 的 `lastModelUsage`：退出时才写，分不出时间。

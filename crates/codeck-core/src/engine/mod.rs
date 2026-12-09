@@ -35,12 +35,12 @@ use crate::index::{Index, text};
 use crate::model::{
     AppInfo, DataRootSource, Diagnostics, FileRole, FindRequest, FindResult, ImageData,
     ImageRequest, IndexPhase, IndexStatus, JumpRequest, JumpTarget, LiveChanged, LiveEntry,
-    LiveState, ProjectSummary, SearchRequest, SearchResponse, SessionDetail, SessionQuery,
-    SessionSummary, SourceFile, Stats, StatsRequest, TokenTotals, ToolDetail, ToolDetailRequest,
-    Transcript, TranscriptChanges, TranscriptRequest, TranscriptScope,
+    LiveState, ProjectSummary, SearchRequest, SearchResponse, SessionDetail, SessionId,
+    SessionQuery, SessionSummary, SourceFile, Stats, StatsRequest, TokenTotals, ToolDetail,
+    ToolDetailRequest, Transcript, TranscriptChanges, TranscriptRequest, TranscriptScope,
 };
 use crate::paths::{index_db_path, prices_cache_path, projects_dir, sessions_dir};
-use crate::{diag, haa, search, stats};
+use crate::{diag, haa, search, stats, usage};
 use changes::Fingerprint;
 use session_cache::{CachedSession, FileState, Lru};
 use sync::SyncScope;
@@ -393,6 +393,32 @@ impl Engine {
             Ok(())
         })?;
         Ok(true)
+    }
+
+    /// Replays the Host's ledger of claude's API requests ([`usage`]) from where the last call
+    /// stopped; returns the Sessions it added requests to. A rebuilt index replays it from the start.
+    pub fn ingest_usage(&self, ledger: &Path) -> CoreResult<Vec<SessionId>> {
+        let _g = self.sync_lock.lock();
+        self.index.write(|conn| {
+            let tx = conn.transaction()?;
+            let sessions = usage::ingest(&tx, ledger)?;
+            tx.commit()?;
+            Ok(sessions)
+        })
+    }
+
+    /// USD cost of one request of the ledger at the current prices; None when its model has none.
+    pub fn api_request_cost(&self, r: &usage::ApiRequest) -> Option<f64> {
+        let n = |v: Option<i64>| v.unwrap_or(0) as f64;
+        let tokens = transcript::pricing::Usage::from_tokens(
+            r.input_tokens as f64,
+            r.output_tokens as f64,
+            n(r.cache_read_tokens),
+            n(r.cache_creation_tokens),
+            n(r.cache_creation_1h_tokens),
+            r.fast,
+        );
+        self.prices.read().cost(r.model.as_deref(), &tokens, None)
     }
 
     /// Drops and recreates the index, then runs a full scan. Everything is new to the fresh

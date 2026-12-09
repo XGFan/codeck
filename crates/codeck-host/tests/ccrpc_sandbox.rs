@@ -127,6 +127,7 @@ fn relays_a_real_session_and_logs_it() {
         rules: &[],
         hidden: true,
         keep_alive: false,
+        otel_endpoint: None,
     };
     let conn = app.new_session(sink, &work, &launch).unwrap();
     let mut holder = Holder {

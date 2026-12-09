@@ -1,5 +1,5 @@
-//! Background worker: consumes jobs (full scan, FS batches, text backlog, rebuild, root swap)
-//! over a channel and emits events.
+//! Background worker: consumes jobs (full scan, FS batches, text backlog, rebuild, root swap,
+//! usage ledger replay) over a channel and emits events.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -54,6 +54,8 @@ pub enum Job {
     RefreshPrices,
     /// A fetched price list (LiteLLM JSON) to adopt.
     ApplyPrices(String),
+    /// Adds the usage ledger's new lines to the index (`otel`). At most one is queued.
+    IngestUsage,
 }
 
 /// Queues jobs; any job except `TextBacklog` also asks a running backlog to yield (after its
@@ -62,11 +64,16 @@ pub enum Job {
 pub struct JobSender {
     tx: Sender<Job>,
     backlog_cancel: Arc<AtomicBool>,
+    /// An `IngestUsage` is queued: it reads whatever a second one would.
+    usage_queued: Arc<AtomicBool>,
 }
 
 impl JobSender {
     /// Returns false once the worker is gone.
     pub fn send(&self, job: Job) -> bool {
+        if matches!(job, Job::IngestUsage) && self.usage_queued.swap(true, Ordering::SeqCst) {
+            return true;
+        }
         if !matches!(job, Job::TextBacklog) {
             self.backlog_cancel.store(true, Ordering::Relaxed);
         }
@@ -81,6 +88,7 @@ pub fn channel() -> (JobSender, Receiver<Job>, Arc<AtomicBool>) {
         JobSender {
             tx,
             backlog_cancel: cancel.clone(),
+            usage_queued: Arc::default(),
         },
         rx,
         cancel,
@@ -98,6 +106,8 @@ pub struct WorkerPaths {
     pub ignore_live_cwd: Option<PathBuf>,
     /// Shared with the Host's probes: a swapped-in Engine excludes them too.
     pub probe_pids: codeck_core::ProbePids,
+    /// The ledger of claude's API requests (`otel`), replayed into the index.
+    pub usage_ledger: PathBuf,
 }
 
 /// Spawns the worker and the timer: it polls Live Sessions itself (process files only, no index:
@@ -351,6 +361,11 @@ impl Worker {
                     Ok(false) => {}
                     Err(e) => log_err("update prices", &e),
                 },
+                Job::IngestUsage => {
+                    // Cleared first: what the receiver writes from now on queues another.
+                    self.jobs.usage_queued.store(false, Ordering::SeqCst);
+                    self.ingest_usage(&engine);
+                }
             }
         }
     }
@@ -505,7 +520,8 @@ impl Worker {
         self.scan_done(engine, "scan_all", result);
     }
 
-    /// Emits a full scan's (or rebuild's) changes and queues the text backlog.
+    /// Emits a full scan's (or rebuild's) changes, replays the usage ledger (a new or rebuilt index reads it from the
+    /// start) and queues the text backlog.
     fn scan_done(&self, engine: &Engine, op: &str, result: Result<ChangeSet, CoreError>) {
         match result {
             Ok(cs) => {
@@ -517,6 +533,19 @@ impl Worker {
                 log_err(op, &e);
                 self.emit_error(engine, &e);
             }
+        }
+        self.ingest_usage(engine);
+    }
+
+    /// Adds the ledger's new API requests to the index; their Sessions' stats changed.
+    fn ingest_usage(&self, engine: &Engine) {
+        match engine.ingest_usage(&self.paths.usage_ledger) {
+            Ok(changed) => self.emit_changes(ChangeSet {
+                changed,
+                removed: Vec::new(),
+                projects_changed: false,
+            }),
+            Err(e) => log_err("ingest_usage", &e),
         }
     }
 
@@ -647,6 +676,18 @@ mod tests {
         assert!(matches!(q.next(), Some(Step::Job(Job::Rescan))));
         drop(jobs);
         assert!(q.next().is_none());
+    }
+
+    #[test]
+    fn usage_ingests_queue_one_at_a_time() {
+        let (jobs, mut q) = queue();
+        jobs.send(Job::IngestUsage);
+        jobs.send(Job::IngestUsage);
+        jobs.send(Job::Rescan);
+        jobs.send(Job::IngestUsage);
+        assert!(matches!(q.next(), Some(Step::Job(Job::IngestUsage))));
+        assert!(matches!(q.next(), Some(Step::Job(Job::Rescan))));
+        assert!(q.rx.is_empty());
     }
 
     #[test]

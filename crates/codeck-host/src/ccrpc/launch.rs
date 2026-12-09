@@ -1,7 +1,9 @@
 //! How CoDeck starts claude (new Session, Resume, Fork, `codeck new`): launch rules (「设置 › ccrpc › 启动参数」),
 //! extra claude arguments for Sessions in a directory or below it, like a shell wrapper that adds `--add-dir` by
-//! working directory; and while 缓存保活 is on, claude's idle compaction off.
+//! working directory; while 缓存保活 is on, claude's idle compaction off; and while the OTel receiver listens, the
+//! `env` that sends claude's OTel events there (ADR-0024), unless the user configured telemetry themselves.
 
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -19,7 +21,12 @@ pub struct Launch<'a> {
     pub hidden: bool,
     /// 缓存保活 is on.
     pub keep_alive: bool,
+    /// The OTLP/HTTP logs endpoint of CoDeck's receiver, once it listens.
+    pub otel_endpoint: Option<String>,
 }
+
+/// Where macOS keeps the managed settings of claude.
+const MANAGED_SETTINGS: &str = "/Library/Application Support/ClaudeCode/managed-settings.json";
 
 impl<'a> Launch<'a> {
     pub fn new(s: &'a Settings) -> Self {
@@ -27,44 +34,154 @@ impl<'a> Launch<'a> {
             rules: &s.launch_rules,
             hidden: s.hide_new_panes,
             keep_alive: s.keep_alive_minutes() > 0,
+            otel_endpoint: crate::otel::endpoint(),
         }
     }
 
-    /// claude's arguments for a Session in `cwd`: the launch rule's, and while 缓存保活 is on
-    /// `"idleCompaction": false` among claude's settings ([`idle_compaction_off`]).
+    /// claude's arguments for a Session in `cwd`: the launch rule's, and among claude's settings (see
+    /// [`merge_settings`]) `"idleCompaction": false` while 缓存保活 is on, and the OTel `env` while the receiver
+    /// is up and no telemetry is configured elsewhere ([`telemetry_configured`]).
     pub fn claude_args(
         &self,
         cwd: &Path,
         env: &HashMap<String, String>,
     ) -> Result<Vec<String>, String> {
+        self.claude_args_with(cwd, env, Path::new(MANAGED_SETTINGS))
+    }
+
+    fn claude_args_with(
+        &self,
+        cwd: &Path,
+        env: &HashMap<String, String>,
+        managed: &Path,
+    ) -> Result<Vec<String>, String> {
         let mut args = args_for(self.rules, cwd, env)?;
+        let mut add = Map::new();
         if self.keep_alive {
-            idle_compaction_off(&mut args, cwd);
+            add.insert("idleCompaction".into(), false.into());
+        }
+        // A settings file would be passed inline: its contents, maybe credentials, on claude's command line.
+        let in_a_file = settings_flag(&args)
+            .is_some_and(|(i, prefix)| !args[i][prefix.len()..].trim_start().starts_with('{'));
+        if let Some(endpoint) = &self.otel_endpoint
+            && !in_a_file
+            && !telemetry_configured(&args, cwd, env, managed)
+        {
+            add.insert(
+                "env".into(),
+                json!({
+                    "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+                    "OTEL_LOGS_EXPORTER": "otlp",
+                    "OTEL_METRICS_EXPORTER": "none",
+                    "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json",
+                    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": endpoint,
+                }),
+            );
+        }
+        if !add.is_empty() {
+            merge_settings(&mut args, cwd, add);
         }
         Ok(args)
     }
 }
 
-/// Puts `"idleCompaction": false` into claude's settings in `args`, merged with what is there rather than in its
-/// place: into the `--settings` claude keeps ([`settings_flag`]), a file read now and its JSON passed instead. One
-/// that sets `idleCompaction` itself, or is not a JSON object, is left as it is. With no `--settings`,
-/// [`KEEP_ALIVE_SETTINGS`] goes in front.
-fn idle_compaction_off(args: &mut Vec<String>, cwd: &Path) {
+/// Puts `add` into claude's settings in `args`, merged with what is there rather than in its place: into the
+/// `--settings` claude keeps ([`settings_flag`]), a file read now and its JSON passed instead. Keys it has
+/// already stay as they are (`env` is merged key by key); one that is not a JSON object is left as it is. With no
+/// `--settings`, one holding `add` goes in front.
+fn merge_settings(args: &mut Vec<String>, cwd: &Path, add: Map<String, Value>) {
     let Some((i, prefix)) = settings_flag(args) else {
         args.splice(
             0..0,
-            ["--settings".to_string(), KEEP_ALIVE_SETTINGS.to_string()],
+            ["--settings".to_string(), Value::Object(add).to_string()],
         );
         return;
     };
     let Some(mut settings) = settings_object(&args[i][prefix.len()..], cwd) else {
         return;
     };
-    if settings.contains_key("idleCompaction") {
-        return;
+    let before = settings.clone();
+    for (key, value) in add {
+        match (settings.get_mut(&key), value) {
+            (None, value) => {
+                settings.insert(key, value);
+            }
+            (Some(Value::Object(have)), Value::Object(new)) if key == "env" => {
+                for (k, v) in new {
+                    have.entry(k).or_insert(v);
+                }
+            }
+            _ => {}
+        }
     }
-    settings.insert("idleCompaction".into(), false.into());
-    args[i] = format!("{prefix}{}", serde_json::Value::Object(settings));
+    if settings != before {
+        args[i] = format!("{prefix}{}", Value::Object(settings));
+    }
+}
+
+/// Whether the user has telemetry set up: `CLAUDE_CODE_ENABLE_TELEMETRY` or an `OTEL_*` key in the `env` of the
+/// login shell, the `--settings` in `args`, claude's settings in its config directory (`CLAUDE_CONFIG_DIR`, else
+/// `$HOME/.claude`), `cwd`'s `.claude/settings.json` and `settings.local.json`, or the `managed` settings. A
+/// settings file that exists but cannot be read as a JSON object counts too.
+fn telemetry_configured(
+    args: &[String],
+    cwd: &Path,
+    env: &HashMap<String, String>,
+    managed: &Path,
+) -> bool {
+    if env.keys().any(|k| is_telemetry_key(k)) {
+        return true;
+    }
+    if let Some((i, prefix)) = settings_flag(args)
+        && let Some(settings) = settings_object(&args[i][prefix.len()..], cwd)
+        && env_claims_telemetry(&settings)
+    {
+        return true;
+    }
+    // As ccrpc finds it: an empty variable is no variable.
+    let var = |k: &str| env.get(k).filter(|v| !v.is_empty());
+    let config_dir = var("CLAUDE_CONFIG_DIR")
+        .map(|d| Path::new(d).to_path_buf())
+        .or_else(|| var("HOME").map(|h| Path::new(h).join(".claude")));
+    config_dir
+        .into_iter()
+        .map(|d| d.join("settings.json"))
+        .chain([
+            cwd.join(".claude/settings.json"),
+            cwd.join(".claude/settings.local.json"),
+            managed.to_path_buf(),
+        ])
+        .any(|p| file_claims_telemetry(&p))
+}
+
+fn is_telemetry_key(key: &str) -> bool {
+    key == "CLAUDE_CODE_ENABLE_TELEMETRY" || key.starts_with("OTEL_")
+}
+
+/// Whether the `env` in a settings object has a telemetry key (or is not an object, which claude may read in a
+/// way we do not know).
+fn env_claims_telemetry(settings: &Map<String, Value>) -> bool {
+    settings.get("env").is_some_and(|e| {
+        e.as_object()
+            .is_none_or(|o| o.keys().any(|k| is_telemetry_key(k)))
+    })
+}
+
+/// [`env_claims_telemetry`] for a settings file; one that is there but not a regular file of at most 1 MiB, or
+/// unreadable, or not an object, does (a directory's own settings may come from a repository cloned).
+fn file_claims_telemetry(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+        Ok(m) if !m.is_file() || m.len() > 1 << 20 => return true,
+        Ok(_) => {}
+    }
+    match std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    {
+        Some(Value::Object(o)) => env_claims_telemetry(&o),
+        _ => true,
+    }
 }
 
 /// The `--settings` claude keeps among its arguments `args`, the last one (`--settings X` or `--settings=X`): the
@@ -305,6 +422,7 @@ mod tests {
             rules: &rules,
             hidden: false,
             keep_alive,
+            otel_endpoint: None,
         };
         let at = |l: Launch, p: &str| l.claude_args(Path::new(p), &env()).unwrap();
         assert_eq!(
@@ -336,7 +454,14 @@ mod tests {
         std::fs::write(d.path().join("s.json"), r#"{"model":"opus"}"#).unwrap();
         let off = |args: &[&str]| {
             let mut a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-            idle_compaction_off(&mut a, d.path());
+            merge_settings(
+                &mut a,
+                d.path(),
+                json!({"idleCompaction": false})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
             a
         };
         let json = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
@@ -363,6 +488,212 @@ mod tests {
         ] {
             assert_eq!(off(kept), kept);
         }
+    }
+
+    const ENDPOINT: &str = "http://127.0.0.1:38472/v1/logs";
+
+    fn otel_launch(keep_alive: bool, endpoint: Option<&str>) -> Launch<'static> {
+        Launch {
+            rules: &[],
+            hidden: false,
+            keep_alive,
+            otel_endpoint: endpoint.map(String::from),
+        }
+    }
+
+    /// Everything the launch reads is under `d`: HOME, cwd and the managed settings.
+    struct Dirs {
+        d: tempfile::TempDir,
+    }
+
+    impl Dirs {
+        fn new() -> Self {
+            Self {
+                d: tempfile::tempdir().unwrap(),
+            }
+        }
+        fn home(&self) -> std::path::PathBuf {
+            self.d.path().join("home")
+        }
+        fn cwd(&self) -> std::path::PathBuf {
+            self.d.path().join("cwd")
+        }
+        fn managed(&self) -> std::path::PathBuf {
+            self.d.path().join("managed.json")
+        }
+        fn put(&self, path: std::path::PathBuf, text: &str) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        fn env(&self) -> HashMap<String, String> {
+            HashMap::from([("HOME".to_string(), self.home().display().to_string())])
+        }
+        fn args(&self, l: &Launch, rule_args: &str, env: &HashMap<String, String>) -> Vec<String> {
+            let rules = [rule("/", rule_args)];
+            let l = Launch {
+                rules: &rules,
+                hidden: l.hidden,
+                keep_alive: l.keep_alive,
+                otel_endpoint: l.otel_endpoint.clone(),
+            };
+            l.claude_args_with(&self.cwd(), env, &self.managed())
+                .unwrap()
+        }
+    }
+
+    fn otel_env() -> serde_json::Value {
+        json!({
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+            "OTEL_LOGS_EXPORTER": "otlp",
+            "OTEL_METRICS_EXPORTER": "none",
+            "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json",
+            "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": ENDPOINT,
+        })
+    }
+
+    fn parse(s: &str) -> serde_json::Value {
+        serde_json::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn otel_env_goes_into_the_settings_next_to_idle_compaction() {
+        let t = Dirs::new();
+        let on = otel_launch(true, Some(ENDPOINT));
+        // No --settings: one in front, with both.
+        let a = t.args(&on, "--add-dir /x", &t.env());
+        assert_eq!(a[0], "--settings");
+        assert_eq!(
+            parse(&a[1]),
+            json!({ "idleCompaction": false, "env": otel_env() })
+        );
+        assert_eq!(a[2..], ["--add-dir", "/x"]);
+        // 缓存保活 off: the env alone; no receiver: no env.
+        let a = t.args(&otel_launch(false, Some(ENDPOINT)), "", &t.env());
+        assert_eq!(parse(&a[1]), json!({ "env": otel_env() }));
+        let a = t.args(&otel_launch(true, None), "", &t.env());
+        assert_eq!(a[1], KEEP_ALIVE_SETTINGS);
+        assert!(t.args(&otel_launch(false, None), "", &t.env()).is_empty());
+    }
+
+    #[test]
+    fn otel_env_merges_into_the_settings_claude_keeps() {
+        let t = Dirs::new();
+        t.put(
+            t.cwd().join("s.json"),
+            r#"{"model":"opus","env":{"A":"1"}}"#,
+        );
+        let on = otel_launch(true, Some(ENDPOINT));
+        let mut with_a = otel_env();
+        with_a["A"] = "1".into();
+        // Without an env: one is added; with one: merged, its keys kept.
+        let a = t.args(&on, r#"--settings '{"model":"opus"}'"#, &t.env());
+        assert_eq!(
+            parse(&a[1]),
+            json!({ "model": "opus", "idleCompaction": false, "env": otel_env() })
+        );
+        let a = t.args(&on, r#"--settings '{"env":{"A":"1"}}'"#, &t.env());
+        assert_eq!(parse(&a[1])["env"], with_a);
+        // A file gets idleCompaction, read and passed as JSON, but no env: CoDeck would put the file's contents on
+        // claude's command line for it alone.
+        let a = t.args(&on, "--settings s.json", &t.env());
+        assert_eq!(
+            parse(&a[1]),
+            json!({ "model": "opus", "idleCompaction": false, "env": { "A": "1" } })
+        );
+        let off = otel_launch(false, Some(ENDPOINT));
+        assert_eq!(
+            t.args(&off, "--settings s.json", &t.env()),
+            ["--settings", "s.json"]
+        );
+        // Not an object, or a file not there: as it is, nothing injected.
+        for kept in ["{oops", "missing.json"] {
+            let a = t.args(&on, &format!("--settings {kept}"), &t.env());
+            assert_eq!(a, ["--settings", kept]);
+        }
+    }
+
+    #[test]
+    fn user_telemetry_anywhere_keeps_the_otel_env_out() {
+        let t = Dirs::new();
+        let on = otel_launch(true, Some(ENDPOINT));
+        let injected = |a: &[String]| a.iter().any(|x| x.contains("OTEL_LOGS_EXPORTER"));
+        assert!(injected(&t.args(&on, "", &t.env())));
+        let check = |a: Vec<String>| {
+            assert!(!injected(&a), "{a:?}");
+            // idleCompaction stays.
+            assert!(a.iter().any(|x| x.contains("idleCompaction")), "{a:?}");
+        };
+        // The login shell's environment.
+        for key in ["CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_SERVICE_NAME"] {
+            let mut env = t.env();
+            env.insert(key.into(), "x".into());
+            check(t.args(&on, "", &env));
+        }
+        // claude's config directory: CLAUDE_CONFIG_DIR, else HOME/.claude (and then HOME's is not read).
+        let user = r#"{"env":{"OTEL_TRACES_EXPORTER":"otlp"}}"#;
+        t.put(t.home().join(".claude/settings.json"), user);
+        check(t.args(&on, "", &t.env()));
+        std::fs::remove_file(t.home().join(".claude/settings.json")).unwrap();
+        let mut env = t.env();
+        env.insert(
+            "CLAUDE_CONFIG_DIR".into(),
+            t.d.path().join("cfg").display().to_string(),
+        );
+        t.put(t.d.path().join("cfg/settings.json"), user);
+        check(t.args(&on, "", &env));
+        t.put(t.home().join(".claude/settings.json"), user);
+        std::fs::remove_file(t.d.path().join("cfg/settings.json")).unwrap();
+        assert!(injected(&t.args(&on, "", &env)));
+        std::fs::remove_file(t.home().join(".claude/settings.json")).unwrap();
+        // The directory's own settings, shared and local.
+        for name in ["settings.json", "settings.local.json"] {
+            let p = t.cwd().join(".claude").join(name);
+            t.put(p.clone(), user);
+            check(t.args(&on, "", &t.env()));
+            std::fs::remove_file(p).unwrap();
+        }
+        // Managed settings.
+        t.put(t.managed(), user);
+        check(t.args(&on, "", &t.env()));
+        std::fs::remove_file(t.managed()).unwrap();
+        // The launch rule's --settings, before the merge.
+        check(t.args(
+            &on,
+            r#"--settings '{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"0"}}'"#,
+            &t.env(),
+        ));
+        assert!(injected(&t.args(&on, "", &t.env())));
+    }
+
+    #[test]
+    fn unreadable_settings_files_keep_the_otel_env_out() {
+        let t = Dirs::new();
+        let on = otel_launch(false, Some(ENDPOINT));
+        for bad in ["{oops", "[]", r#"{"env":"x"}"#] {
+            t.put(t.cwd().join(".claude/settings.json"), bad);
+            assert!(t.args(&on, "", &t.env()).is_empty(), "{bad}");
+        }
+        // Not a regular file (a cloned repository may hold anything there).
+        std::fs::remove_file(t.cwd().join(".claude/settings.json")).unwrap();
+        std::fs::create_dir(t.cwd().join(".claude/settings.json")).unwrap();
+        assert!(t.args(&on, "", &t.env()).is_empty());
+        std::fs::remove_dir(t.cwd().join(".claude/settings.json")).unwrap();
+        // One without an env is fine.
+        t.put(t.cwd().join(".claude/settings.json"), r#"{"model":"opus"}"#);
+        assert!(!t.args(&on, "", &t.env()).is_empty());
+    }
+
+    #[test]
+    fn an_empty_config_dir_variable_is_none() {
+        let t = Dirs::new();
+        let on = otel_launch(false, Some(ENDPOINT));
+        t.put(
+            t.home().join(".claude/settings.json"),
+            r#"{"env":{"OTEL_LOGS_EXPORTER":"otlp"}}"#,
+        );
+        let mut env = t.env();
+        env.insert("CLAUDE_CONFIG_DIR".into(), String::new());
+        assert!(t.args(&on, "", &env).is_empty());
     }
 
     #[test]

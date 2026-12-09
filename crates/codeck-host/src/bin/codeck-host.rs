@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use codeck_host::lan::{DEFAULT_PORT, PairedDevice, control, net, security, server};
-use codeck_host::{Host, HostConfig};
+use codeck_host::{Host, HostConfig, otel};
 use serde_json::{Value, json};
 
 /// How often the default listeners are checked against the machine's addresses.
@@ -425,6 +425,13 @@ fn run_daemon(args: Args) {
             data_root: args.data_root,
             track_connect: true,
             keep_ls_watch: true,
+            // Moved only for development, as in the desktop app.
+            otel_port: Some(
+                std::env::var("CODECK_OTEL_PORT")
+                    .ok()
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(otel::DEFAULT_PORT),
+            ),
             ..HostConfig::desktop()
         },
         sink,

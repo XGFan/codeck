@@ -13,6 +13,7 @@ mod haa;
 mod keepalive;
 pub mod lan;
 mod methods;
+pub mod otel;
 mod plan_usage;
 pub mod prices;
 pub mod settings;
@@ -87,6 +88,9 @@ pub struct HostConfig {
     /// The Mac's notifications (the desktop app as a bundle); `None`: this Host has none, it only pushes to the
     /// iPhone (ADR-0019).
     pub notifier: Option<Arc<dyn attention::Notifier>>,
+    /// Receive claude's OpenTelemetry logs on `127.0.0.1:<port>` (ADR-0024); `None`: not at all, 0: on any free port
+    /// (tests). The ledger is replayed either way.
+    pub otel_port: Option<u16>,
 }
 
 impl HostConfig {
@@ -109,6 +113,7 @@ impl HostConfig {
             lan: None,
             refresh_prices: true,
             notifier: None,
+            otel_port: None,
         }
     }
 }
@@ -128,11 +133,12 @@ pub struct Host {
     config: HostConfig,
     keep_alive: keepalive::KeepAliveState,
     attention: Arc<attention::Attention>,
+    otel: otel::Otel,
 }
 
 impl Host {
-    /// Opens the Engine, starts the worker (watcher, then a full scan and the text backlog) and a price
-    /// refresh. One Host per process: the settings path is process-wide.
+    /// Opens the Engine, starts the worker (watcher, then a full scan and the text backlog), a price refresh and
+    /// the OTel receiver. One Host per process: the settings path and the OTel endpoint are process-wide.
     pub fn start(config: HostConfig, events: EventSink) -> CoreResult<Arc<Host>> {
         settings::set_path(config.settings_path.clone());
         // The notifications follow the Live Sessions as they are reported.
@@ -168,6 +174,8 @@ impl Host {
             probe_cwd.clone(),
             probe_pids.clone(),
         )?;
+        let usage_ledger =
+            paths::usage_ledger_path(config.settings_path.parent().unwrap_or(Path::new("")));
         let (jobs, rx, backlog_cancel) = worker::channel();
         let state = Arc::new(AppState::new(engine, jobs.clone()));
         worker::spawn(
@@ -181,6 +189,7 @@ impl Host {
                 cache_dir: config.cache_dir.clone(),
                 ignore_live_cwd: probe_cwd.clone(),
                 probe_pids: probe_pids.clone(),
+                usage_ledger: usage_ledger.clone(),
             },
             rx,
             backlog_cancel,
@@ -199,6 +208,7 @@ impl Host {
             hub
         });
         let keep_alive = keepalive::KeepAliveState::load(config.cache_dir.join("keepalive.json"));
+        let otel = otel::Otel::start(config.otel_port, usage_ledger, jobs.clone());
         let host = Arc::new_cyclic(|me| Host {
             me: me.clone(),
             state,
@@ -212,6 +222,7 @@ impl Host {
             config,
             keep_alive,
             attention: attention.clone(),
+            otel,
         });
         keepalive::spawn(Arc::downgrade(&host));
         attention::spawn(Arc::downgrade(&host), attention.woken());
@@ -223,8 +234,14 @@ impl Host {
         (self.events)(event);
     }
 
+    /// Where this Host receives claude's OpenTelemetry logs; `None` when it does not.
+    pub fn otel_endpoint(&self) -> Option<String> {
+        self.otel.endpoint().map(String::from)
+    }
+
     /// Closes every ccrpc (the process is quitting); the Sessions themselves keep running.
     pub fn shutdown(&self) {
+        self.otel.shutdown();
         self.plan_usage.shutdown();
         self.slash.shutdown();
         self.haa.stop();

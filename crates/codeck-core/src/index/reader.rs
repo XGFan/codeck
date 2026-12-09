@@ -215,10 +215,10 @@ const MAX_DRILL_MODELS: usize = 64;
 /// applied by the engine).
 ///
 /// Without a drill, the time range keeps sessions whose span overlaps it. With a drill, the
-/// session (or a superseded session it carries on) must have a contributing billed request inside
-/// the range, mirroring `stats::compute` (`stats::billed_tokens_sql`):
-/// - `Day`: a billed request on that local day;
-/// - `Model`: a billed request of any listed model (empty matches none).
+/// session (or a superseded session it carries on) must have a contributing request inside the
+/// range, mirroring `stats::compute` (`stats::requests_sql`):
+/// - `Day`: a request on that local day;
+/// - `Model`: a request of any listed model (empty matches none).
 pub fn list_sessions(conn: &Connection, q: &SessionQuery) -> CoreResult<Vec<SessionSummary>> {
     let mut conds = vec!["s.is_empty = 0 AND s.superseded = 0".to_owned()];
     let mut args: Vec<Value> = Vec::new();
@@ -257,12 +257,11 @@ pub fn list_sessions(conn: &Connection, q: &SessionQuery) -> CoreResult<Vec<Sess
                 if lo > hi {
                     conds.push("0".into());
                 } else {
-                    args.push(Value::Integer(lo));
-                    args.push(Value::Integer(hi));
-                    conds.push(drill_in_sessions_sql(&format!(
-                        "{billed} AND m.ts_ms >= ? AND m.ts_ms <= ?",
-                        billed = billed_tokens_sql()
-                    )));
+                    conds.push(drill_in_sessions_sql(
+                        "ts_ms >= ? AND ts_ms <= ?",
+                        vec![Value::Integer(lo), Value::Integer(hi)],
+                        &mut args,
+                    ));
                 }
             }
             None => conds.push("0".into()),
@@ -279,13 +278,14 @@ pub fn list_sessions(conn: &Connection, q: &SessionQuery) -> CoreResult<Vec<Sess
                 conds.push("0".into());
             } else {
                 let marks = vec!["?"; unique.len()].join(",");
-                args.push(Value::Text(stats::UNKNOWN.to_owned()));
-                args.extend(unique.into_iter().map(|m| Value::Text(m.to_owned())));
-                let range = in_range("m.ts_ms", &mut args);
-                conds.push(drill_in_sessions_sql(&format!(
-                    "coalesce(m.model, ?) IN ({marks}) AND {billed}{range}",
-                    billed = billed_tokens_sql()
-                )));
+                let mut cond_args = vec![Value::Text(stats::UNKNOWN.to_owned())];
+                cond_args.extend(unique.into_iter().map(|m| Value::Text(m.to_owned())));
+                let range = in_range("ts_ms", &mut cond_args);
+                conds.push(drill_in_sessions_sql(
+                    &format!("coalesce(model, ?) IN ({marks}){range}"),
+                    cond_args,
+                    &mut args,
+                ));
             }
         }
         None => {}
@@ -325,17 +325,19 @@ pub fn listed_summaries(conn: &Connection, ids: &[String]) -> CoreResult<Vec<Ses
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// SQL predicate matching listed Claude Code sessions that either directly own a message
-/// satisfying `where_sql` (over `messages m`) or carry on a superseded session (through any
-/// `continued_in_id` chain) that does.
-fn drill_in_sessions_sql(where_sql: &str) -> String {
+/// SQL predicate matching listed Claude Code sessions that either directly own a request of
+/// [`stats::requests_sql`] satisfying `cond` or carry on a superseded session (through any
+/// `continued_in_id` chain) that does. `cond` filters both parts of the requests, so
+/// `cond_args` go into `args` twice.
+fn drill_in_sessions_sql(cond: &str, cond_args: Vec<Value>, args: &mut Vec<Value>) -> String {
+    args.extend(cond_args.iter().cloned());
+    args.extend(cond_args);
     format!(
         "s.id IN (
             WITH RECURSIVE climb(sid) AS (
-                SELECT DISTINCT m.session_id
-                FROM messages m
-                WHERE {where_sql}
-                  AND m.session_id IN (SELECT id FROM sessions WHERE is_empty = 0)
+                SELECT DISTINCT r.session_id
+                FROM ({requests}) r
+                WHERE r.session_id IN (SELECT id FROM sessions WHERE is_empty = 0)
                 UNION
                 SELECT cur.continued_in_id
                 FROM climb c
@@ -343,7 +345,8 @@ fn drill_in_sessions_sql(where_sql: &str) -> String {
                 WHERE cur.superseded = 1 AND cur.continued_in_id IS NOT NULL
             )
             SELECT sid FROM climb
-        )"
+        )",
+        requests = stats::requests_sql(cond)
     )
 }
 

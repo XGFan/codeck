@@ -86,6 +86,8 @@ pub struct MessageRow {
     pub fast: bool,
     /// `costUSD` Claude Code logged on the entry (older versions).
     pub logged_cost: Option<f64>,
+    /// Assistant messages: the entry's `requestId`.
+    pub request_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -217,6 +219,7 @@ pub fn extract_rows<'a>(records: impl IntoIterator<Item = &'a EntryRecord>) -> F
                     tokens,
                     fast: u.speed.as_deref() == Some("fast"),
                     logged_cost: e.cost_usd,
+                    request_id: e.request_id.clone(),
                 };
                 match msg_index.get(&key) {
                     Some(&i) => merge_message(&mut rows.messages[i], &row),
@@ -241,6 +244,7 @@ pub fn extract_rows<'a>(records: impl IntoIterator<Item = &'a EntryRecord>) -> F
                         tokens: [0; 5],
                         fast: false,
                         logged_cost: None,
+                        request_id: None,
                     });
                 }
             }
@@ -259,6 +263,9 @@ fn merge_message(into: &mut MessageRow, other: &MessageRow) {
     }
     into.fast |= other.fast;
     into.logged_cost = max_cost(into.logged_cost, other.logged_cost);
+    if into.request_id.is_none() {
+        into.request_id = other.request_id.clone();
+    }
 }
 
 fn max_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {
@@ -423,14 +430,18 @@ pub fn set_rebill_pending(conn: &Connection, pending: bool) -> CoreResult<()> {
     Ok(())
 }
 
-/// Recomputes every Claude Code message's cost with the current price table, then every session's
-/// totals.
+/// Recomputes every Claude Code message's and API request's cost with the current price table,
+/// then every session's totals.
 pub fn reprice_all(conn: &Connection) -> CoreResult<()> {
     conn.execute(
         &format!(
             "UPDATE messages SET cost = {COST_EXPR}
              WHERE role = {MSG_ASSISTANT}"
         ),
+        [],
+    )?;
+    conn.execute(
+        "UPDATE api_requests SET cost = cv_cost(model, in_tok, out_tok, cr_tok, cc_tok, cc1h_tok, fast, NULL)",
         [],
     )?;
     rebill(conn, None)
@@ -598,14 +609,14 @@ pub fn write_rows(
 ) -> CoreResult<()> {
     let mut st = conn.prepare_cached(
         "INSERT INTO messages(session_id, agent_id, key, role, ts_ms, model, in_tok, out_tok, cr_tok, cc_tok,
-            cc1h_tok, fast, logged_cost)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            cc1h_tok, fast, logged_cost, request_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(session_id, agent_id, key) DO UPDATE SET
             in_tok=max(in_tok, excluded.in_tok), out_tok=max(out_tok, excluded.out_tok),
             cr_tok=max(cr_tok, excluded.cr_tok), cc_tok=max(cc_tok, excluded.cc_tok),
             cc1h_tok=max(cc1h_tok, excluded.cc1h_tok), fast=max(fast, excluded.fast),
             logged_cost=max(coalesce(logged_cost, excluded.logged_cost), coalesce(excluded.logged_cost, logged_cost)),
-            model=coalesce(model, excluded.model)",
+            model=coalesce(model, excluded.model), request_id=coalesce(request_id, excluded.request_id)",
     )?;
     // Priced after the upsert, on the tokens merged with earlier fragments.
     let mut price = conn.prepare_cached(&format!(
@@ -626,6 +637,7 @@ pub fn write_rows(
             m.tokens[4],
             m.fast,
             m.logged_cost,
+            m.request_id,
         ])?;
         if m.role == MSG_ASSISTANT {
             price.execute(params![session_id, agent_id, m.key])?;
@@ -980,7 +992,7 @@ mod tests {
     fn extracts_cost_inputs_and_merges_fragments() {
         let lines = [
             r#"{"type":"assistant","uuid":"a1","timestamp":"2026-01-01T00:00:01Z","message":{"id":"m1","model":"x","content":[],"usage":{"input_tokens":1,"cache_creation_input_tokens":30,"cache_creation":{"ephemeral_5m_input_tokens":10,"ephemeral_1h_input_tokens":20}}}}"#,
-            r#"{"type":"assistant","uuid":"a2","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m1","model":"x","content":[],"usage":{"output_tokens":7,"speed":"fast"}}}"#,
+            r#"{"type":"assistant","uuid":"a2","timestamp":"2026-01-01T00:00:02Z","requestId":"req_1","message":{"id":"m1","model":"x","content":[],"usage":{"output_tokens":7,"speed":"fast"}}}"#,
             r#"{"type":"assistant","uuid":"a3","timestamp":"2026-01-01T00:00:03Z","costUSD":0.25,"message":{"id":"m2","model":"x","content":[],"usage":{"input_tokens":1}}}"#,
         ];
         let buf = lines.join("\n") + "\n";
@@ -989,6 +1001,7 @@ mod tests {
             panic!("{:?}", rows.messages)
         };
         assert_eq!(m1.tokens, [1, 7, 0, 30, 20]);
+        assert_eq!(m1.request_id.as_deref(), Some("req_1"));
         assert!(m1.fast);
         assert_eq!(m1.logged_cost, None);
         assert!(!m2.fast);

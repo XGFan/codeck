@@ -165,6 +165,12 @@ pub fn plan_usage_dir(cache_dir: &Path) -> PathBuf {
     cache_dir.join("plan-usage")
 }
 
+/// `<settings dir>/usage/api-requests.jsonl`: the Host's ledger of claude's API requests
+/// ([`crate::usage`]).
+pub fn usage_ledger_path(settings_dir: &Path) -> PathBuf {
+    settings_dir.join("usage").join(crate::usage::LEDGER_FILE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

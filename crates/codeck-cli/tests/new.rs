@@ -44,6 +44,7 @@ const NO_LAUNCH: Launch<'static> = Launch {
     rules: &[],
     hidden: false,
     keep_alive: false,
+    otel_endpoint: None,
 };
 
 fn cwd() -> PathBuf {
@@ -72,6 +73,7 @@ fn sends_the_prompt_once_the_session_is_known_then_lets_go() {
             rules: &rules,
             hidden: true,
             keep_alive: false,
+            otel_endpoint: None,
         },
         &cwd(),
         "第一行\n第二行",

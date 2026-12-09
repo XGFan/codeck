@@ -7,7 +7,7 @@ pub mod notify;
 use std::sync::Arc;
 
 use codeck_host::lan::{DEFAULT_PORT, LanConfig, server};
-use codeck_host::{EventSink, Host, HostConfig, HostEvent};
+use codeck_host::{EventSink, Host, HostConfig, HostEvent, otel};
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_specta::{Builder, ErrorHandlingMode, Event, collect_events};
@@ -74,11 +74,15 @@ pub fn run() {
                 lan_sink(e.clone());
                 window_sink(e);
             });
-            // The port can be moved only for development, beside a daemon on the default one.
+            // The ports can be moved only for development, beside a daemon on the default ones.
             let port = std::env::var("CODECK_LAN_PORT")
                 .ok()
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(DEFAULT_PORT);
+            let otel_port = std::env::var("CODECK_OTEL_PORT")
+                .ok()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(otel::DEFAULT_PORT);
             let config = HostConfig {
                 reveal_path: Some(Arc::new(|p| {
                     tauri_plugin_opener::reveal_item_in_dir(p).map_err(|e| e.to_string())
@@ -94,6 +98,7 @@ pub fn run() {
                     app.path().resource_dir()?.join("web"),
                     port,
                 )),
+                otel_port: Some(otel_port),
                 ..HostConfig::desktop()
             };
             let host = Host::start(config, events)?;

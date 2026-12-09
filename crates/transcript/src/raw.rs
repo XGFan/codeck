@@ -53,6 +53,9 @@ pub struct RawEntry {
     /// Cost Claude Code itself logged on assistant entries (older versions only).
     #[serde(rename = "costUSD", default, deserialize_with = "lenient::number")]
     pub cost_usd: Option<f64>,
+    /// Assistant entries: id of the API request the reply came from (`req_…`).
+    #[serde(default, deserialize_with = "lenient::string")]
+    pub request_id: Option<String>,
     /// `system` entries.
     #[serde(default, deserialize_with = "lenient::string")]
     pub level: Option<String>,

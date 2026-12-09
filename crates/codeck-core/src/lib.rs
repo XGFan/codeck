@@ -16,6 +16,7 @@ pub mod scan;
 pub mod search;
 pub mod slash;
 pub mod stats;
+pub mod usage;
 
 pub use engine::{ChangeSet, Engine, EngineConfig, ProbePids};
 pub use error::{CoreError, CoreResult};

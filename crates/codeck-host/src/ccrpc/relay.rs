@@ -543,7 +543,7 @@ impl App {
             .stderr(Stdio::piped());
         logs::line(
             &mut gui.lock(),
-            &format!("spawn {} {sub} {}", self.ccrpc.display(), args.join(" ")),
+            &format!("spawn {} {sub} {}", self.ccrpc.display(), loggable(args)),
         );
         let mut child =
             spawn(&mut cmd).map_err(|e| io(format!("运行不了 {}：{e}", self.ccrpc.display())))?;
@@ -551,7 +551,7 @@ impl App {
         let stderr = child.stderr.take().ok_or_else(|| io("没有 stderr"))?;
         self.gui_line(&format!(
             "{id} {sub} {} → {}",
-            args.join(" "),
+            loggable(args),
             dir.display()
         ));
         let dir = Arc::new(Mutex::new(dir));
@@ -968,6 +968,25 @@ fn parse_records(out: &[u8]) -> serde_json::Result<AnalyzerRecords> {
     })
 }
 
+/// `args` as one line for gui.log, a `--settings` value (`--settings X` or `--settings=X`) as `<settings>`.
+fn loggable(args: &[String]) -> String {
+    let mut after_flag = false;
+    args.iter()
+        .map(|a| {
+            let hide = after_flag;
+            after_flag = a == "--settings";
+            if hide {
+                "<settings>"
+            } else if a.starts_with("--settings=") {
+                "--settings=<settings>"
+            } else {
+                a
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,6 +998,7 @@ mod tests {
             rules,
             hidden,
             keep_alive,
+            otel_endpoint: None,
         }
     }
     use std::os::unix::fs::PermissionsExt;
@@ -1563,5 +1583,18 @@ printf '%s\n' '{"dir":"/a","records":[{"file":"/a/2.json","at":"2026-11-06T03:38
         assert_eq!(last_chars("ab令牌桶", 3), "令牌桶");
         assert_eq!(last_chars("ab", 5), "ab");
         assert_eq!(last_chars("ab", 0), "");
+    }
+
+    #[test]
+    fn gui_log_hides_settings_values() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            loggable(&a(&["new", "--settings", "{\"env\":1}", "--add-dir", "/x"])),
+            "new --settings <settings> --add-dir /x"
+        );
+        assert_eq!(
+            loggable(&a(&["--settings={\"env\":1}", "--model", "opus"])),
+            "--settings=<settings> --model opus"
+        );
     }
 }

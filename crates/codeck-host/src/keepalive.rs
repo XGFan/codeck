@@ -9,6 +9,9 @@
 //! - 只续 clay 里装了插件、此刻空闲、空闲压缩关着的 Session：claude 的空闲压缩只看主线请求，`/btw` 推迟不了它（CoDeck 在
 //!   保活开着时启动的都关着，见 `ccrpc::launch`）。已有连接的经那个连接发，没有的临时 `ccrpc attach`，发完就断开。
 //! - 没续成的（跳过或失败）不算续过，[`RETRY`] 后再试；跳过的原因变了才写进 gui.log。
+//! - 续完对照 claude 报来的这次 `/btw`（OTel 事件，见 `crate::otel`，只有 CoDeck 启动的 claude 有）：它把上下文重新写进了
+//!   缓存（[`report`]），说明缓存已经没了，这次不算续过，直到它再有主线请求都不再续。没有报告的照旧算续过。
+//! - 每次续都在 gui.log 记一行（[`report_text`]）：结果、闲置多久、claude 报来的读写 token 与估算的 Cost、用时、下次大约几点。
 //! - 期间前端收到 `KeepAlive` 事件：面板开着时 Live 状态是 waiting，这不算等待作答。
 
 use std::collections::{HashMap, HashSet};
@@ -20,6 +23,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use codeck_core::model::LiveStatus;
+use codeck_core::usage::ApiRequest;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
@@ -43,6 +47,12 @@ const EXPIRY_MARGIN: Duration = Duration::from_secs(3 * 60);
 const RETRY: Duration = Duration::from_secs(5 * 60);
 /// How much of a transcript's end is read for its last `api-request` (one comes with every main-thread request).
 const TAIL_BYTES: u64 = 1 << 20;
+/// How long claude's report of the `/btw` may come after its answer (claude sends its events every 5 seconds).
+const REPORT_WAIT: Duration = Duration::from_secs(12);
+/// A `/btw` that wrote at least this many tokens to the cache, and at least half as many as it read, found the cache
+/// gone: a hit writes tens of tokens; a miss reads only the system prompt the Sessions share (some 15k) and writes the
+/// rest, which after a Session's first turn is about as much.
+const MISSED_WRITE: i64 = 10_000;
 /// For each step of a refresh: ccrpc's `ready`, the panel, the answer, closing it.
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -111,20 +121,24 @@ pub(crate) struct Seen {
 
 /// The Sessions whose cache to refresh at `now`: idle, with a one-hour cache claude does not renew itself, last used
 /// (the later of its last request and the last refresh) at least `interval` ago and not within [`EXPIRY_MARGIN`] of
-/// expiring, and not tried in the last [`RETRY`].
+/// expiring, not tried in the last [`RETRY`], and not found gone since its last request (`lost`: that request's time).
 pub(crate) fn due(
     now: SystemTime,
     interval: Duration,
     seen: &[Seen],
     refreshed: &HashMap<String, SystemTime>,
     tried: &HashMap<String, SystemTime>,
+    lost: &HashMap<String, SystemTime>,
 ) -> Vec<String> {
     let since = |t: SystemTime| now.duration_since(t).unwrap_or_default();
     seen.iter()
         .filter(|s| s.idle)
         .filter_map(|s| {
             let r = s.last_request?;
-            if !r.one_hour || r.renewed_by_claude {
+            if !r.one_hour
+                || r.renewed_by_claude
+                || lost.get(&s.session_id).is_some_and(|t| *t >= r.at)
+            {
                 return None;
             }
             let last = refreshed.get(&s.session_id).map_or(r.at, |t| r.at.max(*t));
@@ -134,6 +148,84 @@ pub(crate) fn due(
                 .then(|| s.session_id.clone())
         })
         .collect()
+}
+
+/// What claude reported of a keep-alive `/btw`: the Session's `side_question` requests since it was sent.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Report {
+    /// It read the cache.
+    Hit,
+    /// It wrote the context to the cache again (tokens read, written): the cache was gone.
+    Missed { read: i64, wrote: i64 },
+    /// None (claude not started by CoDeck), more than one (the user's own `/btw` too), or without cache figures.
+    Unknown,
+}
+
+pub(crate) fn report(requests: &[ApiRequest]) -> Report {
+    // claude may send one request's event again.
+    let ids: HashSet<&str> = requests.iter().map(|r| r.request_id.as_str()).collect();
+    let (1, Some(r)) = (ids.len(), requests.first()) else {
+        return Report::Unknown;
+    };
+    let (Some(read), Some(wrote)) = (r.cache_read_tokens, r.cache_creation_tokens) else {
+        return Report::Unknown;
+    };
+    if wrote >= MISSED_WRITE && wrote * 2 >= read {
+        Report::Missed { read, wrote }
+    } else {
+        Report::Hit
+    }
+}
+
+/// What gui.log says came of a refresh, from claude's report of its `/btw` (`requests`, judged as `report`) and the
+/// report's estimated `cost`.
+fn report_text(report: &Report, requests: &[ApiRequest], cost: Option<f64>) -> String {
+    let n = |v: Option<i64>| v.map_or("?".to_string(), |v| v.to_string());
+    let figures = |r: &ApiRequest| {
+        format!(
+            "{} 读 {} 写 {}（1 小时 {}）输入 {} 输出 {}，{}，{}",
+            r.model.as_deref().unwrap_or("?"),
+            n(r.cache_read_tokens),
+            n(r.cache_creation_tokens),
+            n(r.cache_creation_1h_tokens),
+            r.input_tokens,
+            r.output_tokens,
+            cost.map_or("Cost 未知".to_string(), |c| format!("约 ${c:.4}")),
+            r.request_id
+        )
+    };
+    let ids: HashSet<&str> = requests.iter().map(|r| r.request_id.as_str()).collect();
+    match (report, requests.first()) {
+        (Report::Hit, Some(r)) => format!("续上了：{}", figures(r)),
+        (Report::Missed { .. }, Some(r)) => {
+            format!("缓存已经没了，它再有主线请求前不再续：{}", figures(r))
+        }
+        (_, None) => format!(
+            "续了，claude 没报告这次 /btw（这个 claude 不是新版 CoDeck 启动的，或报告没在 {} 秒内到）",
+            REPORT_WAIT.as_secs()
+        ),
+        (_, Some(_)) if ids.len() > 1 => {
+            format!("续了，同时有 {} 条 /btw 的报告，判断不了", ids.len())
+        }
+        (_, Some(r)) => format!("续了，报告里没有缓存的数字：{}", figures(r)),
+    }
+}
+
+/// How long since `since` at `now`: `31 分`, `6 时 2 分`.
+fn idle(since: SystemTime, now: SystemTime) -> String {
+    let m = now.duration_since(since).unwrap_or_default().as_secs() / 60;
+    if m < 60 {
+        format!("{m} 分")
+    } else {
+        format!("{} 时 {} 分", m / 60, m % 60)
+    }
+}
+
+/// `t` in local time.
+fn local(t: SystemTime, format: &str) -> String {
+    chrono::DateTime::<chrono::Local>::from(t)
+        .format(format)
+        .to_string()
 }
 
 /// A transcript's last request as read: the file's size and modification time then, and what it held.
@@ -152,6 +244,8 @@ pub(crate) struct KeepAliveState {
     /// Each transcript's last request, with the size and modification time it was read at.
     requests: Mutex<HashMap<String, ReadRequest>>,
     running: Mutex<HashSet<String>>,
+    /// Sessions whose cache a refresh found gone, with their last main-thread request then: none until a later one.
+    lost: Mutex<HashMap<String, SystemTime>>,
 }
 
 impl KeepAliveState {
@@ -194,6 +288,17 @@ impl KeepAliveState {
         self.save(&r);
     }
 
+    /// A refresh found the cache gone, as of the Session's main-thread request at `last_request`.
+    fn lost(&self, session_id: &str, last_request: SystemTime) {
+        self.lost
+            .lock()
+            .insert(session_id.to_string(), last_request);
+        let mut r = self.refreshed.lock();
+        if r.remove(session_id).is_some() {
+            self.save(&r);
+        }
+    }
+
     /// The Sessions whose cache is being refreshed now (their `/btw` panel may be open).
     pub(crate) fn refreshing(&self) -> HashSet<String> {
         self.running.lock().clone()
@@ -215,6 +320,7 @@ impl KeepAliveState {
         self.requests
             .lock()
             .retain(|id, _| live.contains(id.as_str()));
+        self.lost.lock().retain(|id, _| live.contains(id.as_str()));
     }
 
     /// The last request in a Session's transcript at `path`, read again only once the file has changed.
@@ -283,8 +389,16 @@ impl Host {
             &seen,
             &ka.refreshed.lock(),
             &ka.tried.lock(),
+            &ka.lost.lock(),
         );
         for id in due {
+            let Some(last_request) = seen
+                .iter()
+                .find(|s| s.session_id == id)
+                .and_then(|s| s.last_request)
+            else {
+                continue;
+            };
             if !ka.running.lock().insert(id.clone()) {
                 continue;
             }
@@ -293,29 +407,34 @@ impl Host {
             let _ = std::thread::Builder::new()
                 .name("cv-keepalive-ping".into())
                 .spawn(move || {
-                    if host.keep_alive(&id) {
-                        host.keep_alive.refreshed(&id, SystemTime::now());
-                    }
+                    let sent = SystemTime::now();
+                    let how = host.keep_alive(&id, last_request.at);
+                    let done = SystemTime::now();
+                    // The panel is closed by now; the check below may wait for seconds.
                     host.keep_alive.running.lock().remove(&id);
+                    if let Some(how) = how {
+                        host.keep_alive_checked(&id, &how, sent..done, last_request.at);
+                    }
                 });
         }
         ka.keep_only(&seen.iter().map(|s| s.session_id.as_str()).collect());
     }
 
-    /// Refreshes one Session's cache, if ccrpc can reach it and it is still idle; whether it did.
-    fn keep_alive(&self, session_id: &str) -> bool {
+    /// Refreshes one Session's cache, if ccrpc can reach it and it is still idle; how it did (`via c3`, `attach …`), or
+    /// None. A failure is said in gui.log with how long the Session had been idle (since `last_request`).
+    fn keep_alive(&self, session_id: &str, last_request: SystemTime) -> Option<String> {
         let Ok(app) = self.ccrpc.app() else {
-            return false;
+            return None;
         };
         let route = match self.keep_alive_route(app, session_id) {
             Ok(Ok(r)) => r,
             Ok(Err(why)) => {
                 self.keep_alive_skipped(app, session_id, why);
-                return false;
+                return None;
             }
             Err(e) => {
                 self.keep_alive_skipped(app, session_id, e.message);
-                return false;
+                return None;
             }
         };
         self.keep_alive.skipped.lock().remove(session_id);
@@ -332,13 +451,56 @@ impl Host {
             Route::Attach(holder) => (format!("attach {holder}"), via_attach(app, &holder)),
         };
         let error = result.err().map(|e| e.message);
-        app.gui_line(&format!(
-            "keepalive {session_id} {how}: {}",
-            error.as_deref().unwrap_or("ok")
-        ));
-        let ok = error.is_none();
-        emit(false, error);
-        ok
+        if let Some(e) = &error {
+            app.gui_line(&format!(
+                "keepalive {session_id} {how}: 失败，{e} · 闲置 {}",
+                idle(last_request, SystemTime::now())
+            ));
+        }
+        emit(false, error.clone());
+        error.is_none().then_some(how)
+    }
+
+    /// Counts the refresh (`how`, between `at`'s ends), unless claude reports that its `/btw` found the cache gone
+    /// ([`report`]): then none until a main-thread request later than `last_request`. Says in gui.log what came of it.
+    fn keep_alive_checked(
+        &self,
+        session_id: &str,
+        how: &str,
+        at: std::ops::Range<SystemTime>,
+        last_request: SystemTime,
+    ) {
+        let (sent, done) = (at.start, at.end);
+        let since = sent
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let requests = self.otel.wait_for(Instant::now() + REPORT_WAIT, |r| {
+            r.session_id == session_id
+                && r.query_source.as_deref() == Some("side_question")
+                && r.ts_ms >= since
+        });
+        let report = report(&requests);
+        let next = if matches!(report, Report::Missed { .. }) {
+            self.keep_alive.lost(session_id, last_request);
+            String::new()
+        } else {
+            self.keep_alive.refreshed(session_id, done);
+            let interval =
+                Duration::from_secs(u64::from(settings::load().keep_alive_minutes()) * 60);
+            format!(" · 下次约 {}", local(done + interval, "%H:%M"))
+        };
+        let cost = requests
+            .first()
+            .and_then(|r| self.state.engine().api_request_cost(r));
+        if let Ok(app) = self.ccrpc.app() {
+            app.gui_line(&format!(
+                "keepalive {session_id} {how}: {} · 闲置 {}（上次主线请求 {}）· 用时 {:.1} 秒{next}",
+                report_text(&report, &requests, cost),
+                idle(last_request, sent),
+                local(last_request, "%m-%d %H:%M:%S"),
+                done.duration_since(sent).unwrap_or_default().as_secs_f64(),
+            ));
+        }
     }
 
     /// Says in gui.log why a Session was not refreshed, once for each reason in a row.
@@ -647,7 +809,7 @@ mod tests {
     fn due_from_the_interval_until_close_to_expiry() {
         let s = [seen("a", true, Some(request(t0())))];
         let none = HashMap::new();
-        let at = |m: u32| due(t0() + m * MIN, 40 * MIN, &s, &none, &none);
+        let at = |m: u32| due(t0() + m * MIN, 40 * MIN, &s, &none, &none, &none);
         assert!(at(39).is_empty());
         assert_eq!(at(40), ["a"]);
         assert_eq!(at(56), ["a"]);
@@ -661,18 +823,24 @@ mod tests {
         let s = [seen("a", true, Some(request(t0())))];
         let none = HashMap::new();
         let refreshed = HashMap::from([("a".to_string(), t0() + 40 * MIN)]);
-        assert!(due(t0() + 70 * MIN, 40 * MIN, &s, &refreshed, &none).is_empty());
-        assert_eq!(due(t0() + 80 * MIN, 40 * MIN, &s, &refreshed, &none), ["a"]);
+        assert!(due(t0() + 70 * MIN, 40 * MIN, &s, &refreshed, &none, &none).is_empty());
+        assert_eq!(
+            due(t0() + 80 * MIN, 40 * MIN, &s, &refreshed, &none, &none),
+            ["a"]
+        );
         // Tried at 40 and nothing came of it: again at 45, not counted as a refresh.
         let tried = HashMap::from([("a".to_string(), t0() + 40 * MIN)]);
-        assert!(due(t0() + 44 * MIN, 40 * MIN, &s, &none, &tried).is_empty());
-        assert_eq!(due(t0() + 45 * MIN, 40 * MIN, &s, &none, &tried), ["a"]);
+        assert!(due(t0() + 44 * MIN, 40 * MIN, &s, &none, &tried, &none).is_empty());
+        assert_eq!(
+            due(t0() + 45 * MIN, 40 * MIN, &s, &none, &tried, &none),
+            ["a"]
+        );
     }
 
     #[test]
     fn busy_unknown_five_minute_and_self_renewed_caches_are_left_alone() {
         let none = HashMap::new();
-        let at = |s: Seen| due(t0() + 45 * MIN, 40 * MIN, &[s], &none, &none);
+        let at = |s: Seen| due(t0() + 45 * MIN, 40 * MIN, &[s], &none, &none, &none);
         assert!(at(seen("a", false, Some(request(t0())))).is_empty());
         assert!(at(seen("a", true, None)).is_empty());
         let five = LastRequest {
@@ -685,6 +853,118 @@ mod tests {
             ..request(t0())
         };
         assert!(at(seen("a", true, Some(renewed))).is_empty());
+    }
+
+    #[test]
+    fn a_cache_found_gone_is_left_alone_until_the_next_request() {
+        let none = HashMap::new();
+        let lost = HashMap::from([("a".to_string(), t0())]);
+        let at = |r: SystemTime, now: Duration| {
+            due(
+                t0() + now,
+                40 * MIN,
+                &[seen("a", true, Some(request(r)))],
+                &none,
+                &none,
+                &lost,
+            )
+        };
+        assert!(at(t0(), 45 * MIN).is_empty());
+        // A main-thread request after it: due again, from that request.
+        assert!(at(t0() + 50 * MIN, 85 * MIN).is_empty());
+        assert_eq!(at(t0() + 50 * MIN, 90 * MIN), ["a"]);
+    }
+
+    fn side_question(read: Option<i64>, wrote: Option<i64>) -> ApiRequest {
+        ApiRequest {
+            ts_ms: 0,
+            session_id: "a".into(),
+            request_id: "req_1".into(),
+            query_source: Some("side_question".into()),
+            model: Some("claude-opus-5-5".into()),
+            input_tokens: 415,
+            output_tokens: 4,
+            cache_read_tokens: read,
+            cache_creation_tokens: wrote,
+            cache_creation_1h_tokens: Some(0),
+            fast: false,
+        }
+    }
+
+    #[test]
+    fn a_btw_that_wrote_the_context_again_found_the_cache_gone() {
+        // As measured on claude 2.1.337: a hit reads the context and writes a few tokens; a miss reads the shared
+        // system prompt only and writes the rest.
+        assert_eq!(
+            report(&[side_question(Some(28_285), Some(14))]),
+            Report::Hit
+        );
+        assert_eq!(
+            report(&[side_question(Some(15_305), Some(258_000))]),
+            Report::Missed {
+                read: 15_305,
+                wrote: 258_000
+            }
+        );
+        // After a Session's first turn (measured too): half rewritten is a miss as well.
+        assert!(matches!(
+            report(&[side_question(Some(15_305), Some(13_565))]),
+            Report::Missed { .. }
+        ));
+        // A context too small to matter, or a long last reply over a large cache read.
+        assert_eq!(report(&[side_question(Some(0), Some(9_999))]), Report::Hit);
+        assert_eq!(
+            report(&[side_question(Some(200_000), Some(60_000))]),
+            Report::Hit
+        );
+        // No report, two (the user's own /btw too), or no cache figures: as without reports.
+        assert_eq!(report(&[]), Report::Unknown);
+        let mut other = side_question(Some(0), Some(50_000));
+        other.request_id = "req_2".into();
+        let two = [side_question(Some(0), Some(50_000)), other];
+        assert_eq!(report(&two), Report::Unknown);
+        // One request reported twice is one.
+        let again = [
+            side_question(Some(0), Some(50_000)),
+            side_question(Some(0), Some(50_000)),
+        ];
+        assert!(matches!(report(&again), Report::Missed { .. }));
+        assert_eq!(
+            report(&[side_question(None, Some(50_000))]),
+            Report::Unknown
+        );
+    }
+
+    #[test]
+    fn gui_log_says_what_came_of_a_refresh() {
+        let hit = [side_question(Some(28_285), Some(14))];
+        let text = report_text(&report(&hit), &hit, Some(0.0074));
+        assert_eq!(
+            text,
+            "续上了：claude-opus-5-5 读 28285 写 14（1 小时 0）输入 415 输出 4，约 $0.0074，req_1"
+        );
+        let missed = [side_question(Some(15_305), Some(258_000))];
+        let text = report_text(&report(&missed), &missed, None);
+        assert!(
+            text.starts_with("缓存已经没了，它再有主线请求前不再续："),
+            "{text}"
+        );
+        assert!(
+            text.contains("读 15305 写 258000") && text.contains("Cost 未知"),
+            "{text}"
+        );
+        assert!(report_text(&Report::Unknown, &[], None).contains("claude 没报告这次 /btw"));
+        let mut other = side_question(Some(0), Some(50_000));
+        other.request_id = "req_2".into();
+        let two = [side_question(Some(0), Some(50_000)), other];
+        assert!(report_text(&report(&two), &two, None).contains("同时有 2 条"));
+        let bare = [side_question(None, None)];
+        assert!(
+            report_text(&report(&bare), &bare, None)
+                .contains("没有缓存的数字：claude-opus-5-5 读 ? 写 ?")
+        );
+        assert_eq!(idle(t0(), t0() + 31 * MIN), "31 分");
+        assert_eq!(idle(t0(), t0() + 362 * MIN), "6 时 2 分");
     }
 
     #[test]

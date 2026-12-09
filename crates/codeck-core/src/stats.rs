@@ -2,12 +2,14 @@
 //!
 //! Semantics (each drillable dimension has a [`Drill`](crate::model::Drill) in `index::reader`
 //! that returns exactly the visible sessions carrying the contributing rows):
-//! - Scope: non-empty sessions (`is_empty = 0`); the time range applies to each message's own
-//!   timestamp (`messages.ts_ms`), both bounds inclusive. A superseded session's own billed rows
-//!   still count here, and drill-down maps them to its visible continuation successor.
-//! - A "request" is a row matching [`billed_tokens_sql`]: a billed assistant message carrying
-//!   tokens (main conversation + Subagents; cross-session duplicates count once on the billed
-//!   session; unpriced models still count as requests).
+//! - Scope: non-empty sessions (`is_empty = 0`); the time range applies to each request's own
+//!   timestamp, both bounds inclusive. A superseded session's own billed rows still count here,
+//!   and drill-down maps them to its visible continuation successor.
+//! - A "request" is a row of [`requests_sql`]: a billed assistant message carrying tokens (main
+//!   conversation + Subagents; cross-session duplicates count once on the billed session; unpriced
+//!   models still count as requests), or an API request of claude's OTel ledger that no such
+//!   message records (`/btw` and others that never reach a transcript, [`crate::usage`]); one in a
+//!   session the index does not hold, or holds as empty, does not count.
 //! - `hourly`: emitted only when the request specifies both bounds, `from_ms <= to_ms` (compared
 //!   in unix milliseconds, not local wall clock), and `to_ms - from_ms <= 8 days`. Buckets span
 //!   every local hour from `floor_hour(from)` through `floor_hour(to)`, skipping DST-gap hours
@@ -67,6 +69,28 @@ pub(crate) fn billed_tokens_sql() -> String {
     format!(
         "role = {MSG_ASSISTANT} AND billed = 1
             AND (in_tok > 0 OR out_tok > 0 OR cr_tok > 0 OR cc_tok > 0)"
+    )
+}
+
+/// The requests of stats and drill-down, as a table: the rows of [`billed_tokens_sql`], plus the
+/// `api_requests` no such row records, matched by request id across sessions and at any time (the
+/// two timestamps of one request differ by seconds). Columns: `session_id`, `ts_ms`, `model`,
+/// `in_tok`, `out_tok`, `cr_tok`, `cc_tok`, `cost`. `cond` (over them; empty for none) filters
+/// both parts, so its parameters are bound twice unless numbered.
+pub(crate) fn requests_sql(cond: &str) -> String {
+    let and = if cond.is_empty() {
+        String::new()
+    } else {
+        format!(" AND {cond}")
+    };
+    let billed = billed_tokens_sql();
+    format!(
+        "SELECT session_id, ts_ms, model, in_tok, out_tok, cr_tok, cc_tok, cost
+            FROM messages WHERE {billed}{and}
+         UNION ALL
+         SELECT session_id, ts_ms, model, in_tok, out_tok, cr_tok, cc_tok, cost
+            FROM api_requests a WHERE NOT EXISTS (SELECT 1 FROM messages m
+                WHERE m.request_id = a.request_id AND {billed}){and}"
     )
 }
 
@@ -151,17 +175,13 @@ pub fn compute(conn: &Connection, r: &StatsRequest) -> CoreResult<Stats> {
     let mut session_aggs: HashMap<String, SessionAgg> = HashMap::new();
 
     {
-        let mut sql = format!(
-            "SELECT session_id, ts_ms, model, in_tok, out_tok, cr_tok, cc_tok, cost
-             FROM messages WHERE {billed}",
-            billed = billed_tokens_sql()
-        );
         // Unranged: a plain table scan beats walking `messages_ts` back into the table.
-        let bounds = if ranged { vec![from, to] } else { vec![] };
-        if ranged {
-            sql.push_str(" AND ts_ms >= ?1 AND ts_ms <= ?2");
-        }
-        let mut st = conn.prepare(&sql)?;
+        let (cond, bounds) = if ranged {
+            ("ts_ms >= ?1 AND ts_ms <= ?2", vec![from, to])
+        } else {
+            ("", vec![])
+        };
+        let mut st = conn.prepare(&requests_sql(cond))?;
         let mut rows = st.query(params_from_iter(bounds))?;
         while let Some(row) = rows.next()? {
             let sid = row.get_ref(0)?.as_str().unwrap_or_default();
