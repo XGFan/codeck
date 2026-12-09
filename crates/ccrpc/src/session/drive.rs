@@ -130,13 +130,17 @@ impl Engine {
         Ok(())
     }
 
-    /// Every failed reading of the screen ends here. At a size other than [`WORK_SIZE`] the PTY
+    /// Every failed reading of the screen ends here (a dialog held by a draft, see
+    /// [`held_by_draft`], says so instead). At a size other than [`WORK_SIZE`] the PTY
     /// switches to it, so that trying again reads the screen as Claude Code lays it out.
     pub(super) fn unrecognized(&mut self, context: &str, s: Option<&Screen>) -> CmdErr {
         let lines = match s {
             Some(s) => s.lines.clone(),
             None => self.screen().map(|s| s.lines).unwrap_or_default(),
         };
+        if recognize::waits_for_draft(&lines) {
+            return held_by_draft();
+        }
         let id = self.next_screen_id("unrecognized");
         self.emit_request(
             json!({"type": "unrecognized", "request_id": id, "context": context, "lines": lines}),
@@ -1059,6 +1063,15 @@ fn is_slash_command(text: &str) -> bool {
         && text
             .strip_prefix('/')
             .is_some_and(|r| r.starts_with(|c: char| !c.is_whitespace()))
+}
+
+/// 2.1.339 holds a permission dialog or question until the input box's draft is sent or cleared:
+/// a key would land in the draft, so none is pressed.
+pub(super) fn held_by_draft() -> CmdErr {
+    (
+        "input_not_empty",
+        "输入框里有未发送的文字，claude 要等它发出或清空才接受作答".into(),
+    )
 }
 
 #[cfg(test)]

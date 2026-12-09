@@ -171,17 +171,19 @@ export function QuestionForm({ r, c, fit = false }: { r: QuestionEvent; c: ConnS
         <Button size="sm" disabled={busy || !ready} onClick={submit} data-testid="submit-answer">
           提交
         </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          // As in Claude Code: from a question not answered (a single question's pick is its answer at once).
-          disabled={busy || !unanswered}
-          title={unanswered ? "先不作答，和 Claude 聊聊这些问题" : "每道题都已作答"}
-          onClick={() => void chat()}
-          data-testid="chat-about-question"
-        >
-          先聊聊
-        </Button>
+        {r.chat !== false && (
+          <Button
+            size="sm"
+            variant="outline"
+            // As in Claude Code: from a question not answered (a single question's pick is its answer at once).
+            disabled={busy || !unanswered}
+            title={unanswered ? "先不作答，和 Claude 聊聊这些问题" : "每道题都已作答"}
+            onClick={() => void chat()}
+            data-testid="chat-about-question"
+          >
+            先聊聊
+          </Button>
+        )}
         {ready && unanswered > 0 && (
           <span className="text-[12px] text-secondary" data-testid="question-unanswered">
             {unanswered} 题未作答

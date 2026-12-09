@@ -158,7 +158,13 @@ Enter to select · Tab/Arrow keys to navigate · Esc to cancel
 - 最后的 Submit 标签显示 `Review your answers` 与 `1. Submit answers` / `2. Cancel`，按 `1` 提交。有题没答（用 `right` 跳过）时多一行 `Some questions are unanswered`，照样能提交，结果只列答了的题（2.1.332，`mock_model_ask_before_attach`）。
 - Other：按 `Type something.` 的编号进入输入状态（提示行出现 `ctrl+g to edit in Vim`），写入文字后回车。多选题里是 `[ ] Type something`。
 - 2.1.318：题目画在 `│ ` 引用条里（每行开头），中文折行处不加空格；按键与上面相同（`mock_model_ask_before_attach` 实测单题与两题）。提问出现时没有 ccrpc 连着，插件的 hook 无输出返回，对话框照常等人作答。
-- Chat about this（2.1.318，`mock_model_ask_chat`）：每题的选项下有分隔线和编号的 `Chat about this`（单选在 `Type something.` 之后，多选在 `Submit` 行之后），按编号即生效；结果记为拒绝的 tool_result（`The user doesn't want to proceed with this tool use. … The user wants to clarify these questions. … Questions asked:`，每题 `- "题目"` 下一行 `  Answer: …` 或 `  (No answer provided)`），屏幕显示 `User declined to answer questions`，模型接着回复，本轮继续。多题时 `right` / `left` 在题目与 Review 之间切换，没答的题可跳过；多选题勾上就算答了（不必到 Submit）。主线的 PermissionRequest hook 还在运行时，对话框不接数字键（Enter 照常选中光标所在项）。2.1.332（`mock_model_ask_chat`）：hook 运行期间 `up` / `down` 照常移动光标；hook 无输出返回后，数字键与 `left` / `right` 还要过一会儿才接，放行后立即按的必丢（空闲时 111ms 按的丢、307ms 的生效，机器忙时更久），与 hook 进程是否已退出无关（把它的退出推迟 1.6s，0.8s 时按的键照样生效）。键按顺序读：没生效的键后面补一个 `down`，光标动了而对话框别处没变，就说明前一个键已被读到并丢掉，可以安全地再按。
+- Chat about this（2.1.318，`mock_model_ask_chat`；2.1.339 起没有）：每题的选项下有分隔线和编号的 `Chat about this`（单选在 `Type something.` 之后，多选在 `Submit` 行之后），按编号即生效；结果记为拒绝的 tool_result（`The user doesn't want to proceed with this tool use. … The user wants to clarify these questions. … Questions asked:`，每题 `- "题目"` 下一行 `  Answer: …` 或 `  (No answer provided)`），屏幕显示 `User declined to answer questions`，模型接着回复，本轮继续。多题时 `right` / `left` 在题目与 Review 之间切换，没答的题可跳过；多选题勾上就算答了（不必到 Submit）。主线的 PermissionRequest hook 还在运行时，对话框不接数字键（Enter 照常选中光标所在项）。2.1.332（`mock_model_ask_chat`）：hook 运行期间 `up` / `down` 照常移动光标；hook 无输出返回后，数字键与 `left` / `right` 还要过一会儿才接，放行后立即按的必丢（空闲时 111ms 按的丢、307ms 的生效，机器忙时更久），与 hook 进程是否已退出无关（把它的退出推迟 1.6s，0.8s 时按的键照样生效）。键按顺序读：没生效的键后面补一个 `down`，光标动了而对话框别处没变，就说明前一个键已被读到并丢掉，可以安全地再按。
+
+## AskUserQuestion（2026-12-09，2.1.339）
+
+- 布局见 `tests/fixtures/screens/ask_339_*.txt`：标签行 `Ask · Color` 或 `Ask  Color ✔   Sizes   Submit`（`✔` 为已答），题目下直接是选项，最后一项 `Type something else`；没有 `Chat about this`、选项预览与 `Review your answers` 标题。多选题末尾是不带编号的 `Next`（多题）或 `Submit`（一题）。数字键照旧，多选切换勾选时光标不动。（测：`mock_model_ask_before_attach`）
+- 自由文本：在任一选项上打字或按 `Type something else` 的编号，都在那一行输入（提示行带 `ctrl+g to edit in Vim`），回车提交，结果同 Other。输入中按 Esc 拒绝这次提问，打的字移到输入框。（测：`mock_model_ask_before_attach`）
+- 输入框有没发出的文字时，审批框与提问照常画出但没有 `❯`，提示行换成 `Send or clear your message to answer · ctrl+s to stash`，按键进输入框，进程文件照常 `waiting`。hook 回的决定照常生效，草稿留在输入框；清空后对话框恢复。回复前按 Esc 中止时 claude 把提示词放回输入框，CoDeck 自己也会碰上。（测：`mock_model_answers_wait_for_a_draft`）
 
 ## hooks 与插件（2.1.317）
 

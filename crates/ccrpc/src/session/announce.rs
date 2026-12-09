@@ -364,9 +364,12 @@ impl Engine {
                         None => return,
                     },
                 };
+                let chat = super::requests::offers_chat(
+                    self.pf.as_ref().and_then(|p| p.version.as_deref()),
+                );
                 let ev = json!({"type": "question", "request_id": id, "tool_use_id": id,
                     "questions": input.get("questions").cloned().unwrap_or(Value::Null), "agent_id": agent_id,
-                    "from_code": super::code_calls::from_code(&id)});
+                    "from_code": super::code_calls::from_code(&id), "chat": chat});
                 self.announced = Some(Announced::Request(id));
                 self.emit_request(ev);
             }
@@ -492,6 +495,11 @@ impl Engine {
         // One analysis at a time; meanwhile nothing else is reported for the dialog.
         if self.analysis.is_some() {
             return true;
+        }
+        // A dialog waiting for the input box's draft (2.1.339) is not one to learn: keys go to the
+        // draft.
+        if recognize::waits_for_draft(&s.lines) {
+            return false;
         }
         // What the built-in recognizers know is never sent out.
         if recognize::permission(&s.lines).is_some()

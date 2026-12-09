@@ -33,7 +33,8 @@ fn option_id(choice: &Value, label: &str) -> Value {
 /// over ~8 s, `MOCK-FAIL` with HTTP 400, `MOCK-TOOL` with a Bash call (`touch mock-tool.txt`),
 /// `MOCK-WRITE <path>` with a Write call, `MOCK-WORKTREE` / `MOCK-EXITWT` with EnterWorktree / ExitWorktree,
 /// `MOCK-PLAN` (in plan mode) with a Write of the plan file, then ExitPlanMode,
-/// `MOCK-ASK` with an AskUserQuestion call (`MOCK-ASKS`: two questions, the second multi-select),
+/// `MOCK-ASK` with an AskUserQuestion call (`MOCK-ASKS`: two questions, the second multi-select;
+/// `MOCK-ASKM`: the multi-select one alone),
 /// `MOCK-SUBAGENT` with a background Agent call whose Subagent runs `MOCK-TOOL`'s Bash call,
 /// `MOCK-BG <gate>` with a background shell waiting for `<gate>` (created once the second Bash
 /// finishes and the final ~8 s reply begins streaming, so the background task deterministically
@@ -41,6 +42,7 @@ fn option_id(choice: &Value, label: &str) -> Value {
 /// slowly);
 /// `MOCK-LINES` with three lines of text, 300 ms apart (shown a few lines at a time); `MOCK-SPLIT` with
 /// text, a Glob call and more text in one message; `MOCK-NARRATION` with narration and text;
+/// `MOCK-DELAY` 3 s later than it would;
 /// anything else (tool results too) with text `ok`.
 pub(crate) fn mock_model() -> String {
     use std::net::TcpListener;
@@ -99,6 +101,10 @@ pub(crate) fn mock_model() -> String {
                         .join("\n"),
                     _ => String::new(),
                 };
+                // `MOCK-DELAY`: time to type into the input box before the reply (a tool call) comes.
+                if text.contains("MOCK-DELAY") {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
                 if text.contains("MOCK-FAIL") {
                     return reply(
                         &mut s,
@@ -241,6 +247,8 @@ pub(crate) fn mock_model() -> String {
                         "multiSelect": true});
                     let questions = if text.contains("MOCK-ASKS") {
                         json!([color, sizes])
+                    } else if text.contains("MOCK-ASKM") {
+                        json!([sizes])
                     } else {
                         json!([color])
                     };
@@ -1875,7 +1883,9 @@ fn mock_model_hidden() {
 /// An AskUserQuestion asked while no ccrpc holds its hook (the ccrpc that sent the prompt left):
 /// the next ccrpc reads it from the transcript and answers it with keys on the dialog, for one
 /// question and for two (tabbed, the second multi-select, submitted on the Review tab), also with
-/// the first not answered (passed with `right`), but not when the terminal has an answer for it.
+/// the first not answered (passed with `right`), but not when the terminal has an answer for it;
+/// a multi-select question alone (its Submit row), and an answer of its own starting with a digit
+/// (typed once the free-text row is active, not taken for an option).
 #[test]
 #[ignore = "real Claude Code against a local mock model; needs toh and claude"]
 fn mock_model_ask_before_attach() {
@@ -1929,8 +1939,10 @@ fn mock_model_ask_before_attach() {
     // submit it): refused before any key, the dialog as it was for the person to finish.
     let (q, mut rpc) = ask_and_leave(rpc, "q4", "MOCK-ASKS both");
     rpc.call("t4", json!({"type": "send_keys", "keys": [{"text": "1"}]}));
+    // The tab row: `☒ Color`; 2.1.339: `Ask  Color ✔   Sizes   Submit`.
     wait_screen(&mut rpc, "第一题已答", |l| {
-        l.iter().any(|r| r.contains('☒'))
+        l.iter()
+            .any(|r| r.contains('☒') || r.trim_start().starts_with("Ask  Color ✔"))
     });
     rpc.send(
         json!({"id": "a4", "type": "answer_question", "request_id": q["request_id"],
@@ -1943,9 +1955,26 @@ fn mock_model_ask_before_attach() {
         json!({"type": "send_keys", "keys": [{"text": "2"}, "right"]}),
     );
     wait_screen(&mut rpc, "Review", |l| {
-        l.iter().any(|r| r.trim() == "Review your answers")
+        l.iter()
+            .any(|r| r.trim() == "Review your answers" || r.trim() == "❯ 1. Submit answers")
     });
     rpc.call("t6", json!({"type": "send_keys", "keys": [{"text": "1"}]}));
+    rpc.event("turn_end", Duration::from_secs(30));
+
+    let (q, mut rpc) = ask_and_leave(rpc, "q5", "MOCK-ASKM sizes");
+    rpc.call(
+        "a5",
+        json!({"type": "answer_question", "request_id": q["request_id"],
+        "answers": [{"options": ["M", "L"]}]}),
+    );
+    rpc.event("turn_end", Duration::from_secs(30));
+
+    let (q, mut rpc) = ask_and_leave(rpc, "q6", "MOCK-ASK which");
+    rpc.call(
+        "a6",
+        json!({"type": "answer_question", "request_id": q["request_id"],
+        "answers": [{"other": "2 shades of teal"}]}),
+    );
     rpc.event("turn_end", Duration::from_secs(30));
 
     let m = rpc.call("m1", json!({"type": "get_messages"}));
@@ -1979,12 +2008,25 @@ fn mock_model_ask_before_attach() {
             .any(|c| c.contains(r#""Which color?"="Red", "Which sizes?"="M""#)),
         "拒绝之后对话框不是原样：{results:?}"
     );
+    assert!(
+        results
+            .iter()
+            .any(|c| c.contains(r#""Which sizes?"="M, L""#) && !c.contains("Which color?")),
+        "单独一道多选题的结果不对：{results:?}"
+    );
+    assert!(
+        results
+            .iter()
+            .any(|c| c.contains(r#""Which color?"="2 shades of teal""#)),
+        "自己写的答案不对：{results:?}"
+    );
 }
 
 /// `Chat about this` (`answer_question` with `chat`): the hook is let go and the dialog answered
 /// with keys, the answers given so far kept; Claude Code records the call as rejected, listing
 /// them, and the turn goes on to the model's reply. Two questions with only the second answered
-/// (the first passed with `right`), with only the first answered, and a single question. Then
+/// (the first passed with `right`), with only the first answered, and a single question; from
+/// 2.1.339 (no `Chat about this`, the question says `chat: false`) refused before anything. Then
 /// submitted (no chat) with one not answered, through the hook.
 #[test]
 #[ignore = "real Claude Code against a local mock model; needs toh and claude"]
@@ -2013,60 +2055,76 @@ fn mock_model_ask_chat() {
             .to_string()
     };
 
-    // Every question answered: refused before any key, the dialog still up.
     rpc.forget();
     rpc.call("p0", json!({"type": "prompt", "text": "MOCK-ASK which"}));
     let q = rpc.event("question", Duration::from_secs(30));
-    rpc.send(
-        json!({"id": "c0", "type": "answer_question", "request_id": q["request_id"],
-        "chat": true, "answers": [{"options": ["Red"]}]}),
-    );
-    let r = rpc.until("c0", Duration::from_secs(20), |v| v["id"] == "c0");
-    assert_eq!(r["error"]["code"], "bad_request", "{r}");
-    // None answered: the call may leave `answers` out.
-    rpc.call(
-        "a0",
-        json!({"type": "answer_question", "request_id": q["request_id"], "chat": true}),
-    );
-    rpc.event("turn_end", Duration::from_secs(30));
+    if q["chat"] == false {
+        // 2.1.339 took `Chat about this` away: refused before the hook is let go or a key is
+        // pressed, the question still there to answer through its hook.
+        rpc.send(json!({"id": "c0", "type": "answer_question", "request_id": q["request_id"], "chat": true}));
+        let r = rpc.until("c0", Duration::from_secs(20), |v| v["id"] == "c0");
+        assert_eq!(r["error"]["code"], "unsupported", "{r}");
+        let (_, before) = rpc.call_seeing(
+            "a0",
+            json!({"type": "answer_question", "request_id": q["request_id"],
+            "answers": [{"options": ["Blue"]}]}),
+        );
+        assert!(ended(&before, &q["request_id"]), "{before:?}");
+        let t = rpc.event("turn_end", Duration::from_secs(30));
+        assert_eq!(t["aborted"], false, "{t}");
+    } else {
+        // Every question answered: refused before any key, the dialog still up.
+        rpc.send(
+            json!({"id": "c0", "type": "answer_question", "request_id": q["request_id"],
+            "chat": true, "answers": [{"options": ["Red"]}]}),
+        );
+        let r = rpc.until("c0", Duration::from_secs(20), |v| v["id"] == "c0");
+        assert_eq!(r["error"]["code"], "bad_request", "{r}");
+        // None answered: the call may leave `answers` out.
+        rpc.call(
+            "a0",
+            json!({"type": "answer_question", "request_id": q["request_id"], "chat": true}),
+        );
+        rpc.event("turn_end", Duration::from_secs(30));
 
-    let r = chat(
-        &mut rpc,
-        1,
-        "MOCK-ASKS both",
-        json!([null, {"options": ["S", "L"]}]),
-    );
-    assert!(
-        r.contains("The user wants to clarify these questions."),
-        "{r}"
-    );
-    assert!(
-        r.contains("- \"Which color?\"\n  (No answer provided)"),
-        "{r}"
-    );
-    assert!(r.contains("- \"Which sizes?\"\n  Answer: S, L"), "{r}");
+        let r = chat(
+            &mut rpc,
+            1,
+            "MOCK-ASKS both",
+            json!([null, {"options": ["S", "L"]}]),
+        );
+        assert!(
+            r.contains("The user wants to clarify these questions."),
+            "{r}"
+        );
+        assert!(
+            r.contains("- \"Which color?\"\n  (No answer provided)"),
+            "{r}"
+        );
+        assert!(r.contains("- \"Which sizes?\"\n  Answer: S, L"), "{r}");
 
-    let r = chat(
-        &mut rpc,
-        2,
-        "MOCK-ASKS both",
-        json!([{"options": ["Blue"]}, null]),
-    );
-    assert!(r.contains("- \"Which color?\"\n  Answer: Blue"), "{r}");
-    assert!(
-        r.contains("- \"Which sizes?\"\n  (No answer provided)"),
-        "{r}"
-    );
+        let r = chat(
+            &mut rpc,
+            2,
+            "MOCK-ASKS both",
+            json!([{"options": ["Blue"]}, null]),
+        );
+        assert!(r.contains("- \"Which color?\"\n  Answer: Blue"), "{r}");
+        assert!(
+            r.contains("- \"Which sizes?\"\n  (No answer provided)"),
+            "{r}"
+        );
 
-    let r = chat(&mut rpc, 3, "MOCK-ASK which", json!([null]));
-    assert!(
-        r.contains("The user wants to clarify these questions."),
-        "{r}"
-    );
-    assert!(
-        r.contains("- \"Which color?\"\n  (No answer provided)"),
-        "{r}"
-    );
+        let r = chat(&mut rpc, 3, "MOCK-ASK which", json!([null]));
+        assert!(
+            r.contains("The user wants to clarify these questions."),
+            "{r}"
+        );
+        assert!(
+            r.contains("- \"Which color?\"\n  (No answer provided)"),
+            "{r}"
+        );
+    }
 
     // Submitted (no chat) with a question not answered, through the hook: left out of the
     // answers, as the Review tab submits it. None answered: refused before anything is sent.
@@ -2098,6 +2156,135 @@ fn mock_model_ask_chat() {
     assert!(
         r.contains(r#""Which sizes?"="M""#) && !r.contains("Which color?"),
         "{r}"
+    );
+}
+
+/// The input box shows `text` (a message not sent; `❯` is followed by a no-break space).
+fn input_shows(lines: &[String], text: &str) -> bool {
+    lines
+        .iter()
+        .any(|l| l.replace('\u{a0}', " ").trim() == format!("❯ {text}"))
+}
+
+/// 2.1.339 holds a question or permission dialog while the input box has a message not sent
+/// (drawn without `❯`, keys go to the draft). Answered through its hook it goes as before and the
+/// draft stays; answered with keys (no hook holds the question; "always allow") it is refused
+/// before any key with `input_not_empty`, and once the draft is cleared the dialog takes it.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_answers_wait_for_a_draft() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    let ready = start_session(&mut rpc, &env);
+    let holder = ready["holder_id"].as_str().unwrap().to_string();
+    let held_by_draft = |l: &[String]| {
+        l.iter()
+            .any(|r| r.contains("Send or clear your message to answer"))
+    };
+
+    // A question its hook holds.
+    rpc.forget();
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-DELAY MOCK-ASK which"}),
+    );
+    rpc.call(
+        "k1",
+        json!({"type": "send_keys", "keys": [{"text": "kept draft"}]}),
+    );
+    let q = rpc.event("question", Duration::from_secs(30));
+    wait_screen(&mut rpc, "w1", held_by_draft);
+    let (_, before) = rpc.call_seeing(
+        "a1",
+        json!({"type": "answer_question", "request_id": q["request_id"],
+        "answers": [{"options": ["Blue"]}]}),
+    );
+    assert!(ended(&before, &q["request_id"]), "{before:?}");
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], false, "{t}");
+    wait_screen(&mut rpc, "w2", |l| input_shows(l, "kept draft"));
+
+    // A question no hook holds: refused with the draft there, answered once it is cleared.
+    rpc.forget();
+    rpc.call(
+        "p2",
+        json!({"type": "prompt", "text": "MOCK-DELAY MOCK-ASK which"}),
+    );
+    rpc.call(
+        "k2",
+        json!({"type": "send_keys", "keys": [{"text": "second draft"}]}),
+    );
+    let held = rpc.event("question", Duration::from_secs(30));
+    let shell_pid = rpc.shell_pid.take();
+    drop(rpc);
+    let mut rpc = Rpc::attach(&env, &[&holder]);
+    rpc.shell_pid = shell_pid;
+    rpc.event("ready", Duration::from_secs(20));
+    let q = rpc.event("question", Duration::from_secs(20));
+    assert_eq!(q["request_id"], held["request_id"], "{q}");
+    wait_screen(&mut rpc, "w3", held_by_draft);
+    rpc.send(
+        json!({"id": "a2", "type": "answer_question", "request_id": q["request_id"],
+        "answers": [{"options": ["Red"]}]}),
+    );
+    let r = rpc.until("a2", Duration::from_secs(20), |v| v["id"] == "a2");
+    assert_eq!(r["error"]["code"], "input_not_empty", "{r}");
+    let l = wait_screen(&mut rpc, "w4", held_by_draft);
+    assert!(input_shows(&l, "second draft"), "{l:#?}");
+    rpc.call("k3", json!({"type": "send_keys", "keys": ["ctrl+u"]}));
+    rpc.call(
+        "a3",
+        json!({"type": "answer_question", "request_id": q["request_id"],
+        "answers": [{"options": ["Red"]}]}),
+    );
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], false, "{t}");
+
+    // "Always allow" takes the dialog's key: refused, the hook still holds the request, allowed
+    // through it.
+    rpc.forget();
+    rpc.call(
+        "p3",
+        json!({"type": "prompt", "text": "MOCK-DELAY MOCK-TOOL"}),
+    );
+    rpc.call(
+        "k4",
+        json!({"type": "send_keys", "keys": [{"text": "third draft"}]}),
+    );
+    let p = rpc.event("permission_request", Duration::from_secs(30));
+    wait_screen(&mut rpc, "w5", held_by_draft);
+    rpc.send(
+        json!({"id": "a4", "type": "answer_permission", "request_id": p["request_id"],
+        "decision": "allow_always"}),
+    );
+    let r = rpc.until("a4", Duration::from_secs(20), |v| v["id"] == "a4");
+    assert_eq!(r["error"]["code"], "input_not_empty", "{r}");
+    let (_, before) = rpc.call_seeing(
+        "a5",
+        json!({"type": "answer_permission", "request_id": p["request_id"], "decision": "allow"}),
+    );
+    assert!(ended(&before, &p["request_id"]), "{before:?}");
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], false, "{t}");
+    wait_screen(&mut rpc, "w6", |l| input_shows(l, "third draft"));
+    assert!(env.work.join("mock-tool.txt").exists());
+
+    let m = rpc.call("m1", json!({"type": "get_messages"}));
+    let results: Vec<&str> = m["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["kind"] == "tool_result")
+        .filter_map(|b| b["content"].as_str())
+        .collect();
+    assert!(
+        results
+            .iter()
+            .any(|c| c.contains(r#""Which color?"="Blue""#))
+            && results
+                .iter()
+                .any(|c| c.contains(r#""Which color?"="Red""#)),
+        "{results:?}"
     );
 }
 

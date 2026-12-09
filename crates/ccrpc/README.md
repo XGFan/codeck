@@ -114,7 +114,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `edit_queue` | `busy` 且 `queue` 里有 `editable` 的项时，同终端里在空输入框按 `↑`：把 Claude Code 队列里人输入的内容取回、清空输入框，返回取回的各条，供编辑后重发 |
 | `cancel_queue {queue_id}` | `busy` 时撤回 Claude Code 队列里的一条（须 `editable`）：取回全部、其余各条按原先后重新插话，返回被拿掉的那一项与重新入队的新 `queue_id` |
 | `answer_permission {request_id, decision, message?}` | 作答审批（经插件；后台 Subagent 的审批按屏幕选项键），`message` 只能配 `deny`，作为反馈交给模型 |
-| `answer_question {request_id, answers}` | 经插件作答 AskUserQuestion（选项、自由文本，多选题可两者一起；没答的题写 null，至少答一题）；带 `chat: true` 时是对话框的 Chat about this（先聊聊），已答的题一并带上 |
+| `answer_question {request_id, answers}` | 经插件作答 AskUserQuestion（选项、自由文本，多选题可两者一起；没答的题写 null，至少答一题）；带 `chat: true` 时是对话框的 Chat about this（先聊聊），已答的题一并带上，`question` 的 `chat` 为 false（claude 2.1.339 起）时报 `unsupported` |
 | `slash {command}` | 输入 `/<command>` 后回车 |
 | `rename {title}` | `/rename <title>`，等 transcript 记下新标题再返回 |
 | `compact {instructions?}` | `/compact`，等压缩完成再返回压缩前后的上下文 token 数 |
@@ -147,7 +147,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `turn_end` | 一轮（一条提示词）结束：`prompt_id`、`trigger`、`last_text`、`error`、`aborted`、`restored_text`、`restored_uuid`、`background_tasks`、`duration_ms`、`usage`、`api_cost` |
 | `settled` | 一轮结束后不会再自己接着跑（idle 满 1 秒、没有进行中的轮、两个队列都空）时发一次，带仍在运行的后台任务 |
 | `permission_request` | 挂起的审批，`request_id` 与 `tool_use_id` 都是工具调用的 id，后台 Subagent 的带 `agent_id`；`options` 为审批框上的选项 `{id, label, meaning}`（`id` 是对话框上的编号；含“总是允许”的全文），`layout_source` 说明是内置识别还是分析器学来的；computer use 的授权框（无编号菜单，按方向键作答）也作为审批发出 |
-| `question` | 挂起的 AskUserQuestion（`request_id`、`tool_use_id`） |
+| `question` | 挂起的 AskUserQuestion（`request_id`、`tool_use_id`；`chat`：能否 Chat about this） |
 | `rewind` | 回退的确认页：`code`（`{restores, delta, target}`，认不出为 null）、`code_text`（确认页原句）、`warning`、`options`；`rewind` 命令的响应带同一个对象 |
 | `btw` | `/btw` 面板的问题与答案（面板关了以 `request_end` 结束，`close_btw` 可关闭） |
 | `request_end` | 报过的请求（`permission_request`、`question`、`choice`、`rewind`、`dialog`、`unrecognized`、`btw`）结束了，带 `request_id`；每个请求事件都有 `request_id`，调用方按它增改、按 `request_end` 删除，不必猜 |

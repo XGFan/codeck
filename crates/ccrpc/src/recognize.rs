@@ -340,12 +340,13 @@ pub struct AskQuestion {
     pub answered: Vec<bool>,
     /// Answer options, without the trailing `Type something` / `Chat about this` rows.
     pub options: Vec<MenuOption>,
-    /// Number of the `Type something` row.
+    /// Number of the `Type something` row (2.1.339: `Type something else`).
     pub other: Option<u32>,
-    /// Number of the `Chat about this` row (below the rule under the options).
+    /// Number of the `Chat about this` row (below the rule under the options; gone in 2.1.339).
     pub chat: Option<u32>,
     pub multi: bool,
-    /// Screen row of the unnumbered `Submit` row of a multi-select question.
+    /// Screen row of the unnumbered `Submit` row of a multi-select question (`Next` on 2.1.339's
+    /// tabbed dialog).
     pub submit_row: Option<usize>,
     /// Row index (0-based in `lines`) the `❯` cursor is on, if any.
     pub cursor_row: Option<usize>,
@@ -355,7 +356,37 @@ pub struct AskQuestion {
 
 fn is_ask_footer(l: &str) -> bool {
     let t = l.trim();
-    t.starts_with("Enter to select") && t.contains("Esc to cancel")
+    // 2.1.339: `↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel` (`←/→` with
+    // several questions, `Space to toggle` on a multi-select page, `Enter to submit` while typing).
+    (t.starts_with("Enter to select") || t.starts_with("↑/↓ to navigate"))
+        && t.contains("Esc to cancel")
+}
+
+/// The tab row of 2.1.339's dialog: `Ask · Color` (one question) or `Ask  Color ✔   Sizes   Submit`.
+/// Whether it is tabbed, and each question's tab: `✔` when it has an answer.
+fn ask_tabs_339(l: &str) -> Option<(bool, Vec<bool>)> {
+    let t = l.trim();
+    if let Some(h) = t.strip_prefix("Ask · ") {
+        return Some((false, vec![h.ends_with('✔')]));
+    }
+    let tabs: Vec<bool> = t
+        .strip_prefix("Ask  ")?
+        .strip_suffix("Submit")?
+        .split("  ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.ends_with('✔'))
+        .collect();
+    (!tabs.is_empty()).then_some((true, tabs))
+}
+
+/// A permission dialog or question waits while the input box holds a message not sent (2.1.339):
+/// drawn without `❯`, keys go to the input box.
+pub fn waits_for_draft(lines: &[String]) -> bool {
+    lines.iter().any(|l| {
+        l.trim_start()
+            .starts_with("Send or clear your message to answer")
+    })
 }
 
 pub fn ask(lines: &[String]) -> Option<AskScreen> {
@@ -372,23 +403,43 @@ pub fn ask(lines: &[String]) -> Option<AskScreen> {
     }
     let footer = lines.iter().rposition(|l| is_ask_footer(l))?;
     let editing = lines[footer].contains("edit in Vim");
-    // The header row: `←  ☐ A  ☒ B  ✔ Submit  →` or ` ☐ A`.
-    let header = lines[..footer]
-        .iter()
-        .rposition(|l| l.contains('☐') || l.contains('☒') || l.contains("✔ Submit"))?;
-    let tabbed = lines[header].trim_start().starts_with('←');
-    let answered = lines[header]
-        .chars()
-        .filter_map(|c| match c {
-            '☒' => Some(true),
-            '☐' => Some(false),
-            _ => None,
-        })
-        .collect();
+    // The header row: `←  ☐ A  ☒ B  ✔ Submit  →` or ` ☐ A`; 2.1.339's, see [`ask_tabs_339`].
+    let header = lines[..footer].iter().rposition(|l| {
+        l.contains('☐') || l.contains('☒') || l.contains("✔ Submit") || ask_tabs_339(l).is_some()
+    })?;
+    let tabs_339 = ask_tabs_339(&lines[header]);
+    let (tabbed, answered) = match &tabs_339 {
+        Some((tabbed, answered)) => (*tabbed, answered.clone()),
+        None => (
+            lines[header].trim_start().starts_with('←'),
+            lines[header]
+                .chars()
+                .filter_map(|c| match c {
+                    '☒' => Some(true),
+                    '☐' => Some(false),
+                    _ => None,
+                })
+                .collect(),
+        ),
+    };
+    // 2.1.339's Review is the Submit tab: what was answered, then `Submit answers` / `Cancel`
+    // alone (a question page's menu ends with `Type something else`).
+    if tabs_339.is_some()
+        && let [submit, cancel] = menu(&lines[header..footer]).as_slice()
+        && submit.label.starts_with("Submit answers")
+        && cancel.label == "Cancel"
+    {
+        return Some(AskScreen::Review {
+            submit: submit.number,
+        });
+    }
     let title_row = (header + 1..footer).find(|&i| !lines[i].trim().is_empty())?;
-    // A long question wraps: the title is every line up to the first blank one.
+    // A long question wraps: the title is every line up to the first blank one (2.1.339: or up
+    // to the first option, right below it).
     let title_end = (title_row..footer)
-        .find(|&i| lines[i].trim().is_empty())
+        .find(|&i| {
+            lines[i].trim().is_empty() || (tabs_339.is_some() && parse_option(&lines[i]).is_some())
+        })
         .unwrap_or(footer);
     // 2.1.318 draws the question in a `│ ` quote bar.
     let title = collapse_ws(
@@ -402,6 +453,13 @@ pub fn ask(lines: &[String]) -> Option<AskScreen> {
         .into_iter()
         .map(|mut o| {
             o.row += title_end;
+            // 2.1.339 marks the option picked on a page shown again: `Red ✔`.
+            if tabs_339.is_some()
+                && o.checked.is_none()
+                && let Some(l) = o.label.strip_suffix(" ✔")
+            {
+                o.label = l.to_string();
+            }
             o
         })
         .collect();
@@ -426,7 +484,7 @@ pub fn ask(lines: &[String]) -> Option<AskScreen> {
     let multi = options.iter().any(|o| o.checked.is_some());
     let submit_row = (title_row..footer).find(|&i| {
         let t = lines[i].trim_start();
-        t == "Submit" || t == "❯ Submit"
+        matches!(t.strip_prefix('❯').unwrap_or(t).trim(), "Submit" | "Next")
     });
     let cursor_row = (title_row..footer).find(|&i| lines[i].trim_start().starts_with('❯'));
     // While typing, the `Type something.` row shows the typed text instead.
@@ -838,9 +896,12 @@ pub fn image_placeholders(input: &str) -> usize {
     input.matches("[Image #").count()
 }
 
-/// The `❯` cursor is on the unnumbered `Submit` row of a multi-select question.
+/// The `❯` cursor is on the unnumbered `Submit` row of a multi-select question (`Next` on 2.1.339's
+/// tabbed dialog).
 pub fn on_submit_row(line: &str) -> bool {
-    line.trim_start().starts_with("❯ Submit")
+    line.trim_start()
+        .strip_prefix('❯')
+        .is_some_and(|r| matches!(r.trim(), "Submit" | "Next"))
 }
 
 /// The spinner line above the input box while Claude Code works, such as
@@ -1451,6 +1512,126 @@ mod tests {
         };
         assert!(q.editing);
         assert_eq!(q.other, Some(3));
+    }
+
+    /// 2.1.339's dialog: an `Ask` tab row (`✔` on answered tabs), the options right below the
+    /// title, `Type something else`, no `Chat about this`, `Next` under a tabbed multi-select
+    /// page and the Submit tab as Review.
+    #[test]
+    fn ask_339() {
+        use serde_json::json;
+        let Some(AskScreen::Question(q)) = ask(&screen("ask_339_single.txt")) else {
+            panic!()
+        };
+        assert_eq!(q.title, "Which color?");
+        assert!(!q.tabbed && !q.multi && !q.editing);
+        assert_eq!(q.answered, [false]);
+        let labels: Vec<_> = q
+            .options
+            .iter()
+            .map(|o| (o.number, o.label.as_str()))
+            .collect();
+        assert_eq!(labels, vec![(1, "Red"), (2, "Blue")]);
+        assert_eq!((q.other, q.chat), (Some(3), None));
+        let color = json!({"question": "Which color?", "multiSelect": false,
+            "options": [{"label": "Red"}, {"label": "Blue"}]});
+        let sizes = json!({"question": "Which sizes?", "multiSelect": true,
+            "options": [{"label": "S"}, {"label": "M"}, {"label": "L"}]});
+        assert!(ask_shows(
+            &screen("ask_339_single.txt"),
+            std::slice::from_ref(&color)
+        ));
+
+        let Some(AskScreen::Question(q)) = ask(&screen("ask_339_q1.txt")) else {
+            panic!()
+        };
+        assert!(q.tabbed && !q.multi);
+        assert_eq!(q.answered, [false, false]);
+        assert_eq!((q.other, q.chat), (Some(3), None));
+        // Shown again once answered: the option picked is marked, the label is the same.
+        let Some(AskScreen::Question(q)) = ask(&screen("ask_339_q1_again.txt")) else {
+            panic!()
+        };
+        assert_eq!(q.answered, [true, true]);
+        assert_eq!(q.options[0].label, "Red");
+        let both = [color.clone(), sizes.clone()];
+        assert!(ask_shows(&screen("ask_339_q1_again.txt"), &both));
+
+        let Some(AskScreen::Question(q)) = ask(&screen("ask_339_q2.txt")) else {
+            panic!()
+        };
+        assert!(q.tabbed && q.multi);
+        assert_eq!(q.answered, [true, false]);
+        assert_eq!(q.options.len(), 3);
+        assert_eq!(q.other, Some(4));
+        assert!(q.submit_row.is_some());
+        let Some(AskScreen::Question(q)) = ask(&screen("ask_339_q2_checked.txt")) else {
+            panic!()
+        };
+        assert_eq!(q.answered, [true, true]);
+        let checked: Vec<_> = q
+            .options
+            .iter()
+            .filter(|o| o.checked == Some(true))
+            .map(|o| o.label.as_str())
+            .collect();
+        assert_eq!(checked, vec!["S", "L"]);
+        assert!(ask_shows(&screen("ask_339_q2_checked.txt"), &both));
+
+        assert_eq!(
+            ask(&screen("ask_339_review.txt")),
+            Some(AskScreen::Review { submit: 1 })
+        );
+        assert!(ask_shows(&screen("ask_339_review.txt"), &both));
+        // An option that reads like the Submit tab's does not make a question page the Review.
+        let page: Vec<String> = screen("ask_339_q1.txt")
+            .iter()
+            .map(|l| l.replace("2. Blue", "2. Submit answers tonight"))
+            .collect();
+        assert!(matches!(ask(&page), Some(AskScreen::Question(_))));
+        assert!(!ask_shows(
+            &screen("ask_339_review.txt"),
+            std::slice::from_ref(&color)
+        ));
+
+        // A multi-select question alone ends on `Submit`.
+        let multi = screen("ask_339_multi.txt");
+        let Some(AskScreen::Question(q)) = ask(&multi) else {
+            panic!()
+        };
+        assert!(!q.tabbed && q.multi);
+        let sub = q.submit_row.unwrap();
+        assert_eq!(multi[sub].trim(), "Submit");
+        assert!(on_submit_row("  ❯    Submit") && on_submit_row("  ❯    Next"));
+        assert!(
+            !on_submit_row("       Submit") && !on_submit_row("  ❯ 4. [ ] Type something else")
+        );
+        assert!(ask_shows(&multi, std::slice::from_ref(&sizes)));
+
+        // Typing an answer of its own on the `Type something else` row.
+        let Some(AskScreen::Question(q)) = ask(&screen("ask_339_typing.txt")) else {
+            panic!()
+        };
+        assert!(q.editing);
+        assert_eq!(q.other, Some(3));
+        assert!(ask_shows(
+            &screen("ask_339_typing.txt"),
+            std::slice::from_ref(&color)
+        ));
+    }
+
+    /// With a message not sent in the input box, 2.1.339 draws a question or permission dialog
+    /// without `❯` and leaves it waiting: not one to answer with keys.
+    #[test]
+    fn dialogs_waiting_for_a_draft() {
+        let q = screen("ask_339_draft.txt");
+        assert!(waits_for_draft(&q));
+        assert!(ask(&q).is_none());
+        let p = screen("permission_339_draft.txt");
+        assert!(waits_for_draft(&p));
+        assert!(permission(&p).is_none());
+        assert!(!waits_for_draft(&screen("ask_339_single.txt")));
+        assert!(!waits_for_draft(&screen("permission_bash.txt")));
     }
 
     /// A question page counts as the call's only with its title, options and choice; a Review

@@ -28,6 +28,21 @@ fn ask_cursor(s: &Screen) -> Option<(usize, Option<usize>)> {
     }
 }
 
+/// A question page with its own answer being typed: keys would go into it.
+const TYPING: &str = "这道题正在输入自定义答案";
+
+/// Whether Claude Code `version` (the Process File's) offers `Chat about this` on its questions:
+/// 2.1.339 took it away. An unknown version does not (pressing it fails only after the hook is
+/// let go and the answers given so far are entered).
+pub(super) fn offers_chat(version: Option<&str>) -> bool {
+    let v: Vec<u32> = version
+        .unwrap_or_default()
+        .split('.')
+        .map_while(|p| p.parse().ok())
+        .collect();
+    v.len() >= 3 && (v[0], v[1], v[2]) < (2, 1, 339)
+}
+
 /// A main-line AskUserQuestion call as the plugin recorded it ([`hook::read_asks`]).
 pub(super) struct RecordedAsk {
     pub(super) call: tail::PendingTool,
@@ -750,6 +765,9 @@ impl Engine {
         number: u32,
         cursor_of: &dyn Fn(&Engine, &Screen) -> Option<u32>,
     ) -> std::result::Result<(), CmdErr> {
+        if recognize::waits_for_draft(&self.fresh_screen()?.lines) {
+            return Err(super::drive::held_by_draft());
+        }
         if select == Select::Number {
             return self.keys(number.to_string().as_bytes());
         }
@@ -838,6 +856,10 @@ impl Engine {
         answers: &[Option<Answer>],
     ) -> CmdResult {
         self.check_request(WaitKind::Question, request_id)?;
+        // Refused before the hook is let go or a key pressed.
+        if !offers_chat(self.pf.as_ref().and_then(|p| p.version.as_deref())) {
+            return err("unsupported", "claude 2.1.339 起提问里没有 Chat about this");
+        }
         let held = self.requests.iter().position(|r| r.id == request_id);
         let input = match held {
             Some(i) => self.requests[i].input.clone(),
@@ -944,10 +966,13 @@ impl Engine {
     /// moved the cursor with the rest of the dialog unchanged (keys are read in order, so the key
     /// was read and dropped) does the key go again.
     fn press_ask_key(&mut self, bytes: &[u8]) -> std::result::Result<(), CmdErr> {
-        let Some((before, _)) = self.wait_screen(Duration::from_secs(3), |_, s| ask_state(s))
+        let Some((before, s)) = self.wait_screen(Duration::from_secs(3), |_, s| ask_state(s))
         else {
             return Err(self.unrecognized("answer_question", None));
         };
+        if recognize::waits_for_draft(&s.lines) {
+            return Err(super::drive::held_by_draft());
+        }
         let changed = |s: &Screen| ask_state(s).as_ref() != Some(&before);
         let deadline = Instant::now() + ASK_KEY_WAIT;
         self.keys(bytes)?;
@@ -1020,6 +1045,7 @@ impl Engine {
             }
         });
         match found {
+            Some((q, _)) if q.editing => err("unsupported", TYPING),
             Some((q, _)) => Ok(q),
             None => Err(self.unrecognized("answer_question", None)),
         }
@@ -1149,6 +1175,10 @@ impl Engine {
         let Some((q, s)) = found else {
             return Err(self.unrecognized("answer_question", None));
         };
+        // Its own answer being typed (a failed answer left it so): a key would be typed into it.
+        if q.editing {
+            return err("unsupported", TYPING);
+        }
         match a {
             Answer::Other(text) => {
                 let Some(n) = q.other else {
@@ -1200,13 +1230,20 @@ impl Engine {
                     let (Some(sub), Some(cur)) = (now.submit_row, now.cursor_row) else {
                         return Err(self.unrecognized("answer_question", Some(&s)));
                     };
-                    let rows_between = q
-                        .options
-                        .iter()
-                        .filter(|o| o.row > cur && o.row < sub)
-                        .count()
-                        + usize::from(q.other.is_some());
-                    for _ in 0..rows_between {
+                    // Past each option below the cursor and the `Type something` row (unless on
+                    // it), onto Submit right below that.
+                    let on_option = now.options.iter().any(|o| o.row == cur);
+                    let moves = if cur == sub {
+                        0
+                    } else {
+                        now.options
+                            .iter()
+                            .filter(|o| o.row > cur && o.row < sub)
+                            .count()
+                            + usize::from(now.other.is_some() && on_option)
+                            + 1
+                    };
+                    for _ in 0..moves {
                         self.keys(key::DOWN)?;
                     }
                     let on_submit = self
@@ -1231,6 +1268,17 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_about_this_until_2_1_339() {
+        assert!(offers_chat(Some("2.1.337")));
+        assert!(offers_chat(Some("2.0.400")));
+        assert!(!offers_chat(Some("2.1.339")));
+        assert!(!offers_chat(Some("2.2.0")));
+        assert!(!offers_chat(Some("3.0.1")));
+        assert!(!offers_chat(Some("garbage")));
+        assert!(!offers_chat(None));
+    }
 
     /// A plugin record is the question only for the Session followed, until it is over here.
     #[test]

@@ -1227,7 +1227,7 @@
           },
           "chat": {
             "const": true,
-            "description": "对话框的 Chat about this（先聊聊）：不提交，带上已答的题；至少一题没答，可省略 answers（即都没答）。"
+            "description": "对话框的 Chat about this（先聊聊）：不提交，带上已答的题；至少一题没答，可省略 answers（即都没答）。question 的 chat 为 false（claude 2.1.339 起）时报 unsupported，不放行 hook、不按键。"
           }
         },
         "required": [
@@ -3085,6 +3085,10 @@
           "tool_use_id": {
             "type": "string",
             "description": "它所为的工具调用的 id；在对话里找对应的行用它。"
+          },
+          "chat": {
+            "type": "boolean",
+            "description": "对话框有 Chat about this（claude 2.1.339 起去掉了），answer_question 可以带 chat；false 时带 chat 报 unsupported。旧版 ccrpc 录的 fixture 没有这个字段。"
           }
         },
         "required": [

@@ -309,6 +309,32 @@ test("先聊聊：带上已答的题（没答的为 null）发出 chat，焦点�
   await expect(page.getByTestId("connect-input")).toBeFocused();
 });
 
+test("claude 没有 Chat about this（question 的 chat 为 false）时不显示先聊聊，照常能提交", async ({ page }) => {
+  await connectTo(page, TOOLS);
+  await expect(state(page)).toContainText("空闲");
+  await page.evaluate(() =>
+    window.__cvCcrpc!.emit({
+      type: "question",
+      request_id: "toolu_e2e_nochat",
+      tool_use_id: "toolu_e2e_nochat",
+      agent_id: "a1b2c3d4e5f6",
+      from_code: false,
+      chat: false,
+      questions: [
+        { question: "用哪个颜色？", header: "颜色", multiSelect: false, options: [{ label: "红" }, { label: "蓝" }] },
+      ],
+    }),
+  );
+  const q = page.getByTestId("question-card");
+  await expect(q).toContainText("用哪个颜色？");
+  await expect(q.getByTestId("chat-about-question")).toHaveCount(0);
+  await q.getByTestId("question-option").filter({ hasText: "蓝" }).click();
+  await q.getByTestId("submit-answer").click();
+  await expect
+    .poll(() => lastSent(page, "answer_question"))
+    .toMatchObject({ request_id: "toolu_e2e_nochat", answers: [{ options: ["蓝"] }] });
+});
+
 test("有题没答也能提交：没答的为 null，按钮旁写「N 题未作答」；一题都没答时不能提交", async ({ page }) => {
   await connectTo(page, TOOLS);
   await expect(state(page)).toContainText("空闲");

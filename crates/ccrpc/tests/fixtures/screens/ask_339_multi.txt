@@ -1,0 +1,14 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Sizes
+
+  Which sizes?
+  ❯ 1. [ ] S
+           small
+    2. [✔] M
+           medium
+    3. [ ] L
+           large
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · Space to toggle · Esc to cancel

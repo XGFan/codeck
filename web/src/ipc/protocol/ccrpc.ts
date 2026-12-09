@@ -55,6 +55,8 @@ export interface QuestionEvent {
   agent_id: string | null;
   /** Asked from Claude's code (Code Mode's `tools.AskUserQuestion`): see `PermissionRequestEvent.from_code`. */
   from_code: boolean;
+  /** The dialog has 「Chat about this」 (Claude Code 2.1.339 took it away); absent from an older ccrpc's recordings. */
+  chat?: boolean;
 }
 
 /**
