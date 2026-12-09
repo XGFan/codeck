@@ -231,294 +231,152 @@ mod tests {
     use std::collections::HashSet;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A JS identifier or string literal at the start of `s`.
-    enum Value<'a> {
-        Str(&'a str),
-        Ident(&'a str),
+    fn sorted(mut v: Vec<&str>) -> Vec<&str> {
+        v.sort_unstable();
+        v
     }
 
-    fn value_at(s: &str) -> Option<Value<'_>> {
-        if let Some(rest) = s.strip_prefix('"') {
-            return rest.find('"').map(|e| Value::Str(&rest[..e]));
-        }
-        let end = s
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
-            .unwrap_or(s.len());
-        (end > 0).then(|| Value::Ident(&s[..end]))
-    }
+    /// Built-in commands `initialize` lists that open no panel, sent as typed (as of 2.1.339). One it
+    /// lists that is neither here nor in `KNOWN` is new: see whether it opens a panel (ccrpc's
+    /// `probe_slash`) and put it in one or the other.
+    const SENT_AS_TYPED: &[&str] = &[
+        "deep-research",
+        "design",
+        "design-sync",
+        "dataviz",
+        "update-config",
+        "verify",
+        "debug",
+        "code-review",
+        "simplify",
+        "batch",
+        "fewer-permission-prompts",
+        "doctor",
+        "claude-approvals",
+        "loop",
+        "schedule",
+        "claude-api",
+        "workflow-authoring",
+        "run",
+        "run-skill-generator",
+        "plugin-authoring",
+        "agents",
+        "clear",
+        "compact",
+        "output-style",
+        "heapdump",
+        "init",
+        "__remote-workflow",
+        "workflow-launch-exec",
+        "reload-plugins",
+        "reload-skills",
+        "security-review",
+        "insights",
+        "recap",
+        "design-consent",
+        "design-revoke",
+        "list-agents",
+        "team-onboarding",
+    ];
 
-    /// `var X="…"`'s string; one-letter names are a function's parameters, not resolved.
-    fn var_string<'a>(program: &'a str, ident: &str) -> Option<&'a str> {
-        if ident.len() < 2 {
-            return None;
-        }
-        let at = program.find(&format!("var {ident}=\""))? + ident.len() + 6;
-        program[at..].find('"').map(|e| &program[at..at + e])
-    }
+    /// Commands of `KNOWN` an API-key login's `/` menu (the one ccrpc's test reads) leaves out:
+    /// for subscriptions, other accounts or features. Whether they still exist is not checked.
+    const NOT_IN_MENU: &[&str] = &[
+        "version",
+        "privacy-settings",
+        "upgrade",
+        "daemon",
+        "install",
+        "install-github-app",
+        "install-slack-app",
+        "desktop",
+        "session",
+        "remote-control",
+        "remote-env",
+        "web-setup",
+        "chrome",
+        "cloud-plugins",
+        "design-login",
+        "access",
+        "artifacts",
+        "autofix-pr",
+        "brief",
+        "teleport",
+        "ultraplan",
+        "limit-reset",
+        "big-bets",
+    ];
 
-    fn name_of<'a>(program: &'a str, v: Value<'a>) -> Option<&'a str> {
-        match v {
-            Value::Str(s) => Some(s),
-            Value::Ident(i) => var_string(program, i),
-        }
-    }
-
-    fn looks_like_command(name: &str) -> bool {
-        !name.is_empty()
-            && name.len() <= 40
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    }
-
-    /// Where the object around byte `i` begins (after its `{`), looking back past nested `{…}` (up to 2000 bytes).
-    fn object_start(program: &str, i: usize) -> Option<usize> {
-        let bytes = program.as_bytes();
-        let mut depth = 0usize;
-        for j in (i.saturating_sub(2000)..i).rev() {
-            match bytes[j] {
-                b'}' => depth += 1,
-                b'{' if depth == 0 => return Some(j + 1),
-                b'{' => depth -= 1,
-                _ => {}
-            }
-        }
-        None
-    }
-
-    /// The largest char boundary of `s` at or before `i`.
-    fn floor(s: &str, mut i: usize) -> usize {
-        i = i.min(s.len());
-        while !s.is_char_boundary(i) {
-            i -= 1;
-        }
-        i
-    }
-
-    /// Where the object whose body starts at `start` ends (its `}`), up to 4000 bytes on, skipping string literals.
-    fn object_end(program: &str, start: usize) -> usize {
-        let bytes = program.as_bytes();
-        let limit = floor(program, start + 4000);
-        let (mut depth, mut quote, mut j) = (0usize, None::<u8>, start);
-        while j < limit {
-            let b = bytes[j];
-            match quote {
-                Some(_) if b == b'\\' => j += 1,
-                Some(q) if b == q => quote = None,
-                Some(_) => {}
-                None => match b {
-                    b'"' | b'\'' | b'`' => quote = Some(b),
-                    b'{' => depth += 1,
-                    b'}' if depth == 0 => return j,
-                    b'}' => depth -= 1,
-                    _ => {}
-                },
-            }
-            j += 1;
-        }
-        limit
-    }
-
-    /// The object at `start` is what a function returns and `ident` is one of its parameters
-    /// (`function JVn(e,o,s){return{…,name:e}}`).
-    fn returned_from_function_of(program: &str, start: usize, ident: &str) -> bool {
-        let Some(before) = program[..start.saturating_sub(1)].strip_suffix("){return") else {
-            return false;
-        };
-        before
-            .rfind('(')
-            .is_some_and(|p| before[p + 1..].split(',').any(|a| a.trim() == ident))
-    }
-
-    /// The value after the object's own `name:` (not a nested object's), skipping string literals.
-    fn own_name(body: &str) -> Option<&str> {
-        let bytes = body.as_bytes();
-        let (mut depth, mut quote, mut j) = (0usize, None::<u8>, 0);
-        while j < bytes.len() {
-            let b = bytes[j];
-            match quote {
-                Some(_) if b == b'\\' => j += 1,
-                Some(q) if b == q => quote = None,
-                Some(_) => {}
-                None => match b {
-                    b'"' | b'\'' | b'`' => quote = Some(b),
-                    b'{' | b'[' | b'(' => depth += 1,
-                    b'}' | b']' | b')' => depth = depth.saturating_sub(1),
-                    b'n' if depth == 0
-                        && body[j..].starts_with("name:")
-                        && (j == 0 || matches!(bytes[j - 1], b',' | b'{')) =>
-                    {
-                        return Some(&body[j + 5..]);
-                    }
-                    _ => {}
-                },
-            }
-            j += 1;
-        }
-        None
-    }
-
-    /// What a `type:"local-jsx"` object says about its name.
-    enum Panel {
-        Named(String),
-        /// Made by a factory from its parameter (`{type:"local-jsx",name:e,…}`): its callers name it.
-        Factory,
-        Unread(String),
-    }
-
-    fn panel_at(program: &str, i: usize) -> Panel {
-        let snippet = || {
-            let mut s = i.saturating_sub(80);
-            while !program.is_char_boundary(s) {
-                s += 1;
-            }
-            Panel::Unread(program[s..floor(program, i + 40)].to_owned())
-        };
-        let Some(start) = object_start(program, i) else {
-            return snippet();
-        };
-        let body = &program[start..object_end(program, start)];
-        let value = match own_name(body) {
-            Some(rest) => value_at(rest),
-            // `{...base,type:"local-jsx"}`: the base object's name.
-            None => body
-                .strip_prefix("...")
-                .and_then(value_at)
-                .and_then(|v| match v {
-                    Value::Ident(b) => {
-                        let at = program.find(&format!("{b}={{name:"))? + b.len() + 7;
-                        value_at(&program[at..])
-                    }
-                    Value::Str(_) => None,
-                }),
-        };
-        match value {
-            Some(Value::Ident(p)) if returned_from_function_of(program, start, p) => Panel::Factory,
-            Some(v) => match name_of(program, v).filter(|n| looks_like_command(n)) {
-                Some(n) => Panel::Named(n.to_owned()),
-                None => snippet(),
-            },
-            None => snippet(),
-        }
-    }
-
-    /// The commands claude defines with `type:"local-jsx"` (they open a panel in the terminal): the object's own
-    /// `name`, before or after the type, a string or a variable (`var X="…"`), or for `{...base,type:"local-jsx"}` the
-    /// base object's. With what could not be read; a factory's objects are left to its callers.
-    fn panel_commands(program: &str) -> (HashSet<String>, Vec<String>) {
-        let (mut names, mut unread) = (HashSet::new(), Vec::new());
-        for (i, _) in program.match_indices(r#"type:"local-jsx""#) {
-            match panel_at(program, i) {
-                Panel::Named(n) => {
-                    names.insert(n);
-                }
-                Panel::Factory => {}
-                Panel::Unread(s) => unread.push(s),
-            }
-        }
-        (names, unread)
-    }
-
+    /// The installed claude's commands against `codeck_core::slash::KNOWN`. Since 2.1.339 claude's
+    /// program is compiled ahead of time and no longer tells which commands open a panel: the
+    /// commands come from its `/` menu (read by ccrpc's `mock_model_slash_menu` into the file
+    /// `CODECK_SLASH_MENU` names; check.sh's ccrpc group runs both) and from `initialize`. Each
+    /// command `initialize` leaves out is classified (`KNOWN` or `KNOWN_IGNORED`), each built-in
+    /// it lists is in `KNOWN` or `SENT_AS_TYPED`, and each known one still exists (unless in
+    /// `NOT_IN_MENU`).
     #[test]
-    fn reads_the_panel_commands_however_they_are_written() {
-        let program = concat!(
-            r#"a={type:"local-jsx",name:"plain",description:"x"};"#,
-            r#"b={name:"before",policyGate:{policy:"p",name:"nested"},immediate:(e)=>{return e},type:"local-jsx"};"#,
-            r#"var Ate="by-var";c={type:"local-jsx",name:Ate};"#,
-            r#"var Pvt="spread";var dYn={name:Pvt,description:"y"},uYn={...dYn,type:"local-jsx"};"#,
-            r#"function JVn(e,o){return{type:"local-jsx",name:e,description:`${o} moved`}}"#,
-            r#"d={description:"name:\"fake\"",type:"local-jsx",name:"after"};"#,
-            r#"z={type:"local-jsx",name:Unknown9};"#,
-            r#"y={type:"local-jsx",name:a};"#,
-            r#"w={type:"local-jsx",description:"a } in text",name:"braced"};"#,
-        );
-        let (names, unread) = panel_commands(program);
-        let mut names: Vec<_> = names.into_iter().collect();
-        names.sort();
-        assert_eq!(
-            names,
-            ["after", "before", "braced", "by-var", "plain", "spread"]
-        );
-        // Not a factory's parameter: a one-letter variable is not read (it could be any `var a`), so it is reported.
-        assert_eq!(unread.len(), 2, "{unread:?}");
-        assert!(unread[0].contains("Unknown9") && unread[1].contains("name:a"));
-        // Cut where a character starts.
-        let wide = format!("{}{{type:\"local-jsx\",name:Q}}", "名".repeat(40));
-        assert_eq!(panel_commands(&wide).1.len(), 1);
-    }
-
-    /// The strings right after `marker` up to the next `"` that look like command names.
-    fn names_after(program: &str, marker: &str) -> HashSet<String> {
-        program
-            .match_indices(marker)
-            .filter_map(|(i, _)| {
-                let rest = &program[i + marker.len()..];
-                rest.find('"').map(|e| &rest[..e])
-            })
-            .filter(|n| looks_like_command(n))
-            .map(str::to_owned)
-            .collect()
-    }
-
-    /// The installed claude's terminal commands against `codeck_core::slash::KNOWN`: each command
-    /// that opens a panel (`type:"local-jsx"`) is classified there or in `KNOWN_IGNORED`, and each
-    /// known one still exists. Run when claude changes (check.sh's ccrpc group):
-    /// `cargo test -p codeck-host --lib slash_drift -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "runs the installed claude and reads its program"]
+    #[ignore = "runs the installed claude and needs the / menu ccrpc's tests read"]
     fn slash_drift() {
         use codeck_core::slash::{KNOWN_IGNORED, known_commands, known_names};
-        let env = crate::ccrpc::env::login_env();
-        let bin = crate::ccrpc::env::tool_path(&env, "claude");
-        let real = std::fs::canonicalize(&bin)
-            .unwrap_or_else(|e| panic!("找不到 claude（{}）：{e}", bin.display()));
-        let bytes = std::fs::read(&real).unwrap();
-        let program = String::from_utf8_lossy(&bytes);
-        let (panels, unread) = panel_commands(&program);
-        assert!(
-            panels.len() > 20,
-            "没从 {} 里读出终端命令（{} 个）：claude 的程序格式可能变了，改 panel_commands",
-            real.display(),
-            panels.len()
+        let path = std::env::var("CODECK_SLASH_MENU").expect(
+            "没设 CODECK_SLASH_MENU：先跑 ccrpc 的 mock_model_slash_menu（CODECK_SLASH_MENU_OUT 设成同一个文件），见 scripts/check.sh",
         );
-        assert!(
-            unread.is_empty(),
-            "{} 处开面板的命令读不出名字，看看是什么写法、改 panel_commands：\n{}",
-            unread.len(),
-            unread.join("\n")
-        );
+        let menu: HashSet<String> = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("读不了 {path}：{e}"))
+            .lines()
+            .map(str::to_owned)
+            .collect();
         let tmp = tempfile::tempdir().unwrap();
         let probe = ClaudeProbe::new(Duration::from_secs(30), ProbePids::default());
         let v = probe
             .request(tmp.path(), json!({"subtype": "initialize"}))
             .unwrap_or_else(|e| panic!("initialize 没有回答：{e:?}"));
         probe.shutdown();
-        let listed: HashSet<String> = v["response"]["response"]["commands"]
+        let commands = v["response"]["response"]["commands"]
             .as_array()
-            .expect("initialize 的回答里没有 commands")
+            .expect("initialize 的回答里没有 commands");
+        // Each command's name and aliases.
+        let listed: HashSet<&str> = commands
             .iter()
-            .filter_map(|c| c["name"].as_str().map(str::to_owned))
+            .flat_map(|c| {
+                std::iter::once(&c["name"]).chain(c["aliases"].as_array().into_iter().flatten())
+            })
+            .filter_map(Value::as_str)
             .collect();
         let known: HashSet<&str> = known_names().chain(KNOWN_IGNORED.iter().copied()).collect();
-        let mut unclassified: Vec<&String> = panels
-            .iter()
-            .filter(|n| !known.contains(n.as_str()))
-            .collect();
-        unclassified.sort();
-        let names = names_after(&program, r#"name:""#);
-        let gone: Vec<&str> = known_commands()
-            .filter(|n| !names.contains(*n) && !panels.contains(*n) && !listed.contains(*n))
-            .collect();
+        let unclassified = sorted(
+            menu.iter()
+                .map(String::as_str)
+                .filter(|n| !listed.contains(n) && !known.contains(n))
+                .collect(),
+        );
+        let unreviewed = sorted(
+            commands
+                .iter()
+                .filter(|c| c["builtin"] == true)
+                .filter_map(|c| c["name"].as_str())
+                .filter(|n| !known.contains(n) && !SENT_AS_TYPED.contains(n))
+                .collect(),
+        );
+        let gone = sorted(
+            known_commands()
+                .filter(|n| !menu.contains(*n) && !listed.contains(n) && !NOT_IN_MENU.contains(n))
+                .collect(),
+        );
         let mut problems = Vec::new();
         if !unclassified.is_empty() {
             problems.push(format!(
-                "这些终端命令会开面板，还没归类（写进 codeck-core 的 slash.rs：KNOWN 或 KNOWN_IGNORED）：{unclassified:?}"
+                "这些终端命令 initialize 不列，还没归类（写进 codeck-core 的 slash.rs：KNOWN 或 KNOWN_IGNORED）：{unclassified:?}"
+            ));
+        }
+        if !unreviewed.is_empty() {
+            problems.push(format!(
+                "initialize 新列出的内置命令，看它会不会开面板，归进 KNOWN 或这里的 SENT_AS_TYPED：{unreviewed:?}"
             ));
         }
         if !gone.is_empty() {
             problems.push(format!(
-                "KNOWN 里的这些命令在 {} 里已经没有了：{gone:?}",
-                real.display()
+                "KNOWN 里的这些命令在 / 菜单与 initialize 里都没有了：{gone:?}"
             ));
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));

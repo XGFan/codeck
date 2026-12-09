@@ -2159,6 +2159,73 @@ fn mock_model_ask_chat() {
     );
 }
 
+/// The command a `/` menu row has the cursor on (`  ❯ /add-dir    Add a working directory`; the
+/// input box's own `❯ /` is not indented).
+fn menu_cursor(lines: &[String]) -> Option<String> {
+    lines.iter().find_map(|l| {
+        let t = l.strip_prefix("  ")?.trim_start().strip_prefix('❯')?;
+        let name = t
+            .trim_start()
+            .strip_prefix('/')?
+            .split_whitespace()
+            .next()?;
+        Some(name.to_string())
+    })
+}
+
+/// Every command the input box's `/` menu offers (a few rows at a time; `down` moves the cursor
+/// and scrolls, from the last row back to the first), each seen under the cursor. For codeck-host's
+/// `slash_drift`: written one per line to `CODECK_SLASH_MENU_OUT` when it is set.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_slash_menu() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    rpc.call("k0", json!({"type": "send_keys", "keys": [{"text": "/"}]}));
+    let first = menu_cursor(&wait_screen(&mut rpc, "w0", |l| menu_cursor(l).is_some())).unwrap();
+    let mut names = vec![first];
+    for n in 1.. {
+        assert!(n < 500, "菜单翻不到头：{names:?}");
+        rpc.call(
+            &format!("k{n}"),
+            json!({"type": "send_keys", "keys": ["down"]}),
+        );
+        let last = names.last().unwrap().clone();
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        let next = loop {
+            let scr = rpc.call(&format!("s{n}"), json!({"type": "get_screen"}));
+            let lines: Vec<String> = scr["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l.as_str().unwrap_or("").to_string())
+                .collect();
+            match menu_cursor(&lines) {
+                Some(c) if c != last => break Some(c),
+                _ if Instant::now() >= deadline => break None,
+                _ => std::thread::sleep(Duration::from_millis(15)),
+            }
+        };
+        match next {
+            Some(c) if c == names[0] => break,
+            Some(c) => {
+                assert!(!names.contains(&c), "/{c} 出现了两次：{names:?}");
+                names.push(c);
+            }
+            // The last row: the cursor stays.
+            None => break,
+        }
+    }
+    for n in ["add-dir", "rewind", "model", "help"] {
+        assert!(names.iter().any(|c| c == n), "菜单里没有 /{n}：{names:?}");
+    }
+    eprintln!("/ 菜单 {} 个命令：{}", names.len(), names.join(" "));
+    if let Ok(out) = std::env::var("CODECK_SLASH_MENU_OUT") {
+        std::fs::write(out, names.join("\n") + "\n").unwrap();
+    }
+}
+
 /// The input box shows `text` (a message not sent; `❯` is followed by a no-break space).
 fn input_shows(lines: &[String], text: &str) -> bool {
     lines

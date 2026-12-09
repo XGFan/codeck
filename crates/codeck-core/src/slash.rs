@@ -54,7 +54,7 @@ impl Known {
 
 use SlashHandling::{Native, Terminal, TerminalOnly, Text, View};
 
-/// Claude Code 2.1.337's built-in commands as CoDeck takes them (`slash_drift` checks this list
+/// Claude Code 2.1.339's built-in commands as CoDeck takes them (`slash_drift` checks this list
 /// against the installed claude). Native: CoDeck's own screen or command instead of the terminal's
 /// panel. View: a read-only view of what the panel shows. Terminal: needs the terminal (refused here).
 /// TerminalOnly: only means something in a terminal (refused here). Text: sent as typed.
@@ -247,7 +247,10 @@ const KNOWN: &[Known] = &[
         "找出最值得做的大任务",
         Terminal,
     ),
+    known("stickers", &[], "", "领 Claude Code 贴纸", Text),
     known("theme", &[], "", "终端主题", TerminalOnly),
+    known("statusline", &[], "", "终端的状态栏", TerminalOnly),
+    known("radio", &[], "", "在浏览器里听 Claude FM", TerminalOnly),
     known(
         "tui",
         &[],

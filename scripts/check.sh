@@ -203,9 +203,12 @@ for g in $todo; do
     ccrpc)
       # Each test has its own ToH, claude and ccrpc state, so they run side by side: 6 at a time takes about
       # 80 s where one at a time took 7.5 min. More leaves too little room when the machine is busy.
-      step "ccrpc mock e2e" cargo test -p ccrpc --test e2e mock_ -- --ignored --test-threads=6
+      # mock_model_slash_menu writes the installed claude's `/` menu for the drift check below.
+      menu="$(cd "$dir" && pwd)/slash-menu.txt"
+      rm -f "$menu"
+      step "ccrpc mock e2e" env CODECK_SLASH_MENU_OUT="$menu" cargo test -p ccrpc --test e2e mock_ -- --ignored --test-threads=6
       # The terminal commands of the installed claude against what CoDeck knows (codeck-core's slash.rs).
-      step "斜杠命令漂移" cargo test -p codeck-host --lib slash_drift -- --ignored
+      step "斜杠命令漂移" env CODECK_SLASH_MENU="$menu" cargo test -p codeck-host --lib slash_drift -- --ignored
       ;;
     web)
       step "Prettier" pnpm format:check
