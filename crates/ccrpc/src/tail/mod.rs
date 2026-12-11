@@ -812,15 +812,23 @@ impl Tailer {
         let uuid = e.uuid.clone().unwrap_or_default();
         let tag = |b: Block| from.tag(b);
 
-        // A Workflow tool result names its run.
         if agent.is_none()
-            && let Some(run_id) = e.tool_use_result_fields().and_then(|r| r.run_id)
-            && let Some(tid) = blocks
-                .iter()
-                .find(|b| b.block_type() == "tool_result")
-                .and_then(|b| b.tool_use_id.clone())
+            && let Some(r) = e.tool_use_result_fields()
         {
-            self.workflows.note_run(run_id, tid);
+            // A Workflow tool result names its run.
+            if let Some(run_id) = r.run_id
+                && let Some(tid) = blocks
+                    .iter()
+                    .find(|b| b.block_type() == "tool_result")
+                    .and_then(|b| b.tool_use_id.clone())
+            {
+                self.workflows.note_run(run_id, tid);
+            }
+            // A SendMessage that resumed a background Subagent says so here (in Code Mode its
+            // tool_result has no text).
+            if let Some(id) = r.resumed_agent_id {
+                self.tasks.resumed(&id);
+            }
         }
         // A prompt with images: image blocks and its text.
         let image_prompt = !assistant

@@ -918,6 +918,59 @@ fn background_tasks_start_and_end_both_ways() {
     assert!(tasks.iter().all(|t| t.status == "completed"), "{tasks:?}");
 }
 
+/// A SendMessage resumes a background Subagent that had ended: it runs again until its next
+/// notification. In Code Mode the call's tool_result has no text, only its record.
+#[test]
+fn a_resumed_subagent_runs_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("s.jsonl");
+    let note = |uuid: &str| {
+        json!({"type": "user", "uuid": uuid, "message": {"role": "user", "content":
+            "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>"}})
+    };
+    let mut lines = vec![
+        json!({"type": "assistant", "uuid": "c-t1", "message": {"id": "m-t1", "role": "assistant",
+                "content": [{"type": "tool_use", "id": "t1", "name": "Agent",
+                    "input": {"description": "review", "prompt": "Review it.", "run_in_background": true}}]}}),
+        tool_result_entry(
+            "t1",
+            "Async agent launched successfully.\nagentId: a1 (use it with SendMessage)",
+            json!({}),
+        ),
+        note("n1"),
+    ];
+    write_lines(&main, &lines);
+    let mut t = Tailer::new(&main);
+    t.poll();
+    assert_eq!(t.tasks()[0].status, "completed");
+    lines.extend([
+        json!({"type": "assistant", "uuid": "c-s1", "isVirtual": true, "message": {"id": "m-s1", "role": "assistant",
+                "content": [{"type": "tool_use", "id": "repl_s1", "name": "SendMessage",
+                    "input": {"to": "a1", "message": "One more thing."}}]}}),
+        tool_result_entry(
+            "repl_s1",
+            "",
+            json!({"isVirtual": true, "toolUseResult": {"success": true,
+                "message": "Resuming agent a1", "resumedAgentId": "a1"}}),
+        ),
+    ]);
+    write_lines(&main, &lines);
+    t.poll();
+    let task = &t.tasks()[0];
+    assert_eq!(
+        (
+            task.id.as_str(),
+            task.status.as_str(),
+            task.description.as_deref()
+        ),
+        ("a1", "running", Some("review"))
+    );
+    lines.push(note("n2"));
+    write_lines(&main, &lines);
+    t.poll();
+    assert_eq!(t.tasks()[0].status, "completed");
+}
+
 /// A Monitor is a task of its own kind; its events (notifications without a status) do not
 /// end it, the one saying its stream ended does.
 #[test]

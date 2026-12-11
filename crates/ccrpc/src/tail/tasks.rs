@@ -94,6 +94,18 @@ impl Tasks {
         }
     }
 
+    /// A SendMessage resumed the background Subagent `id` after it ended: it runs until its next
+    /// notification.
+    pub(super) fn resumed(&mut self, id: &str) {
+        if let Some(t) = self
+            .list
+            .iter_mut()
+            .find(|t| t.id == id && t.kind == TaskKind::Agent)
+        {
+            t.status = "running".into();
+        }
+    }
+
     /// A main-line tool result (`tool`: its call, when it was seen). A `TaskStop` that worked ends
     /// its task: a task stopped this way gets no notification of its own (a shell's never does),
     /// so its result is the only record that the task ended. A launch in the background starts one.

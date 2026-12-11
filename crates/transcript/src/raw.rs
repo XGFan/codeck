@@ -475,6 +475,9 @@ pub struct RawToolUseResult {
     /// Forked Skill results: the run's final text, without the tool_result's wrapper.
     #[serde(default, deserialize_with = "lenient::string")]
     pub result: Option<String>,
+    /// SendMessage results: the background Subagent that had ended and now runs again.
+    #[serde(default, deserialize_with = "lenient::string")]
+    pub resumed_agent_id: Option<String>,
 }
 
 fn deserialize_content<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RawContent>, D::Error> {

@@ -22,6 +22,16 @@ fn launched(i: &Value) -> Option<(String, TaskKind)> {
     }
 }
 
+/// A main-line SendMessage that resumed a background Subagent after it ended: the Subagent's id.
+fn resumed(i: &Value) -> Option<String> {
+    if !i["agent_id"].is_null() || i["tool_name"] != "SendMessage" {
+        return None;
+    }
+    i["tool_response"]["resumedAgentId"]
+        .as_str()
+        .map(str::to_string)
+}
+
 /// The requests of background Subagents that are no longer running (stopped, finished or killed):
 /// a Subagent's `agent_id` is its task's id. Its dialog is not shown until answered on the
 /// screen, and a stopped one never gets a result that would end the request.
@@ -119,7 +129,8 @@ impl Engine {
     }
 
     /// A background task the plugin saw start: Bash `run_in_background`, an async Agent, a
-    /// Monitor, a Workflow (from the tool's response).
+    /// Monitor, a Workflow (from the tool's response), or a background Subagent that a SendMessage
+    /// resumed after it ended (it runs until its next notification).
     pub(super) fn note_background_launch(&mut self, tool_use_id: &str, i: &Value) {
         let (resp, input) = (&i["tool_response"], &i["tool_input"]);
         let text = |v: &Value| v.as_str().map(str::to_string);
@@ -134,6 +145,10 @@ impl Engine {
             {
                 self.set_task_status(&id, "stopped");
             }
+            return;
+        }
+        if let Some(id) = resumed(i) {
+            self.set_task_status(&id, "running");
             return;
         }
         let Some((id, kind)) = launched(i) else {
@@ -454,6 +469,22 @@ mod tests {
         let teammate = json!({"tool_name": "Agent", "tool_response":
             {"status": "teammate_spawned", "agentId": "aline-a-codeck-0a19", "name": "line-a-codeck"}});
         assert_eq!(launched(&teammate), None);
+    }
+
+    /// claude 2.1.341's response to a SendMessage that resumed a background Subagent that had ended.
+    #[test]
+    fn a_send_message_resumes_an_ended_subagent() {
+        let send = |agent: Value, resp: Value| json!({"tool_name": "SendMessage", "agent_id": agent, "tool_response": resp});
+        let resume = json!({"success": true, "message": "Resuming agent ab2beb0",
+            "resumedAgentId": "ab2beb0b701a151bb", "revivedAgentId": "ab2beb0b701a151bb"});
+        assert_eq!(
+            resumed(&send(Value::Null, resume.clone())).as_deref(),
+            Some("ab2beb0b701a151bb")
+        );
+        // A Subagent's own message, and one that resumed nothing, leave the main line's tasks be.
+        assert_eq!(resumed(&send(json!("a1"), resume)), None);
+        let queued = json!({"success": true, "message": "Message queued for the main conversation's next turn."});
+        assert_eq!(resumed(&send(Value::Null, queued)), None);
     }
 
     #[test]
