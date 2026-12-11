@@ -3289,7 +3289,8 @@ fn mock_model_btw() {
     assert_eq!(got, want, "{a}");
     wait_screen(&mut rpc, "top", |l| {
         l.iter().any(|r| r.trim() == "L01")
-            && l.iter().any(|r| r.trim_end().ends_with("Esc to close"))
+            && l.iter()
+                .any(|r| r.trim_end().to_lowercase().ends_with("esc to close"))
     });
     // While it is open nothing can be typed, and the card stays what it is.
     let st = rpc.call("g1", json!({"type": "get_state"}));

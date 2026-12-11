@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.341
+▝▜██████▀  Sonnet 4.5 · API Usage Billing
+ ▝▝   ▝▝   /Users/me/proj
+
+⚠ Claude Sonnet 4.5 retired November 30, 2026 · /model to switch
+
+❯ MOCK-ASK which
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color?
+    1. Red
+       warm
+    2. Blue
+       cool
+  ❯ 3. custom words
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel

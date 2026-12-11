@@ -14,6 +14,10 @@ ccrpc 依赖的 Claude Code 行为。没写版本的测于 2.1.316。
 
 - 回退列表只列记成 `user` 条目的提示词与命令（提示词、`/model`、`/effort`、`!` 命令）；记成 `system` / `local_command` 条目的本地命令（`/context`、`/rename`）不列；`/cost` 不留记录，屏幕上是面板。（测：`mock_model_rewind`、`mock_model_prompt_slash_and_tab`）
 
+## 2.1.341
+
+- 对话框的按键提示改成小写（`enter to confirm · esc to cancel`；`ctrl+g to edit in Vim` 照旧），屏幕见 `tests/fixtures/screens/*_341.txt`。（测：`mock_model_ask_before_attach`、`mock_model_rewind`）
+
 ## 斜杠命令（2026-12-07，2.1.337，手动探测 `probe_slash`）
 
 - 面板命令（help、status、hooks、memory、permissions、plugin、skills、tasks、config、usage、model、effort、resume、export、theme）：回车约 160ms 后输入框消失，进程文件 `waiting` / `dialog open`；Esc 约 70ms 后回到输入框。`/config` 要按两下 Esc（第一下退出搜索框），`/resume` 搜过字要三下。

@@ -354,12 +354,18 @@ pub struct AskQuestion {
     pub editing: bool,
 }
 
+/// A dialog's key hint row, trimmed and in lower case: 2.1.341 writes key hints in lower case
+/// (`enter to confirm`), earlier versions capitalize the keys (`Enter to confirm`).
+fn hint_row(l: &str) -> String {
+    l.trim().to_lowercase()
+}
+
 fn is_ask_footer(l: &str) -> bool {
-    let t = l.trim();
+    let t = hint_row(l);
     // 2.1.339: `↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel` (`←/→` with
     // several questions, `Space to toggle` on a multi-select page, `Enter to submit` while typing).
-    (t.starts_with("Enter to select") || t.starts_with("↑/↓ to navigate"))
-        && t.contains("Esc to cancel")
+    (t.starts_with("enter to select") || t.starts_with("↑/↓ to navigate"))
+        && t.contains("esc to cancel")
 }
 
 /// The tab row of 2.1.339's dialog: `Ask · Color` (one question) or `Ask  Color ✔   Sizes   Submit`.
@@ -402,7 +408,7 @@ pub fn ask(lines: &[String]) -> Option<AskScreen> {
         return Some(AskScreen::Review { submit });
     }
     let footer = lines.iter().rposition(|l| is_ask_footer(l))?;
-    let editing = lines[footer].contains("edit in Vim");
+    let editing = hint_row(&lines[footer]).contains("edit in vim");
     // The header row: `←  ☐ A  ☒ B  ✔ Submit  →` or ` ☐ A`; 2.1.339's, see [`ask_tabs_339`].
     let header = lines[..footer].iter().rposition(|l| {
         l.contains('☐') || l.contains('☒') || l.contains("✔ Submit") || ask_tabs_339(l).is_some()
@@ -715,7 +721,7 @@ pub struct BtwPanel {
 /// (earlier ones above the current one), a blank row, the answer, a blank row.
 pub fn btw_panel(lines: &[String]) -> Option<BtwPanel> {
     let foot = lines.iter().rposition(|l| !l.trim().is_empty())?;
-    if !lines[foot].trim_end().ends_with("Esc to close") {
+    if !hint_row(&lines[foot]).ends_with("esc to close") {
         return None;
     }
     // The answer is indented deeper, so a row of it starting with `/btw ` is not a question.
@@ -825,10 +831,13 @@ pub struct TrustDialog {
 /// `--add-dir` folder (2.1.336, `trust_add_dir.txt`), where No starts without it, or exits (before
 /// 2.1.336 always). `/add-dir`'s own dialog offers another No and is not one.
 pub fn trust_dialog(lines: &[String]) -> Option<TrustDialog> {
-    let text = collapse_ws(&lines.join(" "));
-    if !text.contains("Enter to confirm") {
+    if !lines
+        .iter()
+        .any(|l| hint_row(l).contains("enter to confirm"))
+    {
         return None;
     }
+    let text = collapse_ws(&lines.join(" "));
     let (add_dir, yes, nos): (_, _, &[&'static str]) = if text.contains(TRUST_TITLE) {
         (None, "Yes, I trust this folder", &["No, exit"])
     } else {
@@ -885,8 +894,8 @@ pub fn exit_with_tasks(lines: &[String]) -> Option<bool> {
         .into_iter()
         .find(|(_, label, _)| label == EXIT_STOP_TASKS)?;
     let footer = lines[start..].iter().any(|l| {
-        let t = l.trim();
-        t.starts_with("Enter to confirm") && t.contains("Esc to cancel")
+        let t = hint_row(l);
+        t.starts_with("enter to confirm") && t.contains("esc to cancel")
     });
     footer.then_some(cursor)
 }
@@ -979,8 +988,9 @@ fn duration_secs(s: &str) -> Option<u64> {
 /// The Rewind screens' title (2.1.318; `tests/fixtures/screens/rewind_*.txt`).
 const REWIND_TITLE: &str = "Rewind";
 const REWIND_PICKER_SUB: &str = "Restore the code and/or conversation to the point before…";
-/// The end of the picker's last row (2.1.337 starts it with `↑/↓ to navigate · `).
-const REWIND_PICKER_FOOT: &str = "Enter to continue · Esc to cancel";
+/// The end of the picker's last row, as [`hint_row`] gives it (2.1.337 starts it with
+/// `↑/↓ to navigate · `).
+const REWIND_PICKER_FOOT: &str = "enter to continue · esc to cancel";
 const REWIND_CONFIRM_SUB: &str =
     "Confirm you want to restore to the point before you sent this message:";
 /// [`REWIND_CONFIRM_SUB`] as 2.1.326 writes it (`tests/fixtures/screens/rewind_confirm_326.txt`).
@@ -1041,7 +1051,7 @@ fn more_marker(t: &str) -> Option<(bool, usize)> {
 
 pub fn rewind_picker(lines: &[String]) -> Option<RewindPicker> {
     let start = rewind_screen(lines, REWIND_PICKER_SUB)?;
-    let foot = (start..lines.len()).find(|&i| lines[i].trim().ends_with(REWIND_PICKER_FOOT))?;
+    let foot = (start..lines.len()).find(|&i| hint_row(&lines[i]).ends_with(REWIND_PICKER_FOOT))?;
     let mut p = RewindPicker {
         rows: Vec::new(),
         above: 0,
@@ -1409,6 +1419,12 @@ mod tests {
             "   ↑/↓ to select · Enter to view · Esc to close",
         ]);
         assert!(matches!(tasks_panel(&done), Some(TasksPanel::List(rows)) if rows.len() == 2));
+        // 2.1.341: key hints in lower case.
+        let done: Vec<String> = done
+            .iter()
+            .map(|l| l.replace("Enter to view · Esc", "enter to view · esc"))
+            .collect();
+        assert!(matches!(tasks_panel(&done), Some(TasksPanel::List(rows)) if rows.len() == 2));
     }
 
     #[test]
@@ -1618,6 +1634,12 @@ mod tests {
             &screen("ask_339_typing.txt"),
             std::slice::from_ref(&color)
         ));
+        // 2.1.341: `↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel`.
+        let Some(AskScreen::Question(q)) = ask(&screen("ask_341_typing.txt")) else {
+            panic!()
+        };
+        assert!(q.editing);
+        assert_eq!((q.title.as_str(), q.other), ("Which color?", Some(3)));
     }
 
     /// With a message not sent in the input box, 2.1.339 draws a question or permission dialog
@@ -1717,6 +1739,12 @@ mod tests {
             btw_text(&p.rows),
             "first line\n\n  /btw indented in the answer"
         );
+        // 2.1.341: key hints in lower case.
+        let p = btw_panel(&btw_screen(
+            "    ↑/↓ to scroll · c to copy · f to fork · esc to close",
+        ))
+        .unwrap();
+        assert_eq!(p.question, "why is it");
     }
 
     #[test]
@@ -2095,6 +2123,13 @@ mod tests {
                 Some("/Users/me/extra"),
                 "No, start without it",
             ),
+            // 2.1.341: key hints in lower case.
+            ("trust_folder_341.txt", None, "No, exit"),
+            (
+                "trust_add_dir_341.txt",
+                Some("/Users/me/extra"),
+                "No, start without it",
+            ),
         ] {
             let lines = screen(name);
             let d = trust_dialog(&lines).unwrap();
@@ -2152,6 +2187,15 @@ mod tests {
         assert_eq!(exit_with_tasks(&renamed), None);
         assert_eq!(exit_with_tasks(&screen("idle_prompt.txt")), None);
         assert_eq!(exit_with_tasks(&screen("trust_folder.txt")), None);
+        // 2.1.341: `enter to confirm · esc to cancel`; still nothing without it.
+        let lines = screen("exit_with_tasks_341.txt");
+        assert_eq!(exit_with_tasks(&lines), Some(true));
+        let without: Vec<String> = lines
+            .iter()
+            .filter(|l| l.trim() != "enter to confirm · esc to cancel")
+            .cloned()
+            .collect();
+        assert_eq!(exit_with_tasks(&without), None);
     }
 
     #[test]
@@ -2202,6 +2246,10 @@ mod tests {
         let p = rewind_picker(&screen("rewind_picker_337.txt")).unwrap();
         assert_eq!(p.cursor(), Some(REWIND_CURRENT));
         assert_eq!(p.position(), Some(5));
+        // 2.1.341: key hints in lower case.
+        let p = rewind_picker(&screen("rewind_picker_341.txt")).unwrap();
+        assert_eq!(p.cursor(), Some(REWIND_CURRENT));
+        assert_eq!(p.rows[0].0, "first plain");
         // Not a picker: the confirm page, an idle screen.
         assert!(rewind_picker(&screen("rewind_confirm_code.txt")).is_none());
         assert!(rewind_picker(&screen("rewind_restored.txt")).is_none());
@@ -2476,11 +2524,12 @@ pub enum TasksPanel {
 /// left to stop): `↑/↓ to select` marks the list.
 pub fn tasks_panel(lines: &[String]) -> Option<TasksPanel> {
     let hint = lines.iter().rposition(|l| {
+        let l = hint_row(l);
         l.contains("x to stop")
-            || l.contains("Esc to close")
-            || l.contains("Esc/Enter/Space to close")
+            || l.contains("esc to close")
+            || l.contains("esc/enter/space to close")
     })?;
-    if lines[hint].contains("to select") {
+    if hint_row(&lines[hint]).contains("to select") {
         let title = lines[..hint]
             .iter()
             .rposition(|l| l.trim() == "Background")?;
