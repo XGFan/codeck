@@ -92,13 +92,22 @@ export const RowView = memo(function RowView({ row }: { row: Row }) {
     case "fold":
       return <FoldRow row={row} />;
     case "haaTask":
-      return <HaaTaskCard task={row.task} />;
+      return row.node && row.call ? (
+        <AssistantSegment role={row.role}>
+          <HaaTaskCard card={row.card} node={row.node} call={row.call} />
+        </AssistantSegment>
+      ) : (
+        <HaaTaskCard card={row.card} />
+      );
   }
 });
 
 /** A turn's folded process (Codex style): how long it took and what it holds, 「已处理 1 分 50 秒 · …」; a click opens it. */
 function FoldRow({ row }: { row: Extract<Row, { kind: "fold" }> }) {
   const parts = [row.texts && `${row.texts} 段说明`, row.calls && `${row.calls} 次工具调用`].filter(Boolean).join("、");
+  const cards = [row.subagents && `${row.subagents} 个 Subagent`, row.haaTasks && `${row.haaTasks} 个 haa Task`]
+    .filter(Boolean)
+    .join("、");
   return (
     <button
       type="button"
@@ -114,6 +123,11 @@ function FoldRow({ row }: { row: Extract<Row, { kind: "fold" }> }) {
       )}
       <span className="shrink-0">{row.ms != null ? `已处理 ${formatDuration(row.ms, "detail")}` : "过程"}</span>
       {parts && <span className="shrink-0 text-secondary/80">· {parts}</span>}
+      {cards && (
+        <span data-testid="fold-cards" className="shrink-0 text-secondary/80">
+          · {cards}
+        </span>
+      )}
       <span className="h-px flex-1 bg-border" />
     </button>
   );

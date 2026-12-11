@@ -1,3 +1,4 @@
+import { formatIdleFor } from "@/components/AgentTable";
 import { formatDuration } from "@/lib/format";
 import type { HaaWorker, HaaWorkerState } from "@/ipc/protocol/haa";
 
@@ -20,10 +21,6 @@ const STATE_RANK: Record<HaaWorkerState, number> = {
 };
 
 const SUMMARY_STATES: readonly HaaWorkerState[] = ["idle", "dormant", "dead"];
-
-const MINUTE_MS = 60_000;
-const HOUR_MS = 3_600_000;
-const DAY_MS = 86_400_000;
 
 export function isActiveState(state: HaaWorkerState): boolean {
   return state === "running" || state === "asking" || state === "taken";
@@ -48,10 +45,7 @@ export function formatWorkerDuration(w: HaaWorker, now: number): string {
     if (ms < 1000) return "0 秒";
     return formatDuration(ms, "detail");
   }
-  if (ms < MINUTE_MS) return "刚刚";
-  if (ms < HOUR_MS) return `${Math.floor(ms / MINUTE_MS)} 分钟`;
-  if (ms < DAY_MS) return `${Math.floor(ms / HOUR_MS)} 小时`;
-  return `${Math.floor(ms / DAY_MS)} 天`;
+  return formatIdleFor(ms);
 }
 
 /** Sorts workers by state priority, then by duration ascending (missing timestamps last). */

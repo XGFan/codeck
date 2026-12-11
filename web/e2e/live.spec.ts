@@ -135,3 +135,42 @@ test("setLive 切换进行中标记", async ({ page }) => {
   await expect(dot).toHaveCount(0);
   await expect(page.getByTestId("live-state")).toContainText("已结束");
 });
+
+test("运行中的 Subagent 列在输入框上方的表里：点一行在右侧打开、再点收起；结束了就不再列", async ({ page }) => {
+  const id = await openRich(page, { folded: true });
+  const table = page.getByTestId("subagent-table");
+  await expect(page.getByTestId("transcript").locator("[data-row]").first()).toBeVisible();
+  await expect(table).toHaveCount(0);
+
+  const patch = (status: string) =>
+    page.evaluate(
+      ([sid, s]) => {
+        window.__cvMock!.patchSubagent("ag-async1", { status: s, startedMs: Date.now() - 75_000 });
+        window.__cvMock!.emit("sessionsChanged", { changed: [sid], removed: [], projectsChanged: false });
+      },
+      [id, status] as const,
+    );
+  // Launched in the background, its notification not in yet.
+  await patch("async_launched");
+  const row = table.getByTestId("subagent-row");
+  await expect(row).toHaveCount(1);
+  await expect(table.getByTestId("subagent-count")).toContainText("1/1");
+  await expect(row).toContainText("test-engineer");
+  await expect(row).toContainText("运行中");
+  await expect(row).toContainText("为限流中间件补集成测试");
+  await expect(row).toContainText(/1 分 1\d 秒/);
+  // Not Connected: no stop.
+  await row.hover();
+  await expect(row.getByTestId("subagent-stop")).toHaveCount(0);
+
+  await row.click();
+  await expect(page.getByTestId("panel-breadcrumb").getByTestId("crumb")).toHaveText([
+    "test-engineer · 为限流中间件补集成测试",
+  ]);
+  await expect(row).toHaveAttribute("data-open", "true");
+  await row.click();
+  await expect(page.getByTestId("subagent-panel")).toHaveCount(0);
+
+  await patch("completed");
+  await expect(table).toHaveCount(0);
+});

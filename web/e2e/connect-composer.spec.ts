@@ -322,7 +322,6 @@ test("忙时 Enter 插话（和终端里一样进 Claude Code 的队列）；数
   // Background tasks: a button for each kind with running ones, with their count; each lists only its kind,
   // finished ones on request.
   await expect(page.getByTestId("tasks-shell")).toHaveText("1 Shell");
-  await expect(page.getByTestId("tasks-agent")).toHaveText("1 Subagent");
   await expect(page.getByTestId("tasks-monitor")).toHaveText("1 Monitor");
   await expect(page.getByTestId("tasks-workflow")).toHaveCount(0);
   const list = page.getByTestId("tasks-list");
@@ -344,26 +343,32 @@ test("忙时 Enter 插话（和终端里一样进 Claude Code 的队列）；数
   await list.getByTestId("task-jump").click();
   await expect(list).toHaveCount(0);
   await expect(page.locator('[data-anchor$="tu_monitor"]').first()).toBeInViewport();
-  // Subagents: the running one, the finished one on request.
-  await page.getByTestId("tasks-agent").click();
-  await expect(list).toHaveAttribute("data-kind", "agent");
-  await expect(tasks).toHaveCount(1);
-  await page.getByTestId("tasks-done").click();
-  await expect(tasks).toHaveCount(2);
-  // A Subagent opens its Subagent Run in the side panel.
-  await tasks.filter({ hasText: "为限流中间件补集成测试" }).getByTestId("task-open").click();
-  await expect(list).toHaveCount(0);
-  await expect(page.getByTestId("panel-breadcrumb").getByTestId("crumb")).toHaveText([
-    "test-engineer · 为限流中间件补集成测试",
-  ]);
-  await page.getByTestId("panel-close").click();
-  // A Teammate is listed under a task id of its own: it opens its Subagent Run by its description.
-  await page.getByTestId("tasks-agent").click();
-  // An idle Teammate is neither counted nor listed, as in the TUI.
-  await expect(tasks.filter({ hasText: "已经空闲的 Teammate" })).toHaveCount(0);
-  await tasks.filter({ hasText: "补限流文档" }).getByTestId("task-open").click();
+  // Subagents have no button: the Subagent table above the input box lists them as ccrpc says. The Teammate writing
+  // docs (listed under a task id of its own, found by its description) works; the background one has finished; the
+  // idle Teammate has no Run in this transcript.
+  await expect(page.getByTestId("tasks-agent")).toHaveCount(0);
+  const subagents = page.getByTestId("subagent-table");
+  const writer = subagents.getByTestId("subagent-row");
+  await expect(writer).toHaveCount(1);
+  await expect(writer).toContainText("docs-writer");
+  await expect(writer).toContainText("补限流文档");
+  await expect(writer).toContainText("运行中");
+  // A row opens its Run in the side panel; again, closes it.
+  await writer.click();
   await expect(page.getByTestId("panel-breadcrumb").getByTestId("crumb")).toHaveText(["writer · 补限流文档"]);
-  await page.getByTestId("panel-close").click();
+  await writer.click();
+  await expect(page.getByTestId("subagent-panel")).toHaveCount(0);
+  // Stopped from its row: the pointer on it, or the focus in it, shows the stop button in place of the tokens; Enter on
+  // the button stops it and leaves the panel alone.
+  await writer.hover();
+  await expect(writer.getByTestId("subagent-stop")).toBeVisible();
+  await writer.focus();
+  await page.keyboard.press("Tab");
+  await expect(writer.getByTestId("subagent-stop")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => lastSent(page, "stop_task")).toMatchObject({ task_id: "tbriefqlv" });
+  await expect(page.getByTestId("subagent-panel")).toHaveCount(0);
+  await expect(subagents).toHaveCount(0);
   // Its only Shell stopped: the popover stays open and says so; closed, the Shell button is gone.
   await page.getByTestId("tasks-shell").click();
   await tasks.getByRole("button", { name: "停止" }).click();
@@ -372,7 +377,6 @@ test("忙时 Enter 插话（和终端里一样进 Claude Code 的队列）；数
   await expect(page.getByTestId("tasks-shell")).toHaveText("0 Shell");
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("tasks-shell")).toHaveCount(0);
-  await expect(page.getByTestId("tasks-agent")).toHaveText("1 Subagent");
   // The LCP Live Session waits (CoDeck's Live data).
   await expect.poll(async () => (await probe(page)).badge).toBe(1);
 

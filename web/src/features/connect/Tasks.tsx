@@ -1,4 +1,4 @@
-import { Network, Radar, Square, SquareTerminal, Workflow, type LucideIcon } from "lucide-react";
+import { Radar, Square, SquareTerminal, Workflow, type LucideIcon } from "lucide-react";
 import { Popover } from "radix-ui";
 import { footBtn } from "./Header";
 import { useEffect, useMemo, useState } from "react";
@@ -11,10 +11,12 @@ import type { Task } from "@/ipc/protocol/ccrpc";
 import { errorKey, useConnect } from "./state/store";
 import { useOpened, useOpening } from "./composer/native";
 
-/** The kinds in the order they are listed; an unknown kind (a newer ccrpc) goes last under its own name. */
+/**
+ * The kinds in the order they are listed; an unknown kind (a newer ccrpc) goes last under its own name. Subagents
+ * (`agent`) are not among them: the Subagent table above the input box lists and stops them.
+ */
 const KINDS: { kind: string; label: string; Icon: LucideIcon }[] = [
   { kind: "shell", label: "Shell", Icon: SquareTerminal },
-  { kind: "agent", label: "Subagent", Icon: Network },
   { kind: "monitor", label: "Monitor", Icon: Radar },
   { kind: "workflow", label: "Workflow", Icon: Workflow },
 ];
@@ -45,33 +47,23 @@ function toolNodes(transcript: Transcript | undefined): Map<string, string> {
   return m;
 }
 
-/** What clicking a task's name does: open its Subagent Run, or jump to the tool call that started it. */
+/** What clicking a task's name does: jump to the tool call that started it. */
 type OpenTask = (t: Task) => { title: string; go: () => void } | null;
 
 /**
- * Background tasks: beside the input box, a button for each kind with running tasks (Shell / Subagent / Monitor /
- * Workflow; nothing when none runs) with its count; each opens a popover listing that kind's running tasks (with
- * stop), its finished ones only on request. A Subagent opens its Subagent Run in the side panel; the others jump to
- * the tool call that started them.
+ * Background tasks: beside the input box, a button for each kind with running tasks (Shell / Monitor / Workflow;
+ * nothing when none runs) with its count; each opens a popover listing that kind's running tasks (with stop), its
+ * finished ones only on request; a task's name jumps to the tool call that started it.
  */
 export function Tasks({ c }: { c: ConnState }) {
   const openSession = useUi((s) => s.sessionId);
-  const setPanelStack = useUi((s) => s.setPanelStack);
   const { data: transcript } = useCurrentTranscript();
   const shown = c.sessionId === openSession ? transcript : undefined;
-  const runs = useMemo(() => new Map(shown?.subagents.map((r) => [r.agentId, r])), [shown]);
   const calls = useMemo(() => toolNodes(shown), [shown]);
-  // A nested run opens under its parents, as its card's 「进入」 would.
-  const stackOf = (agentId: string) => {
-    const stack: string[] = [];
-    for (let id: string | null | undefined = agentId; id && !stack.includes(id); id = runs.get(id)?.parentAgentId)
-      stack.unshift(id);
-    return stack;
-  };
   // The kind whose popover is open: its button stays while it is, after its last running task was stopped too.
   const [openKind, setOpenKind] = useState<string | null>(null);
-  // An idle Teammate is not listed, as in the TUI.
-  const listed = c.tasks.filter((t) => !t.idle);
+  // Subagents are in the Subagent table instead.
+  const listed = c.tasks.filter((t) => t.kind !== "agent");
   const running = listed.filter((t) => t.status === "running");
   // Its last task went idle: the button goes with no close event, and must not come back open.
   if (openKind && !listed.some((t) => t.kind === openKind)) setOpenKind(null);
@@ -90,13 +82,6 @@ export function Tasks({ c }: { c: ConnState }) {
   if (kinds.length === 0) return null;
 
   const open: OpenTask = (t) => {
-    if (t.kind === "agent") {
-      // A Teammate is listed under a task id of its own: found by its description.
-      const run =
-        runs.get(t.id) ??
-        shown?.subagents.find((r) => r.teammate && t.description != null && r.description === t.description);
-      return run ? { title: "在右侧查看完整过程", go: () => setPanelStack(stackOf(run.agentId)) } : null;
-    }
     const nodeId = t.tool_use_id ? calls.get(t.tool_use_id) : undefined;
     if (!nodeId) return null;
     return {
@@ -167,7 +152,7 @@ function KindTasks({
                   <div className="min-w-0 flex-1">
                     {target ? (
                       <Popover.Close
-                        data-testid={t.kind === "agent" ? "task-open" : "task-jump"}
+                        data-testid="task-jump"
                         onClick={target.go}
                         title={target.title}
                         className="block max-w-full truncate text-left text-accent hover:underline"

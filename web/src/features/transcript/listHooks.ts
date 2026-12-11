@@ -2,10 +2,11 @@
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HaaTask, SubagentRun, Transcript, TranscriptScope } from "@/ipc/bindings";
+import type { HaaWorker } from "@/ipc/protocol/haa";
 import { useUi } from "@/state/ui";
 import { foldTurns } from "./fold";
 import { anchorKey, buildRows, type Grouping, type GroupingInput, type Row, rowIndexOf } from "./grouping";
-import { insertHaaTasks } from "./haaTasks";
+import { haaCards, insertHaaTasks } from "./haaTasks";
 import { INHERITED_KEY, isFoldKey } from "./keys";
 import { clearScroll, onScrollToBottom, type PendingScroll, usePendingScroll } from "./nodes/scroll";
 import { resetReading, setCurrentTurn, setTurns, useReading } from "./reading";
@@ -40,16 +41,25 @@ function useLastTurnRunning(nodes: Transcript["nodes"], running: boolean | undef
   return running === true && (before === undefined || last !== before);
 }
 
-/** The transcript's rows: grouped (`buildRows`), folded by turn, then top-level haa Worker Task cards inserted. */
+/**
+ * The transcript's rows: grouped (`buildRows`, haa Task cards in place of the calls that dispatched them), folded by
+ * turn, then the cards of haa Task records no call pairs with inserted at the top level. `haaTasks` (main transcript
+ * only): the Session's Task records; `haaLive`: its Workers as `haa ls` reports them now.
+ */
 export function useRows(
   transcript: Transcript,
   agent: SubagentRun | null,
   active: boolean | undefined,
   haaTasks?: readonly HaaTask[],
+  haaLive?: readonly HaaWorker[],
 ) {
   const running = useLastTurnRunning(transcript.nodes, active);
   const showHidden = useUi((s) => s.showHidden);
   const inheritedExpanded = useUi((s) => s.expanded[INHERITED_KEY] ?? false);
+  const haa = useMemo(
+    () => (haaTasks ? haaCards(transcript.nodes, haaTasks, haaLive) : null),
+    [transcript.nodes, haaTasks, haaLive],
+  );
   const input = useMemo<GroupingInput>(
     () => ({
       nodes: transcript.nodes,
@@ -62,8 +72,9 @@ export function useRows(
       inheritedExpanded,
       agent,
       running,
+      haaCalls: haa?.byCall,
     }),
-    [transcript, showHidden, inheritedExpanded, agent, running],
+    [transcript, showHidden, inheritedExpanded, agent, running, haa],
   );
   const built = useMemo(() => buildRows(input), [input]);
   // Only the fold keys' state: expanding a tool call or a group does not fold the rows again.
@@ -72,8 +83,8 @@ export function useRows(
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const folded = useMemo(() => foldTurns(built, useUi.getState().expanded), [built, folds]);
   const grouping = useMemo(
-    () => (haaTasks?.length ? insertHaaTasks(folded, transcript.nodes, haaTasks) : folded),
-    [folded, transcript.nodes, haaTasks],
+    () => (haa?.loose.length ? insertHaaTasks(folded, transcript.nodes, haa.loose) : folded),
+    [folded, transcript.nodes, haa],
   );
   return { input, grouping, inheritedExpanded };
 }

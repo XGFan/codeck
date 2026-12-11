@@ -327,6 +327,8 @@ test("在 App 里，点 haa Worker 卡片的「查看完整过程」交给 App �
 }) => {
   const ORIGIN_ID = "2b8d41e5-0002-4000-8000-000000000002";
   const app = await inApp(page, `sessionId=${ORIGIN_ID}`);
+  // The card stands in for the `haa spawn` in its turn's process.
+  await unfoldAll(page);
   const open = page.getByTestId("haa-task-card").filter({ hasText: "agy-web" }).getByTestId("haa-task-open");
   await reveal(page.getByTestId("transcript"), open);
   await open.click();

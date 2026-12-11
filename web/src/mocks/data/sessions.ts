@@ -398,18 +398,27 @@ export const sessionData: MockSessionData[] = defs.map((d) => {
     nodes = turnNodes(d.id.slice(0, 4), created, d.turns);
   }
   if (d.id === IDS.forkOrigin) {
-    // The message that launched codex-review (its Task card below): only the call, as Claude Code records it.
-    const at = created + 9 * MIN - (MIN + 5_000) - 1_000;
-    const spawn = asstNode("fo-spawn", at, [
-      call(
-        "fo-spawn-call",
-        "Bash",
-        { command: 'haa spawn --name codex-review --title "评审状态条改动" "评审 haa 状态条的改动"' },
-        { text: "codex-review" },
-      ),
-    ]);
-    const i = nodes.findIndex((n) => (n.timestampMs ?? 0) > at);
-    nodes.splice(i < 0 ? nodes.length : i, 0, spawn);
+    // The messages that launched three of its Workers (their Task cards stand in for them), only the call each, as
+    // Claude Code records it; agy-old's has none, its card goes by its end time.
+    const spawns: Array<[string, number, string]> = [
+      ["web", created + 30_000, 'haa spawn --name agy-web --title "补齐侧栏与 E2E" @/tmp/agy-web.md'],
+      [
+        "live",
+        created + 3 * MIN + 30_000,
+        'haa spawn --name agy-live --title "联调 Live 与 haa 集成" @/tmp/agy-live.md',
+      ],
+      [
+        "",
+        created + 9 * MIN - (MIN + 5_000) - 1_000,
+        'haa spawn --name codex-review --title "评审状态条改动" "评审 haa 状态条的改动"',
+      ],
+    ];
+    for (const [name, at, command] of spawns) {
+      const id = name ? `fo-spawn-${name}` : "fo-spawn";
+      const spawn = asstNode(id, at, [call(`${id}-call`, "Bash", { command }, { text: command.split(" ")[3]! })]);
+      const i = nodes.findIndex((n) => (n.timestampMs ?? 0) > at);
+      nodes.splice(i < 0 ? nodes.length : i, 0, spawn);
+    }
   }
 
   const richTokens = sumTok(tok(61_000, 42_400, 1_450_000, 88_000), ...richSubagents.map((s) => s.tokens));
@@ -461,7 +470,7 @@ export const sessionData: MockSessionData[] = defs.map((d) => {
             status: "done",
             model: "gemini-4-neon-high",
             backend: "agy",
-            endedMs: created + 2 * MIN,
+            endedMs: created + 4 * MIN,
             durationMs: 3 * MIN + 12_000,
           },
           {

@@ -1,7 +1,6 @@
 import type {
   AssistantBlock,
   BranchPoint,
-  HaaTask,
   InheritedRange,
   Node,
   SubagentRun,
@@ -9,6 +8,7 @@ import type {
   WorkflowRun,
 } from "@/ipc/bindings";
 import { callsOf, codeFailed, shownBlocks, standaloneCodeRuns } from "./codeMode";
+import type { HaaCard } from "./haaTasks";
 import { compactKey, foldKey, groupKey, INHERITED_KEY, thinkingKey, toolKey } from "./keys";
 import { parseJson } from "./util";
 
@@ -40,6 +40,16 @@ export interface AgentCardData {
   call: ToolCallBlock;
   run: SubagentRun;
 }
+
+/** A haa Task card standing in for the `haa spawn` / `haa send` call that dispatched it. */
+export interface HaaCardData {
+  node: Node;
+  call: ToolCallBlock;
+  card: HaaCard;
+}
+
+/** A card of a 「并行」 group: a Subagent Run (`run`) or a haa Task (`card`). */
+export type ParallelCard = AgentCardData | HaaCardData;
 
 interface RowBase {
   /** Stable virtual-list key derived from node ids. */
@@ -79,7 +89,7 @@ export type Row = RowBase &
         live?: boolean;
       }
     | ({ kind: "subagent"; role: RoleInfo | null } & AgentCardData)
-    | { kind: "parallel"; node: Node; cards: AgentCardData[]; role: RoleInfo | null }
+    | { kind: "parallel"; node: Node; cards: ParallelCard[]; role: RoleInfo | null }
     | { kind: "workflow"; node: Node; call: ToolCallBlock; run: WorkflowRun; role: RoleInfo | null }
     /** `code`: the code that asked (Code Mode), when it did nothing else: it has no row of its own. */
     | { kind: "ask"; node: Node; call: ToolCallBlock; code?: ToolCallBlock; role: RoleInfo | null }
@@ -98,10 +108,20 @@ export type Row = RowBase &
     | { kind: "inheritedDivider" }
     | { kind: "orphanHeader"; count: number }
     /** A turn's process folded into one line (`fold.ts`); `key` is its expansion key. */
-    | { kind: "fold"; open: boolean; ms: number | null; texts: number; calls: number }
+    | {
+        kind: "fold";
+        open: boolean;
+        ms: number | null;
+        texts: number;
+        calls: number;
+        /** Subagent and haa Task cards among the calls. */
+        subagents: number;
+        haaTasks: number;
+      }
     | { kind: "orphan"; run: SubagentRun }
     | { kind: "finalResult"; run: SubagentRun; text: string }
-    | { kind: "haaTask"; task: HaaTask }
+    /** `node` / `call`: the dispatching call it stands in for; none for a record placed by its end time. */
+    | { kind: "haaTask"; card: HaaCard; node: Node | null; call: ToolCallBlock | null; role: RoleInfo | null }
   );
 
 export interface GroupingInput {
@@ -119,6 +139,8 @@ export interface GroupingInput {
   agent?: SubagentRun | null;
   /** The last turn is still going: text at its end is what Claude says between its work, no answer yet. */
   running?: boolean;
+  /** haa Task cards by the `haa spawn` / `haa send` call they stand in for (main transcript only). */
+  haaCalls?: ReadonlyMap<string, HaaCard>;
 }
 
 export interface Grouping {
@@ -129,7 +151,7 @@ export interface Grouping {
   groupOf: Map<string, string>;
   /** `toolUseId` → node id of the assistant message holding the call (a call Claude's code made: its `REPL` call's). */
   toolNode: Map<string, string>;
-  /** Tool calls rendered as Subagent / Workflow cards (they have no `tool:` expansion). */
+  /** Tool calls rendered as Subagent / Workflow / haa Task cards (they have no `tool:` expansion). */
   cardCalls: Set<string>;
   /** Fork-inherited node ids. */
   inheritedIds: Set<string>;
@@ -325,36 +347,31 @@ export function buildRows(input: GroupingInput): Grouping {
           );
           break;
         case "toolCall": {
-          const run = agentRun(b, runs);
+          const first = cardOf(node, b, runs, input.haaCalls);
           const wf = b.workflowRunId ? workflows.get(b.workflowRunId) : undefined;
-          if (run) {
-            // Consecutive Agent calls of one assistant message ran in parallel.
-            const cards: AgentCardData[] = [{ node, call: b, run }];
+          if (first) {
+            // Consecutive Agent calls (and haa dispatches) of one assistant message ran in parallel.
+            const cards: ParallelCard[] = [first];
             let j = p + 1;
             for (; j < flat.length; j++) {
               const nb = flat[j]!.b;
               if (nb.kind === "text" && !nb.text.trim()) continue;
               if (nb.kind === "thinking" && !nb.text.trim()) continue;
               if (nb.kind !== "toolCall") break;
-              const nr = agentRun(nb, runs);
-              if (!nr) break;
+              const next = cardOf(node, nb, runs, input.haaCalls);
+              if (!next) break;
               toolNode.set(nb.toolUseId, node.id);
-              cards.push({ node, call: nb, run: nr });
+              cards.push(next);
             }
             p = j - 1;
             flushGroup();
             for (const c of cards) cardCalls.add(c.call.toolUseId);
             const anchors = cards.map((c): [string, string] => [node.id, c.call.toolUseId]);
-            if (cards.length === 1)
-              push(
-                { kind: "subagent", key: `${node.id}|${b.toolUseId}`, turn, ...cards[0]!, role: takeRole() },
-                anchors,
-              );
-            else
-              push(
-                { kind: "parallel", key: `${node.id}|${b.toolUseId}|par`, turn, node, cards, role: takeRole() },
-                anchors,
-              );
+            const key = `${node.id}|${b.toolUseId}`;
+            const only = cards.length === 1 ? cards[0]! : null;
+            if (only && "run" in only) push({ kind: "subagent", key, turn, ...only, role: takeRole() }, anchors);
+            else if (only) push({ kind: "haaTask", key, turn, ...only, role: takeRole() }, anchors);
+            else push({ kind: "parallel", key: `${key}|par`, turn, node, cards, role: takeRole() }, anchors);
           } else if (wf) {
             flushGroup();
             cardCalls.add(b.toolUseId);
@@ -484,7 +501,16 @@ export function buildRows(input: GroupingInput): Grouping {
 }
 
 // Work in a turn; the text after the last of it is the turn's answer (a system line after the answer is not work).
-const WORK = new Set<Row["kind"]>(["thinking", "tool", "group", "subagent", "parallel", "workflow", "unknownBlock"]);
+const WORK = new Set<Row["kind"]>([
+  "thinking",
+  "tool",
+  "group",
+  "subagent",
+  "parallel",
+  "workflow",
+  "haaTask",
+  "unknownBlock",
+]);
 
 /**
  * Each turn's answer — the text rows after its last bit of work (tool call, thinking, Subagent, Workflow) — gets
@@ -592,6 +618,20 @@ const baseName = (p: string | null) => (p ? (p.split("/").pop() ?? p) : null);
 function agentRun(b: AssistantBlock, runs: Map<string, SubagentRun>): SubagentRun | undefined {
   if (b.kind !== "toolCall" || !b.subagentId || !AGENT_TOOLS.has(b.name)) return undefined;
   return runs.get(b.subagentId);
+}
+
+/** The card a call is shown as: its Subagent Run's, or the haa Task card of a `haa spawn` / `haa send`. */
+function cardOf(
+  node: Node,
+  b: AssistantBlock,
+  runs: Map<string, SubagentRun>,
+  haaCalls: ReadonlyMap<string, HaaCard> | undefined,
+): ParallelCard | null {
+  if (b.kind !== "toolCall") return null;
+  const run = agentRun(b, runs);
+  if (run) return { node, call: b, run };
+  const card = haaCalls?.get(b.toolUseId);
+  return card ? { node, call: b, card } : null;
 }
 
 function inheritedSet(nodes: Node[], range: InheritedRange | null): Set<string> {

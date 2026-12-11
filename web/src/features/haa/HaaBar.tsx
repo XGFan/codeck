@@ -1,9 +1,17 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
 import { formatTokens } from "@/lib/format";
 import { parseWorkerPanelId, useUi, workerPanelId } from "@/state/ui";
 import { HAA_KEY } from "@/features/transcript/keys";
+import {
+  AgentRow,
+  AgentTable,
+  AgentTableHead,
+  AgentTableRows,
+  NameCell,
+  TableCount,
+  useNow,
+} from "@/components/AgentTable";
 import type { HaaWorker, HaaWorkerState } from "@/ipc/protocol/haa";
 import { useHaa } from "./store";
 import {
@@ -18,9 +26,6 @@ import {
   sortWorkers,
   STATE_LABEL,
 } from "./view";
-
-const GRID_CLASS =
-  "grid min-w-0 items-center gap-x-[12px] grid-cols-[108px_52px_72px_minmax(0,1fr)_128px_52px_52px] @max-[760px]:grid-cols-[108px_52px_72px_minmax(0,1fr)_52px_52px]";
 
 const DOT_CLASS: Record<HaaWorkerState, string> = {
   running: "bg-live",
@@ -39,18 +44,6 @@ const STATE_TEXT_CLASS: Record<HaaWorkerState, string> = {
   dormant: "text-secondary",
   dead: "text-error",
 };
-
-/** Current timestamp, ticking every `intervalMs` while non-null. */
-function useNow(intervalMs: number | null): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (intervalMs == null) return;
-    setNow(Date.now());
-    const t = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(t);
-  }, [intervalMs]);
-  return now;
-}
 
 /** Small 12px ring showing context usage percentage (matches Connect Header's ring). */
 function CtxRing({ pct }: { pct: number }) {
@@ -93,10 +86,7 @@ function ToggleButton({
       onClick={onToggle}
       className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-[4px] overflow-hidden rounded-sm text-left whitespace-nowrap text-secondary hover:text-text focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
     >
-      <span className="shrink-0 font-mono text-[11px] font-medium">haa</span>
-      <span className={cn("truncate text-[11px] tabular-nums", activeCount > 0 && "text-live")}>
-        {activeCount}/{total}
-      </span>
+      <TableCount label="haa" mono active={activeCount} total={total} />
       {open ? (
         <ChevronDown size={12} className="shrink-0" aria-hidden />
       ) : (
@@ -106,59 +96,20 @@ function ToggleButton({
   );
 }
 
-/** One Worker's row; with `onOpen` (its conversation is in the Session list) the row toggles it in the right panel. */
-function WorkerRow({
-  w,
-  now,
-  onOpen,
-  open,
-}: {
-  w: HaaWorker;
-  now: number;
-  onOpen?: () => void;
-  /** The right panel shows this Worker's conversation. */
-  open: boolean;
-}) {
-  const active = isActiveState(w.state);
+/** One Worker's row; with `onOpen` (its conversation can be read) the row toggles it in the right panel. */
+function WorkerRow({ w, now, onOpen, open }: { w: HaaWorker; now: number; onOpen?: () => void; open: boolean }) {
   const taskCell = formatTaskCell(w);
   const taskTooltip = formatTaskTooltip(w);
-  const modelShort = shortModelName(w.model);
 
   return (
-    <div
-      data-testid="haa-worker"
-      data-state={w.state}
-      data-open={open || undefined}
-      role={onOpen ? "button" : undefined}
-      tabIndex={onOpen ? 0 : undefined}
-      aria-pressed={onOpen ? open : undefined}
-      onClick={onOpen}
-      onKeyDown={
-        onOpen
-          ? (e) => {
-              if (e.key !== "Enter" && e.key !== " ") return;
-              e.preventDefault();
-              onOpen();
-            }
-          : undefined
-      }
-      className={cn(
-        GRID_CLASS,
-        "h-[24px] overflow-hidden rounded-[5px] px-1.5",
-        onOpen &&
-          "cursor-pointer hover:bg-selection/60 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent",
-        open && "bg-selection hover:bg-selection",
-      )}
-    >
-      <div className="flex min-w-0 items-center gap-[6px] overflow-hidden whitespace-nowrap">
-        <span className={cn("size-[6px] shrink-0 rounded-full", DOT_CLASS[w.state])} aria-hidden />
-        <span
-          className={cn("min-w-0 truncate", active ? "font-medium text-text" : "font-normal text-secondary")}
-          title={[w.name, [w.agent, w.model].filter(Boolean).join(" · ")].filter(Boolean).join("\n")}
-        >
-          {w.name}
-        </span>
-      </div>
+    <AgentRow testId="haa-worker" state={w.state} open={open} onOpen={onOpen}>
+      <NameCell
+        dot={DOT_CLASS[w.state]}
+        active={isActiveState(w.state)}
+        title={[w.name, [w.agent, w.model].filter(Boolean).join(" · ")].filter(Boolean).join("\n")}
+      >
+        {w.name}
+      </NameCell>
       <div className={cn("min-w-0 truncate", STATE_TEXT_CLASS[w.state])}>{STATE_LABEL[w.state]}</div>
       <div className="min-w-0 truncate text-secondary tabular-nums">{formatWorkerDuration(w, now)}</div>
       <div
@@ -169,7 +120,7 @@ function WorkerRow({
         {taskCell.text}
       </div>
       <div className="min-w-0 truncate text-right text-secondary @max-[760px]:hidden" title={w.model}>
-        {modelShort}
+        {shortModelName(w.model)}
       </div>
       {w.ctx != null ? (
         <div
@@ -185,7 +136,7 @@ function WorkerRow({
       <div className="min-w-0 truncate text-right text-secondary tabular-nums" title="累计 token">
         {w.tokens > 0 ? formatTokens(w.tokens) : "—"}
       </div>
-    </div>
+    </AgentRow>
   );
 }
 
@@ -228,11 +179,7 @@ export function HaaBar({ sessionId }: { sessionId: string | null }) {
   const visible = collapsedSummaryOnly ? [] : sortWorkers(visibleRaw, now);
 
   return (
-    <div
-      data-testid="haa-workers"
-      data-haa-bar=""
-      className="@container flex w-full min-w-0 flex-col overflow-x-hidden rounded-2xl border border-border bg-ground px-3.5 py-2 text-[12px] shadow-[0_2px_10px_rgba(0,0,0,0.04)]"
-    >
+    <AgentTable testId="haa-workers">
       {collapsedSummaryOnly ? (
         <div className="flex h-[24px] min-w-0 items-center gap-[12px] overflow-hidden">
           <div className="flex min-w-0 shrink-0 items-center">
@@ -244,36 +191,21 @@ export function HaaBar({ sessionId }: { sessionId: string | null }) {
         </div>
       ) : (
         <>
-          <div className={cn(GRID_CLASS, "h-[26px] border-b border-border text-[11px] text-secondary")}>
-            <div className="flex min-w-0 items-center overflow-hidden">
-              {collapsible ? (
+          <AgentTableHead
+            lead={
+              collapsible ? (
                 <ToggleButton activeCount={activeCount} total={total} open={open} onToggle={toggle} />
               ) : (
                 <div
                   data-testid="haa-count"
                   className="flex min-w-0 items-center gap-[6px] overflow-hidden whitespace-nowrap"
                 >
-                  <span className="shrink-0 font-mono text-[11px] font-medium text-secondary">haa</span>
-                  <span
-                    className={cn(
-                      "truncate text-[11px] tabular-nums",
-                      activeCount > 0 ? "text-live" : "text-secondary",
-                    )}
-                  >
-                    {activeCount}/{total}
-                  </span>
+                  <TableCount label="haa" mono active={activeCount} total={total} />
                 </div>
-              )}
-            </div>
-            <div className="min-w-0 truncate">状态</div>
-            <div className="min-w-0 truncate">时长</div>
-            <div className="min-w-0 truncate">Task</div>
-            <div className="min-w-0 truncate text-right @max-[760px]:hidden">模型</div>
-            <div className="min-w-0 truncate text-right">上下文</div>
-            <div className="min-w-0 truncate text-right">token</div>
-          </div>
-          {/* Rows pad themselves by as much as this reaches out, so a row's highlight clears its text. */}
-          <div className="-mx-1.5 max-h-[45vh] overflow-x-hidden overflow-y-auto">
+              )
+            }
+          />
+          <AgentTableRows>
             {visible.map((w) => (
               <WorkerRow
                 key={w.id}
@@ -283,9 +215,9 @@ export function HaaBar({ sessionId }: { sessionId: string | null }) {
                 open={w.sessionId != null && w.sessionId === panelWorker}
               />
             ))}
-          </div>
+          </AgentTableRows>
         </>
       )}
-    </div>
+    </AgentTable>
   );
 }

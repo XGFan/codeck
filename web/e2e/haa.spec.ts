@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { HaaWorker } from "../src/ipc/protocol/haa";
 import { disableAutoConnect, pick } from "./connect-helpers";
 import { openSession, reveal, RICH_TITLE } from "./helpers";
+import { unfoldAll } from "./unfold";
 
 const REDIS_TITLE = "排查 Redis 连接池泄漏";
 const FORK_ORIGIN_TITLE = "重构认证模块：拆分 token 校验与会话存储";
@@ -666,11 +667,20 @@ test("agy Worker 面板中译过的工具调用显示为命令 / 读文件 / 编
   await expect(generic.getByTestId("agy-original")).toHaveCount(0);
 });
 
-test("派活 Session 显示 haa Worker Task 卡片，agy 对话在右侧面板按 ID 读取", async ({ page }) => {
+test("派活 Session 的 haa Task 卡片代替派活的调用、随过程折叠，对不上调用的按结束时间在轮外；agy 对话在右侧面板按 ID 读取", async ({
+  page,
+}) => {
   await openSession(page, FORK_ORIGIN_TITLE, { folded: true });
 
   const cards = page.getByTestId("haa-task-card");
+  // Folded: only agy-old's card is out (no call launched it here); each fold line counts the card it holds.
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("agy-old");
+  await expect(page.getByTestId("fold-cards")).toHaveText(["· 1 个 haa Task", "· 1 个 haa Task", "· 1 个 haa Task"]);
+  await unfoldAll(page);
   await expect(cards).toHaveCount(4);
+  // The cards stand in for the calls.
+  await expect(page.getByTestId("transcript")).not.toContainText("haa spawn --name agy-web");
 
   const webCard = cards.filter({ hasText: "agy-web" });
   const oldCard = cards.filter({ hasText: "agy-old" });
@@ -705,7 +715,7 @@ test("派活 Session 显示 haa Worker Task 卡片，agy 对话在右侧面板�
 test("codex Worker 的 Task 卡片（旧记录，模型名不带后端）也能在右侧面板看完整过程：从 codex 的记录读，没有单独打开", async ({
   page,
 }) => {
-  await openSession(page, FORK_ORIGIN_TITLE, { folded: true });
+  await openSession(page, FORK_ORIGIN_TITLE);
   const card = page.getByTestId("haa-task-card").filter({ hasText: "codex-review" });
   await expect(card).toContainText("gpt-6.2-sol");
   await card.getByTestId("haa-task-open").click();
@@ -745,10 +755,10 @@ test("侧栏：派活的 Session 行尾是 Worker 个数，点开列出 Worker�
 
   await rows.nth(0).click();
   await expect(page.getByTestId("header").getByRole("heading", { name: FORK_ORIGIN_TITLE })).toBeVisible();
-  // The launching message is only the `haa spawn` call: that call is opened and flashed.
+  // The launching message is only the `haa spawn` call, its Task card in its place: the card is opened and flashed.
   const flashed = page.getByTestId("transcript").locator("[data-highlighted]");
   await expect(flashed).toBeVisible();
-  await expect(flashed).toContainText("haa spawn --name codex-review");
+  await expect(flashed.getByTestId("haa-task-card")).toContainText("评审状态条改动");
 
   await toggle.click();
   await expect(page.getByTestId("worker-row")).toHaveCount(0);
@@ -795,4 +805,76 @@ test("Ended 之后状态条消失且不再启动", async ({ page }) => {
   await open(page, RICH_TITLE);
   await waitReady(page);
   expect(await haaProbe(page)).toMatchObject({ watching: false, watchStarts: 1 });
+});
+
+test("派出的 haa Task 一出现就是卡片：运行中转圈、能在右侧看对话，Worker 停下后写已结束", async ({ page }) => {
+  await openSession(page, RICH_TITLE, { folded: true });
+  await waitReady(page);
+  await page.evaluate((sid) => {
+    window.__cvMock!.appendNode(sid, {
+      id: "e2e-spawn",
+      timestampMs: Date.now(),
+      hidden: false,
+      inherited: false,
+      body: {
+        kind: "assistant",
+        messageId: "m-e2e-spawn",
+        model: null,
+        usage: null,
+        isApiError: false,
+        blocks: [
+          {
+            kind: "toolCall",
+            toolUseId: "e2e-spawn-call",
+            name: "Bash",
+            inputJson: JSON.stringify({ command: 'haa spawn --name e2e-w --title "补限流测试" "为限流中间件补测试"' }),
+            inputTruncated: false,
+            result: {
+              isError: false,
+              timestampMs: null,
+              text: "e2e-w",
+              images: [],
+              totalBytes: 5,
+              truncated: false,
+              persisted: null,
+              extraJson: null,
+            },
+            subagentId: null,
+            workflowRunId: null,
+            notificationNodeId: null,
+            code: null,
+            viaCode: null,
+          },
+        ],
+      },
+    });
+    window.__cvMock!.emit("sessionsChanged", { changed: [sid], removed: [], projectsChanged: false });
+  }, RICH_ID);
+  await unfoldAll(page);
+  const card = page.getByTestId("haa-task-card").filter({ hasText: "e2e-w" });
+  await expect(card).toContainText("补限流测试");
+  await expect(card).toContainText("为限流中间件补测试");
+  // Not known to run yet (no record, haa has not reported it): no state.
+  await expect(card.getByTestId("haa-task-status")).toHaveCount(0);
+
+  const worker: HaaWorker = {
+    id: "w-e2e",
+    owner: RICH_ID,
+    name: "e2e-w",
+    state: "running",
+    model: "codex/gpt-6.2-sol",
+    tokens: 0,
+    startedAt: Date.now(),
+    sessionId: CODEX_WORKER_ID,
+  };
+  await emitWorkers(page, [worker]);
+  await expect(card.getByTestId("haa-task-status")).toHaveText("运行中");
+  await expect(card).toContainText("gpt-6.2-sol");
+  await card.getByTestId("haa-task-open").click();
+  await expect(page.getByTestId("worker-panel").getByTestId("panel-breadcrumb")).toContainText("e2e-w");
+  await expect(card).toContainText("正在右侧查看");
+
+  // It stopped; haa's record of the Task is not read yet.
+  await emitWorkers(page, [{ ...worker, state: "idle", startedAt: undefined, lastActive: Date.now() }]);
+  await expect(card.getByTestId("haa-task-status")).toHaveText("已结束");
 });

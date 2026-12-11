@@ -16,6 +16,7 @@ import {
 import { cn } from "@/lib/cn";
 import { useCurrentTranscript, useIndexStatus, useSession } from "@/queries";
 import { MAIN_SCOPE, parseWorkerPanelId, useUi, workerPanelId } from "@/state/ui";
+import { useOwnWorkers, useReadTaskEnds } from "@/features/haa";
 import { useFollowBottom, usePublishTurns, useRows, useScrollRequestConsumer } from "./listHooks";
 import { isContinuation, RowView } from "./nodes";
 import { scrollToNode, TranscriptContext, type TranscriptCtx } from "./nodes/scroll";
@@ -165,7 +166,7 @@ export interface TranscriptListProps {
   follow?: boolean;
   /** True when rendered inside the right-hand panel (e.g. a haa Worker's main conversation). */
   inPanel?: boolean;
-  /** Completed haa Worker Tasks owned by this Session; inserted at top level in the primary main conversation only. */
+  /** haa Task records of this Session: the main conversation's Task cards (`useRows`). */
   haaTasks?: readonly HaaTask[];
   /** Subagent scope: the run being shown (task card + final result). */
   agent?: SubagentRun | null;
@@ -175,6 +176,7 @@ export interface TranscriptListProps {
 }
 
 const NO_PROMPTS: ReadonlySet<string> = new Set();
+const NO_TASKS: readonly HaaTask[] = [];
 
 /** Virtualized row list shared by the main transcript and the Subagent / Worker panel. */
 export function TranscriptList({
@@ -194,12 +196,16 @@ export function TranscriptList({
   const panelStack = useUi((s) => s.panelStack);
   const setPanelStack = useUi((s) => s.setPanelStack);
   const active = useSessionRunning(isMain ? sessionId : null);
+  const haaLive = useOwnWorkers(isMain ? sessionId : null);
+  useReadTaskEnds(isMain ? sessionId : null);
   const { input, grouping, inheritedExpanded } = useRows(
     transcript,
     agent,
     // A Worker's conversation is followed while it works.
     isMain ? active : follow,
-    isMain ? haaTasks : undefined,
+    // The cards stand in for the calls that dispatched them before the Session's details (the records) are in.
+    isMain ? (haaTasks ?? NO_TASKS) : undefined,
+    haaLive,
   );
   const rows = grouping.rows;
   const rewind = useRewindView(isMain ? transcript : null, rows);

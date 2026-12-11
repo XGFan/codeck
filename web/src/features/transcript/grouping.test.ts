@@ -115,7 +115,7 @@ describe("subagent and workflow cards", () => {
 
   it("groups parallel Agent calls of one message and renders the workflow as its own card", () => {
     const par = rich.rows.find((r): r is Extract<Row, { kind: "parallel" }> => r.kind === "parallel");
-    expect(par?.cards.map((c) => c.run.agentId)).toEqual(["ag-sync1", "ag-async1"]);
+    expect(par?.cards.map((c) => ("run" in c ? c.run.agentId : null))).toEqual(["ag-sync1", "ag-async1"]);
     const wfAt = rich.rows.findIndex((r) => r.kind === "workflow");
     expect(rich.rows[wfAt - 1]).toBe(par);
     const after = rich.rows[wfAt + 1] as Extract<Row, { kind: "group" }>;

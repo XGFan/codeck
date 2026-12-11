@@ -24,6 +24,7 @@ import type {
   SlashCommand,
   SnippetPart,
   Stats,
+  SubagentRun,
   StatsRequest,
   ToolCall,
   ToolDetail,
@@ -77,6 +78,8 @@ declare global {
       emit(eventName: string, payload: unknown): void;
       setLive(sessionId: string, state: LiveState | null): void;
       appendNode(sessionId: string, node: Node): void;
+      /** Changes one of the rich Session's Subagent Runs (its state, say), as a later read of its files would. */
+      patchSubagent(agentId: string, patch: Partial<SubagentRun>): void;
       /** A prompt sent after a rewind is indexed: the Main Line leaves the nodes from `atNodeId` on, ends with `node`. */
       forkMain(sessionId: string, atNodeId: string, node: Node): void;
       /** `sessionId` was moved to the background and is carried on in `by`, or is shown again (`null`); its sync is reported. */
@@ -648,6 +651,12 @@ export function createMockApi(): Api {
       if (!workerFiles.has(sessionId)) findData(sessionId);
       appended.set(sessionId, [...(appended.get(sessionId) ?? []), node]);
       revisions.set(sessionId, (revisions.get(sessionId) ?? 0) + 1);
+    },
+    patchSubagent(agentId, patch) {
+      const run = richSubagents.find((r) => r.agentId === agentId);
+      if (!run) throw new Error(`no Subagent Run ${agentId}`);
+      Object.assign(run, patch);
+      revisions.set(RICH_ID, (revisions.get(RICH_ID) ?? 0) + 1);
     },
     forkMain(sessionId, atNodeId, node) {
       findData(sessionId);

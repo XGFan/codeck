@@ -16,6 +16,7 @@ import { useAllSessions, useSession, useSessionList } from "@/queries";
 import { useUi } from "@/state/ui";
 import { isKeeping, useAttention, useAttentionStore } from "@/features/attention";
 import { haaAvailable, HaaBar, HaaRoot, useHaa } from "@/features/haa";
+import { SubagentBar, useActiveSubagents } from "@/features/subagent-panel/SubagentBar";
 import type { LiveStatus } from "@/ipc/bindings";
 import { Composer } from "./composer/Composer";
 import type { ConnState } from "./state/conn";
@@ -265,7 +266,10 @@ function FloatingFoot({
   );
 }
 
-/** Under the transcript while the open Session is connected (or Live with haa Workers): banners, status bar, cards, queue, input box. */
+/**
+ * Under the transcript while the open Session is connected (or Live with working Subagents or haa Workers): banners,
+ * the Subagent and haa status tables, cards, queue, input box.
+ */
 export function ConnectPanel() {
   const sessionId = useUi((s) => s.sessionId);
   const c = useConnect((s) => connFor(s, sessionId));
@@ -274,11 +278,13 @@ export function ConnectPanel() {
   const hasOwnWorkers = useHaa(
     (s) => haaAvailable && sessionId != null && s.workers.some((w) => w.owner === sessionId),
   );
+  const hasSubagents = useActiveSubagents(sessionId).length > 0;
   if (!c) {
-    if (haaAvailable && sessionId != null && isSessionLive && hasOwnWorkers) {
+    if (sessionId != null && isSessionLive && (hasOwnWorkers || hasSubagents)) {
       return (
         <FloatingFoot>
-          <HaaBar sessionId={sessionId} />
+          <SubagentBar sessionId={sessionId} />
+          {haaAvailable && <HaaBar sessionId={sessionId} />}
         </FloatingFoot>
       );
     }
@@ -304,7 +310,7 @@ function Panel({ c, isSessionLive, sessionId }: { c: ConnState; isSessionLive: b
     if (e.key !== "Escape" || isComposingKey(e.nativeEvent)) return;
     if (popupOpen()) return;
     const el = e.target as HTMLElement;
-    if (el.closest?.("[data-haa-bar]")) return;
+    if (el.closest?.("[data-agent-table]")) return;
     if (el.tagName === "INPUT") {
       e.preventDefault();
       e.stopPropagation();
@@ -356,7 +362,12 @@ function Panel({ c, isSessionLive, sessionId }: { c: ConnState; isSessionLive: b
         />
       ))}
       {storeError && <ErrorNotice text={storeError} onClose={() => setError(errorKey(c), null)} />}
-      {haaAvailable && (isSessionLive || isLive(c)) && <HaaBar sessionId={c.sessionId ?? sessionId} />}
+      {(isSessionLive || isLive(c)) && (
+        <>
+          <SubagentBar sessionId={sessionId} c={isLive(c) && c.ready ? c : null} />
+          {haaAvailable && <HaaBar sessionId={c.sessionId ?? sessionId} />}
+        </>
+      )}
       {/* Ended (ccrpc exited, or the Session did): only the line above says so; nothing to type into. */}
       {isLive(c) && (
         <>

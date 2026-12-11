@@ -4,11 +4,13 @@ import { cn } from "@/lib/cn";
 import { formatTokens } from "@/lib/format";
 import { useSession } from "@/queries";
 import { useUi } from "@/state/ui";
-import type { AgentCardData } from "../grouping";
+import type { ParallelCard } from "../grouping";
 import { DONE, FAILED, type RunState, runState } from "../runState";
 import { formatDuration } from "@/lib/format";
 import { clock, parseJson, shortModel } from "../util";
+import { AgentCardFrame, type CardTone, CardStatus, OpenLink } from "./AgentCard";
 import { Anchor } from "./Anchor";
+import { HaaTaskCard } from "./HaaTask";
 import { scrollToNode, useTranscriptCtx } from "./scroll";
 
 const STATE_LABEL: Record<RunState, string> = {
@@ -23,21 +25,8 @@ const STATE_LABEL: Record<RunState, string> = {
 /** Whether the Subagent Run has ended: running / done / failed, or a background run whose notification never came. */
 export function RunStatus({ state }: { state: RunState | null }) {
   if (!state) return null;
-  return (
-    <span
-      data-testid="run-status"
-      data-state={state}
-      className={cn(
-        "flex shrink-0 items-center gap-1 text-[12px]",
-        state === "done" ? "text-live" : state === "failed" ? "text-error" : "text-secondary",
-      )}
-    >
-      {state === "running" && <Loader size={12} strokeWidth={2} className="animate-spin" aria-hidden />}
-      {state === "done" && <Check size={12} strokeWidth={2.2} aria-hidden />}
-      {state === "failed" && <X size={12} strokeWidth={2.2} aria-hidden />}
-      {STATE_LABEL[state]}
-    </span>
-  );
+  const tone: CardTone = state === "running" || state === "done" || state === "failed" ? state : "neutral";
+  return <CardStatus tone={tone} label={STATE_LABEL[state]} testId="run-status" state={state} />;
 }
 
 /** Whether the Session is live (its process runs, or it was just written). */
@@ -69,52 +58,38 @@ export function SubagentCard({ run, call, node }: { run: SubagentRun; call?: Too
     ? [`嵌套 · ${run.messageCount} 条`, formatDuration(dur, "detail")]
     : [shortModel(run.model), `${run.messageCount} 条`, formatDuration(dur, "detail")];
   const body = (
-    <div
-      data-testid="subagent-card"
-      data-agent-id={run.agentId}
-      data-active={active || undefined}
-      className={cn(
-        "flex w-full flex-col gap-1.5 rounded-[10px] border px-3 py-2.5",
-        active
-          ? "border-accent bg-selection/40 shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_12%,transparent)]"
-          : "border-border bg-ground",
-      )}
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <Network size={14} strokeWidth={1.5} className={active ? "text-accent" : "text-text/80"} aria-hidden />
-        <span className="font-semibold">{run.agentType ?? run.name ?? "Subagent"}</span>
-        {run.isAsync && (
-          <span className="rounded border border-border px-1 text-[11px] leading-[16px] text-secondary">后台</span>
-        )}
-        {run.teammate && (
-          <span
-            data-testid="teammate-badge"
-            className="flex items-center gap-1 rounded border border-border px-1 text-[11px] leading-[16px] text-secondary"
-          >
-            {run.color && (
-              <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: run.color }} />
-            )}
-            Teammate{run.name && ` · ${run.name}`}
-          </span>
-        )}
-        <span className="min-w-[120px] flex-1 truncate">{run.description ?? run.name ?? run.agentId}</span>
-        <span className="text-[12px] text-secondary">{meta.filter(Boolean).join(" · ")}</span>
-        <RunStatus state={state} />
-      </div>
-      {prompt && (
-        <div className="line-clamp-2 text-[12px] text-text/80">
-          <span className="text-secondary">任务</span>
-          <span className="ml-3">{prompt}</span>
-        </div>
-      )}
-      {result && (
-        <div className="line-clamp-2 text-[12px] text-text/80">
-          <span className={failed ? "text-error" : "text-live"}>{failed ? "失败" : "结果"}</span>
-          <span className="ml-3">{result}</span>
-        </div>
-      )}
-      <div className="flex items-center gap-3 text-[12px]">
-        {run.isAsync && call?.notificationNodeId && (
+    <AgentCardFrame
+      testId="subagent-card"
+      attrs={{ "data-agent-id": run.agentId }}
+      active={active}
+      icon={<Network size={14} strokeWidth={1.5} className={active ? "text-accent" : "text-text/80"} aria-hidden />}
+      title={run.agentType ?? run.name ?? "Subagent"}
+      tags={
+        <>
+          {run.isAsync && (
+            <span className="rounded border border-border px-1 text-[11px] leading-[16px] text-secondary">后台</span>
+          )}
+          {run.teammate && (
+            <span
+              data-testid="teammate-badge"
+              className="flex items-center gap-1 rounded border border-border px-1 text-[11px] leading-[16px] text-secondary"
+            >
+              {run.color && (
+                <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: run.color }} />
+              )}
+              Teammate{run.name && ` · ${run.name}`}
+            </span>
+          )}
+        </>
+      }
+      heading={run.description ?? run.name ?? run.agentId}
+      meta={meta.filter(Boolean).join(" · ")}
+      status={<RunStatus state={state} />}
+      task={prompt}
+      result={result ? { text: result, failed } : null}
+      links={
+        run.isAsync &&
+        call?.notificationNodeId && (
           <button
             type="button"
             data-testid="card-to-notification"
@@ -124,22 +99,17 @@ export function SubagentCard({ run, call, node }: { run: SubagentRun; call?: Too
             跳到结果通知
             <ArrowDown size={12} strokeWidth={2} aria-hidden />
           </button>
-        )}
-        <span className="flex-1" />
-        {active ? (
-          <span className="font-semibold text-accent">正在右侧查看</span>
-        ) : (
-          <button
-            type="button"
-            data-testid="open-subagent"
-            onClick={() => openAgent(run.agentId)}
-            className="font-semibold text-accent hover:underline"
-          >
-            {nested ? "进入 →" : "查看完整过程 →"}
-          </button>
-        )}
-      </div>
-    </div>
+        )
+      }
+      open={
+        <OpenLink
+          active={active}
+          label={nested ? "进入 →" : "查看完整过程 →"}
+          testId="open-subagent"
+          onOpen={() => openAgent(run.agentId)}
+        />
+      }
+    />
   );
   return node && call ? (
     <Anchor nodeId={node.id} toolUseId={call.toolUseId} className="w-full rounded-[10px]">
@@ -150,13 +120,21 @@ export function SubagentCard({ run, call, node }: { run: SubagentRun; call?: Too
   );
 }
 
-export function ParallelAgents({ cards }: { cards: AgentCardData[] }) {
+/** Cards one message launched together: Subagent Runs and haa Tasks, under 「并行 · N 个 Subagent、M 个 haa Task」. */
+export function ParallelAgents({ cards }: { cards: ParallelCard[] }) {
+  const runs = cards.filter((c) => "run" in c).length;
+  const tasks = cards.length - runs;
+  const what = [runs && `${runs} 个 Subagent`, tasks && `${tasks} 个 haa Task`].filter(Boolean).join("、");
   return (
     <div data-testid="parallel-agents" className="flex w-full flex-col gap-2">
-      <div className="text-[11px] text-secondary">并行 · {cards.length} 个 Subagent</div>
-      {cards.map((c) => (
-        <SubagentCard key={c.call.toolUseId} run={c.run} call={c.call} node={c.node} />
-      ))}
+      <div className="text-[11px] text-secondary">并行 · {what}</div>
+      {cards.map((c) =>
+        "run" in c ? (
+          <SubagentCard key={c.call.toolUseId} run={c.run} call={c.call} node={c.node} />
+        ) : (
+          <HaaTaskCard key={c.call.toolUseId} card={c.card} call={c.call} node={c.node} />
+        ),
+      )}
     </div>
   );
 }

@@ -10,19 +10,39 @@ import { anchorKey, type Grouping, type Row } from "./grouping";
 const rowTime = (r: Row | undefined): number | null => {
   if (!r) return null;
   if (r.kind === "group") return r.items[r.items.length - 1]?.node.timestampMs ?? null;
-  return "node" in r ? (r.node.timestampMs ?? null) : null;
+  return "node" in r ? (r.node?.timestampMs ?? null) : null;
 };
 
-/** Tool calls a run of rows holds (Subagent / Workflow / question cards count as calls; Claude's code does not, the calls it made do). */
+/**
+ * Tool calls a run of rows holds (Subagent / Workflow / haa Task / question cards count as calls; Claude's code does
+ * not, the calls it made do).
+ */
 function callCount(rows: Row[]): number {
   let n = 0;
   for (const r of rows) {
     if (r.kind === "tool") n += callsOf(r.call).length;
     else if (r.kind === "subagent" || r.kind === "workflow" || r.kind === "ask") n++;
+    else if (r.kind === "haaTask" && r.call) n++;
     else if (r.kind === "group") n += r.callCount;
     else if (r.kind === "parallel") n += r.cards.length;
   }
   return n;
+}
+
+/** The Subagent and haa Task cards a run of rows holds. */
+function cardCounts(rows: Row[]): { subagents: number; haaTasks: number } {
+  let subagents = 0;
+  let haaTasks = 0;
+  for (const r of rows) {
+    if (r.kind === "subagent") subagents++;
+    else if (r.kind === "haaTask" && r.call) haaTasks++;
+    else if (r.kind === "parallel")
+      for (const c of r.cards) {
+        if ("run" in c) subagents++;
+        else haaTasks++;
+      }
+  }
+  return { subagents, haaTasks };
 }
 
 /** Whether a fold is open: as the user left it (`expanded`), else only the running last turn's. */
@@ -75,6 +95,7 @@ export function foldTurns(g: Grouping, expanded: Record<string, boolean>): Group
       ms: start != null && last != null && last >= start ? last - start : null,
       texts: proc.filter((r) => r.kind === "text" && r.text.trim()).length,
       calls: callCount(proc),
+      ...cardCounts(proc),
     });
     for (let j = i; j < end; j++) {
       remap[j] = open ? out.length : at;
