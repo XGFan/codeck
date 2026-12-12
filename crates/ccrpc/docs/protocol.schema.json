@@ -531,7 +531,7 @@
           "items": {
             "$ref": "#/$defs/queue_item"
           },
-          "description": "Claude Code 自己的输入队列（插话、人在 TUI 里忙时输入的、别的 Session 或 Agent 发来的消息），不含任务通知、Teammate 消息与 Code Mode 的 harness 事件，先入在前。"
+          "description": "Claude Code 自己的输入队列（插话、人在 TUI 里忙时输入的、别的 Session 或 Agent 发来的消息），不含任务通知、Teammate 消息、Code Mode 的 harness 事件，以及 claude 入队时没记正文的项（插件或别的 Session 发来的消息等；经这个 ccrpc 发出的除外），先入在前。"
         },
         "tasks": {
           "type": "array",

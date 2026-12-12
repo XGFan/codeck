@@ -1411,17 +1411,7 @@ impl Engine {
 
     /// Claude Code's queue changed: keep the person's part, and tell the caller.
     fn set_queue(&mut self, items: &[Queued]) {
-        let mine: Vec<QueueItem> = items
-            .iter()
-            .filter(|q| in_queue(&q.text))
-            .map(|q| {
-                let mut item = tail::queue_item(q.id, &q.text);
-                if item.images.is_none() {
-                    item.images = self.queue_images.get(&q.id).cloned();
-                }
-                item
-            })
-            .collect();
+        let mine = queue_view(items, &self.queue_images);
         self.queue_images
             .retain(|id, _| items.iter().any(|q| q.id == *id));
         if mine != self.queue {
@@ -2066,6 +2056,26 @@ fn ready_event(
     snapshot
 }
 
+/// The `queue` a caller sees of Claude Code's `items`. An item enqueued without its text shows
+/// only when ccrpc sent it, with what it typed; any other is left out, nothing of it being known
+/// (it shows in the conversation once it leaves the queue).
+fn queue_view(items: &[Queued], images: &HashMap<u64, Vec<String>>) -> Vec<QueueItem> {
+    items
+        .iter()
+        .filter_map(|q| {
+            let text = q.text.as_deref().or(q.sent.as_deref())?;
+            if !in_queue(text) {
+                return None;
+            }
+            let mut item = tail::queue_item(q.id, text);
+            if item.images.is_none() {
+                item.images = images.get(&q.id).cloned();
+            }
+            Some(item)
+        })
+        .collect()
+}
+
 /// Whether a queued item is part of the `queue` a caller sees: what a person typed or steered and
 /// messages from other Sessions and agents, as the TUI lists them. Not a task notification, a
 /// Teammate message, or a harness event of Code Mode (`<event nonce="…" kind="repl-eval" …>`:
@@ -2194,5 +2204,33 @@ mod tests {
         ));
         // Typed words that only look like a tag stay.
         assert!(in_queue("<event listeners leak> in the modal, look there"));
+    }
+
+    #[test]
+    fn an_item_without_its_text_shows_only_when_ccrpc_sent_it() {
+        let q = |id: u64, text: Option<&str>, sent: Option<&str>| Queued {
+            id,
+            text: text.map(str::to_owned),
+            sent: sent.map(str::to_owned),
+        };
+        let items = [
+            q(1, None, None),
+            q(2, Some("steer"), None),
+            q(3, None, Some("[Image #1] sent as the turn began")),
+        ];
+        let images = HashMap::from([(3, vec!["/tmp/a.png".to_owned()])]);
+        let view = queue_view(&items, &images);
+        let shown: Vec<_> = view
+            .iter()
+            .map(|i| (i.id.as_str(), i.text.as_str(), i.editable))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("q2", "steer", true),
+                ("q3", "[Image #1] sent as the turn began", true)
+            ]
+        );
+        assert_eq!(view[1].images, Some(vec!["/tmp/a.png".to_owned()]));
     }
 }

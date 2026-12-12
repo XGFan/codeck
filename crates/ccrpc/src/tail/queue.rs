@@ -23,7 +23,13 @@ pub enum QueueKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Queued {
     pub id: u64,
-    pub text: String,
+    /// None: enqueued without its text. claude records a prompt's text once its hooks have seen
+    /// it, when a plugin or hook may rewrite it: not yet for a plugin's or another Session's
+    /// message, the summary after a compaction, a prompt submitted just as a turn starts. The
+    /// text shows only as the item leaves (its `remove`, or the entry it starts).
+    pub text: Option<String>,
+    /// What ccrpc typed, for an item claude enqueued without its text ([`Queue::claim`]).
+    pub sent: Option<String>,
 }
 
 /// A queued item as the caller gets it.
@@ -111,7 +117,10 @@ impl Queue {
 
     /// A `queue-operation` entry of the main file.
     pub(super) fn on_operation(&mut self, e: &RawEntry, out: &mut Vec<TxEvent>) {
-        let content = prompt::unwrap_pasted(&decode_str(e.content.as_deref()).unwrap_or_default());
+        let text = decode_str(e.content.as_deref())
+            .map(|c| prompt::unwrap_pasted(&c))
+            .filter(|t| !t.trim().is_empty());
+        let content = text.clone().unwrap_or_default();
         let before = self.items.len();
         match e.operation.as_deref() {
             Some("enqueue") => {
@@ -119,7 +128,8 @@ impl Queue {
                 let id = self.last_id;
                 self.items.push(Queued {
                     id,
-                    text: content.clone(),
+                    text,
+                    sent: None,
                 });
                 out.push(TxEvent::Enqueued { id, content });
             }
@@ -127,12 +137,17 @@ impl Queue {
             // its text with the opening tag's attributes left out (a relayed message is
             // enqueued with a `hop-chain` attribute that its `remove` does not carry).
             // Not queued: a guess, so the `dequeue` behind it took another item, still
-            // queued until what was delivered shows which.
+            // queued until what was delivered shows which. Neither: one enqueued without its
+            // text, which leaves with it: a guess first (a Poll's `dequeue` takes its event, not
+            // the older message), else the oldest such item.
             Some("remove") => {
-                if self.unqueue(&content).is_none()
-                    && let Some(i) = Self::find_item(&self.guesses, &content)
-                {
-                    self.guesses.remove(i);
+                if self.unqueue(&content).is_none() {
+                    let guess = Self::find_item(&self.guesses, &content)
+                        .or_else(|| self.guesses.iter().position(|g| g.text.is_none()));
+                    match guess {
+                        Some(i) => drop(self.guesses.remove(i)),
+                        None => drop(self.take_unknown(&content, false)),
+                    }
                 }
             }
             // Taken to run: the oldest, unless what is delivered shows otherwise.
@@ -148,10 +163,17 @@ impl Queue {
             // `↑` in the TUI takes what can be edited back into the input box, one record
             // per item (2.1.318); one without its text took all of it.
             Some("popAll") if e.content.is_some() => {
-                let id = self.unqueue(&content).unwrap_or_else(|| {
-                    self.last_id += 1;
-                    self.last_id
-                });
+                let id = self
+                    .unqueue(&content)
+                    .or_else(|| {
+                        let i = Self::find_item(&self.guesses, &content)?;
+                        Some(self.guesses.remove(i).id)
+                    })
+                    .or_else(|| self.take_unknown(&content, true))
+                    .unwrap_or_else(|| {
+                        self.last_id += 1;
+                        self.last_id
+                    });
                 out.push(TxEvent::Popped { id, content });
             }
             Some("popAll") => self.items.clear(),
@@ -174,15 +196,50 @@ impl Queue {
         Some(self.items.remove(i).id)
     }
 
-    /// Position of `content` in `items`: by its text; failing that, by its text with the opening
-    /// tag's attributes left out.
+    /// The item `id`, enqueued without its text, is what ccrpc typed (`text`). True when it
+    /// waits, not claimed before.
+    pub(super) fn claim(&mut self, id: u64, text: &str) -> bool {
+        let Some(q) = self
+            .items
+            .iter_mut()
+            .find(|q| q.id == id && q.text.is_none() && q.sent.is_none())
+        else {
+            return false;
+        };
+        q.sent = Some(text.to_owned());
+        true
+    }
+
+    /// The item enqueued without its text that left with `content` gone (its id): the one ccrpc
+    /// sent as `content`; else the oldest ccrpc sent when `↑` took it back (`↑` takes back only
+    /// what a person typed, never a plugin's or another Session's message), the oldest from
+    /// elsewhere when not; else the oldest.
+    fn take_unknown(&mut self, content: &str, taken_back: bool) -> Option<u64> {
+        let words = |s: &str| s.split_whitespace().collect::<String>();
+        let unknown = || {
+            self.items
+                .iter()
+                .map(|q| q.text.is_none().then_some(&q.sent))
+        };
+        let i = unknown()
+            .position(|s| {
+                s.and_then(|s| s.as_deref())
+                    .is_some_and(|s| words(s) == words(content))
+            })
+            .or_else(|| unknown().position(|s| s.is_some_and(|s| s.is_some() == taken_back)))
+            .or_else(|| unknown().position(|s| s.is_some()))?;
+        Some(self.items.remove(i).id)
+    }
+
+    /// Position of `content` among the `items` whose text is known: by its text; failing that, by
+    /// its text with the opening tag's attributes left out.
     fn find_item(items: &[Queued], content: &str) -> Option<usize> {
-        items
-            .iter()
-            .position(|q| q.text.trim() == content.trim())
+        let texts = || items.iter().map(|q| q.text.as_deref());
+        texts()
+            .position(|t| t.is_some_and(|t| t.trim() == content.trim()))
             .or_else(|| {
                 let key = queue_key(content);
-                items.iter().position(|q| queue_key(&q.text) == key)
+                texts().position(|t| t.is_some_and(|t| queue_key(t) == key))
             })
     }
 
@@ -209,15 +266,31 @@ impl Queue {
             .collect();
         let prompt = results.is_empty().then(|| prompt::user_text(e));
         let carries = |item: &Queued| {
-            let item = item.text.trim();
+            let Some(item) = item.text.as_deref().map(str::trim) else {
+                return false;
+            };
             !item.is_empty()
                 && (prompt.as_deref().is_some_and(|p| p.trim() == item)
                     || (item.starts_with('<') && results.iter().any(|r| r.contains(item))))
         };
+        let guesses = self.guesses.len();
         self.guesses.retain(|g| !carries(g));
+        let confirmed = guesses - self.guesses.len();
         let before = self.items.len();
         self.items.retain(|q| !carries(q));
         let left = before - self.items.len();
+        // A turn a queued item started (its entry has an `origin`) that carries nothing known was
+        // one enqueued without its text: with only such guesses, the oldest was right.
+        if left == 0
+            && confirmed == 0
+            && results.is_empty()
+            && e.origin.is_some()
+            && e.is_sidechain != Some(true)
+            && self.guesses.iter().all(|g| g.text.is_none())
+            && let Some(i) = self.guesses.iter().position(|g| g.text.is_none())
+        {
+            self.guesses.remove(i);
+        }
         for _ in 0..left {
             let Some(g) = self.guesses.pop() else { break };
             self.items.insert(0, g);

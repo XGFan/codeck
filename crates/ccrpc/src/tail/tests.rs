@@ -273,7 +273,7 @@ fn queue_follows_the_queue_operations() {
         evs.into_iter()
             .filter_map(|e| {
                 if let TxEvent::Queue(q) = e {
-                    Some(q.into_iter().map(|i| i.text).collect())
+                    Some(q.into_iter().map(|i| i.text.unwrap_or_default()).collect())
                 } else {
                     None
                 }
@@ -328,6 +328,21 @@ fn queue_follows_the_queue_operations() {
         .collect();
     assert_eq!(popped, ["d", "e"]);
     assert_eq!(queue_texts(&t), [relayed("")]);
+    // claude enqueues another Session's message without its text and removes it with its text.
+    let more = [
+        op("enqueue", None),
+        op("enqueue", Some("f")),
+        op(
+            "remove",
+            Some(
+                "<cross-session-message from=\"uds:/tmp/b.sock\">\nsync\n</cross-session-message>",
+            ),
+        ),
+    ];
+    let text: String = more.iter().map(|v| format!("{v}\n")).collect();
+    std::io::Write::write_all(&mut f, text.as_bytes()).unwrap();
+    t.poll();
+    assert_eq!(queue_texts(&t), [relayed(""), "f".to_owned()]);
 }
 
 /// EnterWorktree moves the transcript with its Session directory: what was read stays read
@@ -476,6 +491,138 @@ fn a_dequeue_is_settled_by_what_was_delivered() {
     let mut t = Tailer::new(&main);
     t.poll();
     assert_eq!(queue_texts(&t), ["second"]);
+}
+
+/// claude enqueues some items without their text (another Session's message in 2.1.341, every
+/// plugin message since 2.1.332, a prompt submitted just as a turn starts): the text shows only
+/// as the item leaves, so its `remove` or `popAll` takes the item whose text is not known, and
+/// a prompt that carries nothing known confirms a `dequeue` that took one.
+#[test]
+fn an_item_enqueued_without_its_text_leaves_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let op = |op: &str, content: Option<&str>| {
+        let mut v = json!({"type": "queue-operation", "operation": op});
+        if let Some(c) = content {
+            v["content"] = json!(c);
+        }
+        v
+    };
+    let peer = "<cross-session-message from=\"uds:/tmp/a.sock\" from-name=\"kvm\">\nsync\n</cross-session-message>";
+    let status = "<event kind=\"repl-status\" pending=\"1\">1 eval still pending</event>";
+    let poll = |uuid: &str| {
+        json!({"type": "user", "uuid": uuid, "parentUuid": "a0",
+                "message": {"role": "user", "content": [{"type": "tool_result",
+                    "tool_use_id": format!("toolu_{uuid}"),
+                    "content": format!("<system>nonces</system>\n{status}")}]}})
+    };
+    let run = |name: &str, lines: &[Value]| {
+        let main = dir.path().join(name);
+        write_lines(&main, lines);
+        let mut t = Tailer::new(&main);
+        let evs = t.poll();
+        (t, evs)
+    };
+
+    // As the infra Session wrote it (2.1.341): absorbed together with a Poll's status event.
+    let (t, _) = run(
+        "absorbed.jsonl",
+        &[
+            op("enqueue", None),
+            op("enqueue", Some(status)),
+            op("remove", Some(peer)),
+            op("remove", Some(status)),
+        ],
+    );
+    assert!(t.queue().is_empty(), "{:?}", t.queue());
+
+    // A Poll's `dequeue` took its event, not the older message, whose `remove` comes before the
+    // Poll result: the message is not put back.
+    let (t, _) = run(
+        "poll.jsonl",
+        &[
+            op("enqueue", None),
+            op("enqueue", Some(status)),
+            op("dequeue", None),
+            op("remove", Some(peer)),
+            poll("u1"),
+        ],
+    );
+    assert!(t.queue().is_empty(), "{:?}", t.queue());
+
+    // A plugin's message dequeued to start a turn: its prompt (with an `origin`) carries nothing
+    // known, so it is not put back when the event behind it is delivered.
+    let mut started = prompt("u1", None, "The evttest plugin sent a message:\ntick", 1);
+    started["origin"] = json!({"kind": "plugin", "name": "evttest"});
+    let (t, _) = run(
+        "dequeued.jsonl",
+        &[
+            op("enqueue", None),
+            op("enqueue", Some(status)),
+            op("dequeue", None),
+            started,
+            poll("u2"),
+        ],
+    );
+    assert!(t.queue().is_empty(), "{:?}", t.queue());
+
+    // `↑` took back what a Poll's `dequeue` was taken to have taken: not put back after.
+    let (t, _) = run(
+        "popped-guess.jsonl",
+        &[
+            op("enqueue", Some("typed")),
+            op("enqueue", Some(status)),
+            op("dequeue", None),
+            op("popAll", Some("typed")),
+            poll("u1"),
+        ],
+    );
+    assert!(t.queue().is_empty(), "{:?}", t.queue());
+
+    // `↑` took back an item whose text was not known.
+    let (t, evs) = run(
+        "popped.jsonl",
+        &[
+            op("enqueue", None),
+            op("popAll", Some("typed as the turn began")),
+        ],
+    );
+    assert!(t.queue().is_empty(), "{:?}", t.queue());
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, TxEvent::Popped { id: 1, .. }))
+    );
+
+    // ccrpc claimed the oldest as what it typed: a `remove` that matches nothing known is one
+    // from elsewhere, and `↑` takes back what ccrpc typed (never a plugin's or another Session's
+    // message).
+    let (mut t, _) = run(
+        "claimed.jsonl",
+        &[
+            op("enqueue", None),
+            op("enqueue", None),
+            op("enqueue", None),
+        ],
+    );
+    assert!(t.claim_queued(1, "sent  as the turn began"));
+    assert!(!t.claim_queued(1, "again"), "claimed once");
+    let main = dir.path().join("claimed.jsonl");
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&main)
+        .unwrap();
+    let ops = [
+        op("remove", Some(peer)),
+        op("popAll", Some("sent as the turn began")),
+    ];
+    for v in ops {
+        std::io::Write::write_all(&mut f, format!("{v}\n").as_bytes()).unwrap();
+    }
+    let evs = t.poll();
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, TxEvent::Popped { id: 1, .. }))
+    );
+    assert_eq!(t.queue().iter().map(|q| q.id).collect::<Vec<_>>(), [3]);
 }
 
 /// A main file that shrank was replaced: nothing read from the old one is kept (queue,
@@ -1453,5 +1600,8 @@ fn workflow_runs_are_reported_with_their_subagent_blocks() {
 }
 
 fn queue_texts(t: &Tailer) -> Vec<String> {
-    t.queue().iter().map(|q| q.text.clone()).collect()
+    t.queue()
+        .iter()
+        .map(|q| q.text.clone().unwrap_or_default())
+        .collect()
 }

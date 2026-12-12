@@ -266,6 +266,11 @@ impl Tailer {
         self.queue.items()
     }
 
+    /// The queued item `id`, enqueued without its text, is what ccrpc typed. True when it waits.
+    pub fn claim_queued(&mut self, id: u64, text: &str) -> bool {
+        self.queue.claim(id, text)
+    }
+
     /// Background tasks seen so far.
     pub fn tasks(&self) -> &[BgTask] {
         self.tasks.list()

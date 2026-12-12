@@ -154,7 +154,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `dialog` | 其余对话框与启动界面（带 `request_id`）；认不出的交给分析器期间立即报出、带 `analyzing: true`，结束时按 `request_id` 原地更新或 `request_end` |
 | `unrecognized` | 屏幕认不出，此时不按任何键（带 `request_id`） |
 | `bash_output` | `!` 命令跑完后的输出（stdout、stderr），带它那条记录的 uuid |
-| `queue` | Claude Code 的输入队列变了：`items` 每项 `{id, kind, from, text, editable, images}`（`id` 是 ccrpc 入队时给的，`steer` / `prompt` 的响应在 `queued` 时带同一个 `queue_id`；`images` 是经 ccrpc 发出的图片路径，不知道时为 null；`typed` 人输入的与插话；`session` 别的 Session 发来的；`agent` 本 Session 的 Subagent / Teammate 发来的） |
+| `queue` | Claude Code 的输入队列变了：`items` 每项 `{id, kind, from, text, editable, images}`（`id` 是 ccrpc 入队时给的，`steer` / `prompt` 的响应在 `queued` 时带同一个 `queue_id`；`images` 是经 ccrpc 发出的图片路径，不知道时为 null；`typed` 人输入的与插话；`session` 别的 Session 发来的；`agent` 本 Session 的 Subagent / Teammate 发来的；claude 入队时没记正文的项不列出，经 ccrpc 发出的除外） |
 | `tasks` | 后台任务的列表变了，整份（含状态、`idle`） |
 | `branch` | Main Line 换到了另一个 Branch，`at_uuid` 之后已发的 block 作废 |
 | `workflow` | Workflow Run 的整份状态（阶段、各 agent） |

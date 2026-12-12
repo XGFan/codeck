@@ -199,12 +199,13 @@ impl Marks {
             .map(|(_, id, _)| *id)
     }
 
-    /// An enqueue recorded without its text: input submitted just as a turn began, or a message
-    /// from another Claude Code session.
-    pub(super) fn blank_enqueued_after(&self, after: u64) -> bool {
+    /// The queue ids of the enqueues recorded without their text after `after`: input submitted
+    /// just as a turn began, or a message from elsewhere (a plugin, another Claude Code session).
+    pub(super) fn blank_enqueues_after(&self, after: u64) -> impl Iterator<Item = u64> + '_ {
         self.enqueued
             .iter()
-            .any(|(s, _, t)| *s > after && t.trim().is_empty())
+            .filter(move |(s, _, t)| *s > after && t.trim().is_empty())
+            .map(|(_, id, _)| *id)
     }
 }
 
@@ -215,6 +216,9 @@ pub(super) struct Typed {
     pub(super) images: usize,
     /// Sent as `parts` with images: the record has them among the text.
     pub(super) parts: bool,
+    /// As claude keeps it queued: `[Image #n]` where each image goes (numbered from 1 here,
+    /// claude numbers them within the Session).
+    pub(super) queued: String,
     /// The start of its first text (or an image tag): still in the input box after Enter, it
     /// was not submitted.
     pub(super) needle: String,
@@ -224,10 +228,15 @@ impl Typed {
     /// `text` after `images` images.
     pub(super) fn plain(text: String, images: usize) -> Typed {
         let needle = Self::start(&text);
+        let queued = (1..=images)
+            .map(|n| format!("[Image #{n}] "))
+            .chain([text.clone()])
+            .collect();
         Typed {
             text,
             images,
             parts: false,
+            queued,
             needle,
         }
     }
@@ -239,13 +248,22 @@ impl Typed {
             rpc::Part::Text(t) if !t.trim().is_empty() => Some(t.as_str()),
             _ => None,
         });
+        let mut n = 0;
+        let queued = parts
+            .iter()
+            .map(|p| match p {
+                rpc::Part::Text(t) => t.clone(),
+                rpc::Part::Image(_) => {
+                    n += 1;
+                    format!("[Image #{n}]")
+                }
+            })
+            .collect();
         Typed {
             text: input.typed_text(),
-            images: parts
-                .iter()
-                .filter(|p| matches!(p, rpc::Part::Image(_)))
-                .count(),
+            images: n,
             parts: true,
+            queued,
             needle: first.map_or_else(|| "[Image #".to_string(), Self::start),
         }
     }
@@ -1954,9 +1972,9 @@ mod tests {
         assert_eq!(m.prompt_enqueued_after(b2, "s5", false), None);
         // Typed just as a turn began, the enqueue is recorded without its text.
         let b3 = m.seq;
-        assert!(!m.blank_enqueued_after(b3));
+        assert_eq!(m.blank_enqueues_after(b3).next(), None);
         m.enqueue(102, String::new());
-        assert!(m.blank_enqueued_after(b3));
+        assert!(m.blank_enqueues_after(b3).eq([102]));
         assert_eq!(m.prompt_enqueued_after(b3, "late", false), None);
         // With images, the queued text carries the `[Image #n]` placeholders first.
         m.enqueue(103, "[Image #1] look".into());

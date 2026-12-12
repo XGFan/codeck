@@ -438,7 +438,10 @@ impl Engine {
         let queued = |e: &Engine| e.marks.typed_enqueued_after(before, typed);
         let mut left_since: Option<Instant> = None;
         let ok = self.wait_after_keys(Duration::from_secs(30), |e| {
-            if found(e).is_some() || queued(e).is_some() || e.marks.blank_enqueued_after(before) {
+            if found(e).is_some()
+                || queued(e).is_some()
+                || e.marks.blank_enqueues_after(before).next().is_some()
+            {
                 return true;
             }
             if !slash || e.hook_prompts.iter().any(|(seq, ..)| *seq > hook_before) {
@@ -462,7 +465,7 @@ impl Engine {
         if slash
             && found(self).is_none()
             && queued(self).is_none()
-            && !self.marks.blank_enqueued_after(before)
+            && self.marks.blank_enqueues_after(before).next().is_none()
         {
             crate::clog!("command left no record");
             return Ok(json!({"uuid": null, "prompt_id": null, "delivered_as": "command"}));
@@ -484,7 +487,10 @@ impl Engine {
         }
         if found(self).is_none() {
             crate::clog!("prompt went into Claude Code's queue");
-            let queue_id = queued(self).map(|id| format!("q{id}"));
+            // A command may leave no record while another's message comes in: not claimed.
+            let queue_id = queued(self)
+                .or_else(|| (!slash).then(|| self.claim_blank_enqueue(before, typed))?)
+                .map(|id| format!("q{id}"));
             return Ok(
                 json!({"uuid": null, "prompt_id": null, "delivered_as": "queued",
                 "queue_id": queue_id}),
@@ -503,6 +509,25 @@ impl Engine {
         }
         let prompt_id = hook_prompt(self);
         Ok(json!({"uuid": found(self), "prompt_id": prompt_id, "delivered_as": "prompt"}))
+    }
+
+    /// The prompt went into Claude Code's queue as an enqueue without its text (submitted just as
+    /// a turn started, claude keeps its text out of the record until its hooks have seen it):
+    /// when that is the only such enqueue since Enter and it still waits, it is what was typed,
+    /// and shows with that text. Its queue id.
+    fn claim_blank_enqueue(&mut self, before: u64, typed: &Typed) -> Option<u64> {
+        let blank: Vec<u64> = self.marks.blank_enqueues_after(before).collect();
+        let [id] = blank[..] else {
+            return None;
+        };
+        let t = self.tailer.as_mut()?;
+        if !t.claim_queued(id, &typed.queued) {
+            return None;
+        }
+        let items = t.queue().to_vec();
+        self.note_queue_images(id, &typed.queued);
+        self.set_queue(&items);
+        Some(id)
     }
 
     /// Runs `! cmd` as the TUI does: pasted, the leading `!` switches the input box to shell mode;
@@ -806,6 +831,23 @@ impl Engine {
             again.push((q.id.clone(), input));
         }
         let taken = self.take_back_queue()?;
+        // `↑` may take back more than `queue` lets edit (one enqueued without its text): all it
+        // took goes back in, in its order.
+        let again: Vec<(String, rpc::Input)> = taken
+            .iter()
+            .filter(|q| q.id != id)
+            .filter_map(|q| {
+                let checked = again
+                    .iter()
+                    .find(|(a, _)| *a == q.id)
+                    .map(|(_, i)| i.clone());
+                let input = checked.or_else(|| queue_input(&q.text, q.images.as_deref()));
+                if input.is_none() {
+                    crate::clog!("cancel_queue: {} cannot go back in", q.id);
+                }
+                Some((q.id.clone(), input?))
+            })
+            .collect();
         let Some(removed) = taken.iter().find(|q| q.id == id).cloned() else {
             // The target went out while the others were taken back: those go back in.
             let _ = self.requeue(&again);
