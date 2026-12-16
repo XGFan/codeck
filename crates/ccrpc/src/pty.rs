@@ -62,6 +62,18 @@ impl HolderConn {
     pub fn connect(socket: &Path) -> Result<HolderConn> {
         let stream = UnixStream::connect(socket)
             .with_context(|| format!("连不上 Holder {}", socket.display()))?;
+        Self::attach(stream)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_pair() -> Result<(Self, UnixStream)> {
+        let (stream, mut peer) = UnixStream::pair()?;
+        peer.write_all(&Frame::Size { cols: 80, rows: 24 }.encode())?;
+        peer.write_all(&Frame::Snapshot(Vec::new()).encode())?;
+        Ok((Self::attach(stream)?, peer))
+    }
+
+    fn attach(stream: UnixStream) -> Result<Self> {
         let mut reader = stream.try_clone()?;
         // The size in Attach is only the client's viewport; attaching never changes the PTY.
         let attach = Frame::Attach(AttachInfo {

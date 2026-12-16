@@ -73,10 +73,10 @@ ccrpc doctor
 
 Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`），可以在子命令前用 `--claude-config-dir DIR` 指定；`--toh-state-dir DIR`（或 `TOH_STATE_DIR`）只原样交给 `toh`。ccrpc 不读 ToH 状态目录里的文件：Holder 经 `toh ls --json` / `toh new --json` 得到，再按其中的 socket 连上。
 
-一次交互。`>` 是调用方写入的一行，`<` 是 ccrpc 输出的一行：
+一次交互。`>` 是调用方写入的一行，`<` 是 ccrpc 输出的一行。`context_window_size` 是 claude 2.1.345 起主线 hook 报告的容量；未知或模型标识无法确认时是 `null`，不改变从 transcript 读取的已用量 `context_tokens`。
 
 ```
-< {"type":"ready","protocol":6,"claude_version":"2.1.317","warnings":[],"state":"idle","waiting":null,"requests":[],"holder_id":"m9523c50cf1","session_id":"6f0e2b7c-4d31-4f6a-9c2e-08b1d5a7c340","cwd":"/Users/me/proj","size":[120,40],"mode":"manual","model":{"id":"claude-sonnet-4-5-20250929","name":"Sonnet 4.5"},"effort":null,"context_tokens":null,"title":null,"queue":[],"tasks":[],"code_calls":[],"pending_texts":[],"feedback_draft":null}
+< {"type":"ready","protocol":6,"claude_version":"2.1.317","warnings":[],"state":"idle","waiting":null,"requests":[],"holder_id":"m9523c50cf1","session_id":"6f0e2b7c-4d31-4f6a-9c2e-08b1d5a7c340","cwd":"/Users/me/proj","size":[120,40],"mode":"manual","model":{"id":"claude-sonnet-4-5-20250929","name":"Sonnet 4.5"},"effort":null,"context_tokens":null,"context_window_size":null,"title":null,"queue":[],"tasks":[],"code_calls":[],"pending_texts":[],"feedback_draft":null}
 > {"id":"1","type":"prompt","text":"给 src/util.rs 补一个单元测试"}
 < {"type":"state","state":"busy","waiting":null}
 < {"type":"turn_start","prompt_id":"5d0c…","trigger":"prompt"}

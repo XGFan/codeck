@@ -229,6 +229,8 @@ pub struct Engine {
     /// Used tokens from the transcript, independently of the hook's capacity.
     context_tokens: Option<u64>,
     context_window: Option<ContextWindow>,
+    /// After a model-setting record, accept capacity only from a newly observed prompt.
+    context_after_model: Option<u64>,
     hook_mode: Option<String>,
     /// The mode line last seen (a dialog may cover it).
     screen_mode: Option<String>,
@@ -419,18 +421,44 @@ fn reads_only(c: &Command) -> bool {
     serves_in_wait(c) || matches!(c, Command::GetMessages { .. })
 }
 
+struct LocalSettings {
+    state_dir: PathBuf,
+    library: Library,
+    analyzer: Option<Analyzer>,
+}
+
 impl Engine {
     /// Connects to `pane`'s Holder. The PTY keeps the size people's Clients set: shown in the
     /// caller's UI and on ToH at once, either side may type (ADR-0001).
     pub fn open(roots: Roots, pane: &Pane, out: Out) -> Result<Engine> {
         let conn = HolderConn::connect(&pane.socket)?;
+        Ok(Self::with_holder(
+            roots,
+            pane,
+            out,
+            conn,
+            LocalSettings {
+                state_dir: hook::state_dir(),
+                library: Library::load(layout::library_dir()),
+                analyzer: Analyzer::from_env(),
+            },
+        ))
+    }
+
+    fn with_holder(
+        roots: Roots,
+        pane: &Pane,
+        out: Out,
+        conn: HolderConn,
+        settings: LocalSettings,
+    ) -> Self {
         let size = conn.size();
         let wake = Wake::new();
         conn.set_wake(wake.clone());
         let fs = FsWatch::new(wake.clone());
-        Ok(Engine {
+        Engine {
             roots,
-            state_dir: hook::state_dir(),
+            state_dir: settings.state_dir,
             hooks: None,
             pre_tools: VecDeque::new(),
             code_calls: code_calls::CodeCalls::default(),
@@ -451,6 +479,7 @@ impl Engine {
             model_efforts: HashMap::new(),
             context_tokens: None,
             context_window: None,
+            context_after_model: None,
             hook_mode: None,
             screen_mode: None,
             info_sent: None,
@@ -495,8 +524,8 @@ impl Engine {
             recorded_asks: Vec::new(),
             recorded_read_at: None,
             turns: TurnTracker::new(),
-            library: Library::load(layout::library_dir()),
-            analyzer: Analyzer::from_env(),
+            library: settings.library,
+            analyzer: settings.analyzer,
             analysis: None,
             analyzed: HashSet::new(),
             analyses: VecDeque::new(),
@@ -527,7 +556,7 @@ impl Engine {
             compacted: None,
             settle_armed: false,
             commanded_at: None,
-        })
+        }
     }
 
     fn emit(&self, v: Value) {
@@ -827,6 +856,7 @@ impl Engine {
                 // A new Session has neither the old one's usage nor its hook-reported capacity.
                 self.context_tokens = None;
                 self.context_window = None;
+                self.context_after_model = None;
                 self.info_sent = None;
                 self.reported.clear();
                 self.announced = None;
@@ -2170,6 +2200,131 @@ mod tests {
         assert_eq!(keys(&ready), want);
         assert_eq!(ready["protocol"], 6);
         assert_eq!(ready["context_window_size"], 512000);
+    }
+
+    #[test]
+    fn context_window_from_live_hooks_follows_the_session_and_model() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots {
+            claude_config: tmp.path().join("claude"),
+            toh_state: Some(tmp.path().join("toh")),
+        };
+        let pane = Pane {
+            id: "fixture".into(),
+            backend: None,
+            hidden: None,
+            cwd: String::new(),
+            shell_pid: 0,
+            socket: tmp.path().join("unused"),
+        };
+        let (holder, _peer) = HolderConn::test_pair().unwrap();
+        let mut e = Engine::with_holder(
+            roots,
+            &pane,
+            Out::new(Box::new(std::io::sink())),
+            holder,
+            LocalSettings {
+                state_dir: tmp.path().join("ccrpc"),
+                library: Library::load(tmp.path().join("layouts")),
+                analyzer: None,
+            },
+        );
+
+        let session_input = |e: &mut Engine, id: &str| {
+            let path = tmp.path().join(format!("{id}.jsonl"));
+            e.switch_to(id.into(), &path, false, HashSet::new(), None);
+        };
+        let hook = |e: &mut Engine, event: &str, input: Value| {
+            e.on_hook(HookMsg {
+                event: event.into(),
+                input,
+                reply: None,
+            });
+        };
+        let usage = |e: &mut Engine, prompt: &str, response_model: &str| {
+            e.on_tx(TxEvent::Usage {
+                main: true,
+                prompt_id: Some(prompt.into()),
+                model: Some(response_model.into()),
+                effort: None,
+                usage: transcript::pricing::Usage::from_tokens(120., 240., 64., 32., 16., false),
+                logged_cost: None,
+            })
+        };
+        let meta = |session: &str, prompt: &str, model: &str, n: u32| {
+            json!({"session_id":session, "prompt_id":prompt, "model":model,
+                "context_window":{"context_window_size":n,"total_input_tokens":4000000,"used_percentage":99}})
+        };
+        let submit = |e: &mut Engine, prompt: &str| {
+            hook(
+                e,
+                "UserPromptSubmit",
+                json!({"prompt_id":prompt,"prompt":"fixture"}),
+            );
+        };
+        let state = |e: &Engine| e.snapshot().to_json();
+        let configured = "us.anthropic.claude-sonnet-4-5-20250929-v1:0[1m]";
+        let reply = "claude-sonnet-4-5-20250929";
+
+        session_input(&mut e, "s1");
+        e.note_model(Some(configured));
+        submit(&mut e, "p1");
+        usage(&mut e, "p1", reply);
+        hook(&mut e, "PreToolUse", meta("s1", "p1", configured, 512000));
+        assert_eq!(state(&e)["context_window_size"], 512000);
+        assert_eq!(state(&e)["context_tokens"], 216);
+        let mut agent = meta("s1", "p1", configured, 1000);
+        agent["agent_id"] = json!("subagent");
+        hook(&mut e, "PostToolUse", agent);
+        hook(
+            &mut e,
+            "PreToolUse",
+            meta("s1", "p1", "unknown-route", 1000),
+        );
+        assert_eq!(state(&e)["context_window_size"], 512000);
+
+        hook(&mut e, "Stop", meta("s1", "p1", configured, 512000));
+        e.on_tx(TxEvent::TurnEnd {
+            duration_ms: Some(1),
+        });
+        e.on_tx(TxEvent::Setting {
+            model: Some("Sonnet 4.5".into()),
+            effort: None,
+        });
+        assert!(state(&e)["context_window_size"].is_null());
+        // Same model label, no transcript model id yet. Both an ended and an unseen late sample
+        // must leave the estimate active; only a new observed prompt may resume using capacity.
+        hook(&mut e, "PostToolUse", meta("s1", "p1", configured, 512000));
+        hook(
+            &mut e,
+            "PreToolUse",
+            meta("s1", "old-unknown", configured, 512000),
+        );
+        assert!(state(&e)["context_window_size"].is_null());
+        assert_eq!(state(&e)["context_tokens"], 216);
+
+        submit(&mut e, "p2");
+        hook(
+            &mut e,
+            "PreToolUse",
+            meta("s1", "p2", "claude-sonnet-4-5@20250929", 200000),
+        );
+        assert_eq!(state(&e)["context_window_size"], 200000);
+        usage(&mut e, "p2", reply);
+        assert_eq!(state(&e)["context_window_size"], 200000);
+        usage(&mut e, "p2", "claude-opus-5");
+        assert!(state(&e)["context_window_size"].is_null());
+        hook(&mut e, "PostToolUse", meta("s1", "p1", configured, 512000));
+        assert!(state(&e)["context_window_size"].is_null());
+
+        session_input(&mut e, "s2");
+        hook(
+            &mut e,
+            "PostToolUse",
+            meta("s1", "p2", "claude-opus-5", 200000),
+        );
+        assert!(state(&e)["context_tokens"].is_null());
+        assert!(state(&e)["context_window_size"].is_null());
     }
 
     #[test]

@@ -200,6 +200,7 @@ export type HostConn = Pick<
   | "model"
   | "effort"
   | "contextTokens"
+  | "contextWindowSize"
   | "requests"
   | "progress"
   | "queue"
@@ -213,9 +214,9 @@ export type HostConn = Pick<
   | "sessionExited"
   | "notices"
   | "feedbackDraft"
-> & { disconnected: boolean; contextWindowSize?: number | null };
+> & { disconnected: boolean };
 
-/** Match ccrpc's positive u32 even if an older Host or a malformed wire message supplied it. */
+/** Live events are raw ccrpc JSON; the Host does not sanitize this path. */
 const windowSize = (n: number | null | undefined) =>
   n != null && Number.isInteger(n) && n > 0 && n <= 0xffff_ffff ? n : null;
 
@@ -233,7 +234,7 @@ export function fromHost(h: HostConn): ConnState {
     model: h.model,
     effort: h.effort,
     contextTokens: h.contextTokens,
-    contextWindowSize: windowSize(h.contextWindowSize),
+    contextWindowSize: h.contextWindowSize ?? null,
     requests: h.requests,
     progress: h.progress,
     queue: h.queue,

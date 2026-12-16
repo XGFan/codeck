@@ -147,7 +147,7 @@ struct ConnState: Decodable, Equatable, Sendable {
         model = c.lenient(Model.self, .model)
         effort = c.lenient(String.self, .effort)
         contextTokens = c.lenient(Double.self, .contextTokens)
-        contextWindowSize = c.lenient(UInt32.self, .contextWindowSize).flatMap { $0 > 0 ? $0 : nil }
+        contextWindowSize = c.lenient(UInt32.self, .contextWindowSize)
         requests = c.lenient(Lossy<ConnRequest>.self, .requests)?.items ?? []
         progress = c.lenient(Progress.self, .progress)
         queue = c.lenient(Lossy<QueueItem>.self, .queue)?.items ?? []

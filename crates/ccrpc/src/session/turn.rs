@@ -418,20 +418,23 @@ impl TurnTracker {
 
     /// Ignore late metadata from a completed or different prompt. A continuation can reuse
     /// its id; a turn moved to a background process can have another id there.
-    fn accepts_context(&self, i: &Value) -> bool {
-        let Some(value) = i.get("prompt_id") else {
-            return true;
-        };
-        let Some(pid) = value.as_str().filter(|id| !id.is_empty()) else {
+    fn accepts_context(&self, i: &Value, after_model_change: bool) -> bool {
+        // The hook's prompt id is absent until the first input. Before then the estimate is
+        // enough; an uncorrelated hook must not repopulate capacity after a model switch.
+        let Some(pid) = i["prompt_id"].as_str().filter(|id| !id.is_empty()) else {
             return false;
         };
+        let ended = self.ended_prompts.contains(pid);
+        if after_model_change && ended {
+            return false;
+        }
         if self.active
             && !self.stats.moved
             && let Some(active) = &self.stats.prompt_id
         {
             return active == pid;
         }
-        !self.ended_prompts.contains(pid)
+        !ended
     }
 
     /// A turn already running at connect: its Stop (whatever its prompt id) ends it.
@@ -1012,12 +1015,20 @@ impl Engine {
         let s = |k: &str| i[k].as_str().map(str::to_string);
         if m.event != "SessionStart" && i["agent_id"].is_null() {
             self.follow_relocated(s("session_id"), s("transcript_path"));
-            if let Some(window) =
-                ContextWindow::from_hook(&m, self.session_id.as_deref(), self.model.as_ref())
-                && self.turns.accepts_context(i)
-            {
-                self.context_window = Some(window);
-            }
+        }
+        if let Some(window) =
+            ContextWindow::from_hook(&m, self.session_id.as_deref(), self.model.as_ref())
+            && self
+                .turns
+                .accepts_context(i, self.context_after_model.is_some())
+            && self.context_after_model.is_none_or(|since| {
+                self.hook_prompts.back().is_some_and(|(seq, prompt, _)| {
+                    *seq > since && i["prompt_id"].as_str() == Some(prompt.as_str())
+                })
+            })
+        {
+            self.context_window = Some(window);
+            self.context_after_model = None;
         }
         // Code Mode: what the main line's code is doing, which the transcript says only later.
         if i["agent_id"].is_null()
@@ -1147,9 +1158,12 @@ impl Engine {
     /// `/effort` sets one for all, so it drops the levels known for the others.
     pub(super) fn note_setting(&mut self, model: Option<String>, effort: Option<String>) {
         if let Some(m) = model {
+            // A model selection may change a route or its window without changing its label.
+            // Wait for the next correlated hook instead of carrying over the previous capacity.
+            self.context_window = None;
+            self.context_after_model = Some(self.hook_seq);
             let old = self.model.as_ref().map(|c| c.name.clone());
             if old.as_deref() != Some(m.as_str()) {
-                self.context_window = None;
                 let effort = self.effort.take();
                 self.effort = switched_effort(&mut self.model_efforts, old.as_deref(), effort, &m);
             }
@@ -1437,15 +1451,20 @@ mod tests {
         let (mut t, now) = (TurnTracker::new(), Instant::now());
         let old = json!({"prompt_id": "old"});
         submit(&mut t, now, "old", "first");
-        assert!(t.accepts_context(&old));
+        assert!(t.accepts_context(&old, false));
         stop(&mut t, now, "old", "done");
         marker(&mut t, now, 1);
-        assert!(!t.accepts_context(&old));
+        assert!(!t.accepts_context(&old, false));
+        // Same prompt id may resume a continuation, but that cannot cross a model-setting barrier.
+        submit(&mut t, now, "old", "continuation");
+        assert!(t.accepts_context(&old, false));
+        assert!(!t.accepts_context(&old, true));
         submit(&mut t, now, "new", "second");
-        assert!(!t.accepts_context(&old));
-        assert!(!t.accepts_context(&json!({"prompt_id": "different"})));
-        assert!(!t.accepts_context(&json!({"prompt_id": 5})));
-        assert!(t.accepts_context(&json!({"prompt_id":"new"})));
+        assert!(!t.accepts_context(&old, false));
+        assert!(!t.accepts_context(&json!({"prompt_id": "different"}), false));
+        assert!(!t.accepts_context(&json!({}), false));
+        assert!(!t.accepts_context(&json!({"prompt_id": 5}), false));
+        assert!(t.accepts_context(&json!({"prompt_id":"new"}), true));
     }
 
     #[test]

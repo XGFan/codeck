@@ -37,7 +37,7 @@ impl ContextWindow {
         let n = i["context_window"]["context_window_size"].as_u64()?;
         let size = NonZeroU32::new(u32::try_from(n).ok()?)?;
         let model = i["model"].as_str()?.trim();
-        if model.is_empty() || model == "<synthetic>" {
+        if model.is_empty() {
             return None;
         }
         let window = Self {
@@ -52,10 +52,75 @@ impl ContextWindow {
         Some(window)
     }
 
-    /// The hook's id can include the window suffix even when the transcript's does not.
+    /// Match exact ids first, including gateway aliases, then only documented spellings of
+    /// a native Claude release. Do not guess where custom routes or provider profiles lead.
     pub(super) fn matches(&self, id: &str) -> bool {
-        self.model.trim_end_matches("[1m]") == id.trim_end_matches("[1m]")
+        let hook = self.model.strip_suffix("[1m]").unwrap_or(&self.model);
+        let reply = id.strip_suffix("[1m]").unwrap_or(id);
+        hook == reply || same_claude_release(hook, reply)
     }
+}
+
+/// A native API id may also be spelled with a Vertex date or a Bedrock vendor/region
+/// prefix and revision. Compare only to a native id, not one provider route to another.
+fn same_claude_release(left: &str, right: &str) -> bool {
+    let (Some((a, date_a, native_a)), Some((b, date_b, native_b))) =
+        (release_id(left), release_id(right))
+    else {
+        return false;
+    };
+    (native_a || native_b) && a == b && date_a == date_b
+}
+
+/// Native Claude id, release date (if pinned), and whether it is in native API form.
+fn release_id(id: &str) -> Option<(&str, Option<&str>, bool)> {
+    let bedrock = id.strip_prefix("anthropic.").or_else(|| {
+        let (region, rest) = id.split_once('.')?;
+        matches!(
+            region,
+            "us" | "eu" | "apac" | "global" | "jp" | "au" | "us-gov"
+        )
+        .then_some(rest)?
+        .strip_prefix("anthropic.")
+    });
+    let (id, native) = if let Some(model) = bedrock {
+        // Older documented Bedrock ids use v1:0; leave other revisions unmatched.
+        (model.strip_suffix("-v1:0").unwrap_or(model), false)
+    } else {
+        (id, !id.contains('@'))
+    };
+    let is_date = |s: &str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit());
+    let (version, date) = if let Some((model, date)) = id.split_once('@') {
+        if bedrock.is_some() || !is_date(date) {
+            return None;
+        }
+        (model, Some(date))
+    } else if let Some((model, date)) = id.rsplit_once('-').filter(|(_, d)| is_date(d)) {
+        (model, Some(date))
+    } else {
+        (id, None)
+    };
+    // Only Anthropic's native family/version ids, never undated aliases such as "sonnet".
+    let (family, numbers) = version.strip_prefix("claude-")?.split_once('-')?;
+    let number = |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    let (major, minor) = numbers
+        .split_once('-')
+        .map_or((numbers, None), |(a, b)| (a, Some(b)));
+    if !matches!(family, "opus" | "sonnet" | "haiku" | "fable" | "mythos")
+        || !number(major)
+        || minor.is_some_and(|n| !number(n))
+    {
+        return None;
+    }
+    // Explicit pre-4.6 aliases for snapshots on the Anthropic model list. Do not
+    // discard dates generally: different dated snapshots are different models.
+    let date = date.or(match version {
+        "claude-sonnet-4-5" => Some("20250929"),
+        "claude-haiku-4-5" => Some("20251001"),
+        "claude-opus-4-5" => Some("20251101"),
+        _ => None,
+    });
+    Some((version, date, native))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -181,7 +246,6 @@ mod tests {
             ("agent_id", json!("sub")),
             ("agent_id", json!(false)),
             ("model", json!("")),
-            ("model", json!("<synthetic>")),
             ("model", json!(42)),
             ("session_id", json!(null)),
             ("context_window", json!(null)),
@@ -204,6 +268,48 @@ mod tests {
         ] {
             msg.input["context_window"]["context_window_size"] = size;
             assert!(ContextWindow::from_hook(&msg, Some("s"), None).is_none());
+        }
+    }
+
+    #[test]
+    fn context_window_matches_documented_model_spellings_not_arbitrary_aliases() {
+        let samples = [
+            ("claude-sonnet-4-5", "claude-sonnet-4-5-20250929"),
+            ("claude-sonnet-4-5@20250929", "claude-sonnet-4-5-20250929"),
+            (
+                "us.anthropic.claude-sonnet-4-5-20250929-v1:0[1m]",
+                "claude-sonnet-4-5",
+            ),
+            ("anthropic.claude-opus-5-5", "claude-opus-5-5"),
+            ("configured-gateway", "configured-gateway"),
+        ];
+        let window = |model: &str| ContextWindow {
+            model: model.into(),
+            size: NonZeroU32::MIN,
+        };
+        for (a, b) in samples {
+            assert!(window(a).matches(b), "{a} vs {b}");
+            assert!(window(b).matches(a), "{b} vs {a}");
+        }
+        for (a, b) in [
+            ("claude-sonnet-4-5", "claude-sonnet-4-5-20250101"),
+            ("claude-sonnet-4-5@20250929", "claude-sonnet-4-5-20250101"),
+            (
+                "us.anthropic.claude-sonnet-4-5-20250929-v1:1",
+                "claude-sonnet-4-5",
+            ),
+            (
+                "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+                "eu.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            ),
+            ("claude-opus-5-5", "claude-opus-5"),
+            (
+                "claude-sonnet-4-5",
+                "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/my-route",
+            ),
+            ("configured-gateway", "response-alias"),
+        ] {
+            assert!(!window(a).matches(b), "{a} vs {b}");
         }
     }
 
