@@ -177,6 +177,7 @@ const KNOWN: &[Known] = &[
         Terminal,
     ),
     known("session", &["remote"], "", "云端 Session 的地址", Terminal),
+    // CoDeck leaves Remote Control to the terminal even when it is typed with arguments.
     known(
         "remote-control",
         &["rc"],
@@ -778,6 +779,8 @@ mod tests {
         for (project, panel) in [
             ("changelog", "release-notes"),
             ("release-notes", "changelog"),
+            ("remote-control", "rc"),
+            ("rc", "remote-control"),
         ] {
             let listed = [json!({"name": project, "descriptionEnding": " (project)"})];
             let list = slash_commands(Some(&listed));
@@ -788,26 +791,11 @@ mod tests {
             );
             let builtin = find(&list, panel);
             assert_eq!(
-                (builtin.source, builtin.handling),
-                (SlashSource::Builtin, Terminal)
+                (builtin.source, builtin.handling, builtin.args_handling),
+                (SlashSource::Builtin, Terminal, Terminal)
             );
             assert!(builtin.aliases.is_empty());
         }
-    }
-
-    #[test]
-    fn remote_control_stays_in_the_terminal_and_eval_builder_needs_discovery() {
-        let list = slash_commands(None);
-        let rc = find(&list, "remote-control");
-        assert_eq!(rc.aliases, ["rc"]);
-        assert_eq!((rc.handling, rc.args_handling), (Terminal, Terminal));
-        assert!(!list.iter().any(|c| c.name == "eval-builder"));
-        let listed =
-            [json!({"name": "eval-builder", "builtin": true, "argumentHint": "[question]"})];
-        let list = slash_commands(Some(&listed));
-        let eval = find(&list, "eval-builder");
-        assert_eq!((eval.handling, eval.args_handling), (Text, Text));
-        assert_eq!(eval.argument_hint.as_deref(), Some("[question]"));
     }
 
     #[test]
@@ -827,6 +815,8 @@ mod tests {
         assert_eq!(list.len(), KNOWN.len());
         assert!(list.iter().all(|c| c.source == SlashSource::Builtin));
         assert_eq!(find(&list, "config").handling, Terminal);
+        // Feature-gated skills aren't guessed when Claude can't advertise them.
+        assert!(!list.iter().any(|c| c.name == "eval-builder"));
     }
 
     #[test]
