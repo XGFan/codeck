@@ -984,6 +984,11 @@ fn mock_model_model_and_effort() {
     rpc.event("turn_end", Duration::from_secs(30));
     let st = rpc.call("g0", json!({"type": "get_state"}));
     assert_eq!(st["effort"], "xhigh", "{st}");
+    // The main line's hooks say the context window's capacity (2.1.345+); `/model` clears it.
+    assert!(
+        st["context_window_size"].as_u64().is_some_and(|n| n > 0),
+        "{st}"
+    );
     // Mid-conversation the TUI asks first (the history is re-read); answered as a choice.
     let confirm = |rpc: &mut Rpc, id: &str, title: &str, yes: &str| {
         let c = rpc.until(title, Duration::from_secs(25), |v| v["type"] == "choice");
@@ -1007,6 +1012,7 @@ fn mock_model_model_and_effort() {
         v["type"] == "session_info" && v["model"] == json!({"id": null, "name": "Sonnet 4.5"})
     });
     assert!(i["effort"].is_null(), "{i}");
+    assert!(i["context_window_size"].is_null(), "{i}");
 
     // Nothing said to Sonnet yet: set at once, the effort from the TUI's mark.
     rpc.forget();
@@ -1026,6 +1032,11 @@ fn mock_model_model_and_effort() {
     rpc.call("p2", json!({"type": "prompt", "text": "again"}));
     rpc.event("turn_end", Duration::from_secs(30));
     until_idle(&mut rpc);
+    let st = rpc.call("g1", json!({"type": "get_state"}));
+    assert!(
+        st["context_window_size"].as_u64().is_some_and(|n| n > 0),
+        "{st}"
+    );
     rpc.forget();
     rpc.call("e1", json!({"type": "set_effort", "level": "low"}));
     let v = rpc.until("effort low", Duration::from_secs(20), |v| {

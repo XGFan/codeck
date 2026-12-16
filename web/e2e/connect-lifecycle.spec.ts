@@ -456,8 +456,6 @@ test("上下文环按主线容量计算，缺少容量时仍按模型估算", as
   await expect(ring).toHaveAttribute("title", "上下文 128K / 128K");
   await info("gateway[1m]");
   await expect(ring).toHaveAttribute("title", "上下文 128K / 1M");
-  await info("gateway", 0);
-  await expect(ring).toHaveAttribute("title", "上下文 128K / 200K");
 });
 
 test("iPhone 发起的连接：桌面显示状态、能打字", async ({ page }) => {

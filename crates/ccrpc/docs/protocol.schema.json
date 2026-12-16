@@ -23,7 +23,7 @@
       ]
     },
     "context_window_size": {
-      "description": "主线工具、权限或 Stop hook 报告的上下文容量（token），不是已用量。未知为 null；旧版 ccrpc 没有这个字段。",
+      "description": "最近一条主线 hook 报告的上下文容量（token），不是已用量。还没有 hook 报过、/model 或换 Session 之后为 null；旧版 ccrpc 没有这个字段。",
       "type": [
         "integer",
         "null"

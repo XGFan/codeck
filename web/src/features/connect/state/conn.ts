@@ -216,10 +216,6 @@ export type HostConn = Pick<
   | "feedbackDraft"
 > & { disconnected: boolean };
 
-/** Live events are raw ccrpc JSON; the Host does not sanitize this path. */
-const windowSize = (n: number | null | undefined) =>
-  n != null && Number.isInteger(n) && n > 0 && n <= 0xffff_ffff ? n : null;
-
 /** A connection this window lost track of (Reload), as the Host has it: what is this window's own starts over. */
 export function fromHost(h: HostConn): ConnState {
   return {
@@ -290,7 +286,7 @@ export function apply(s: ConnState, m: InMsg): ConnState {
         model: m.model,
         effort: m.effort,
         contextTokens: m.context_tokens,
-        contextWindowSize: windowSize(m.context_window_size),
+        contextWindowSize: m.context_window_size ?? null,
         requests: m.requests.filter((r) => !isKeepAlive(r)),
         queue: m.queue,
         tasks: m.tasks,
@@ -392,7 +388,7 @@ export function apply(s: ConnState, m: InMsg): ConnState {
         model: m.model,
         effort: m.effort,
         contextTokens: m.context_tokens,
-        contextWindowSize: windowSize(m.context_window_size),
+        contextWindowSize: m.context_window_size ?? null,
       };
     case "progress":
       return s.state === "busy" ? { ...s, progress: m } : s;
