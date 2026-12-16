@@ -428,8 +428,10 @@ function emit(id: string, msg: InMsg) {
   if (msg.type === "request_end") c.requests.delete(msg.request_id);
   if (msg.type === "session_exit" || msg.type === "session_changed") c.requests.clear();
   if (msg.type === "session_info" || msg.type === "ready") {
-    const { mode, model, effort, context_tokens } = msg as unknown as Record<string, unknown>;
-    c.info = { mode, model, effort: effort ?? null, context_tokens };
+    const { mode, model, effort, context_tokens, context_window_size } = msg;
+    c.info = { mode, model, effort: effort ?? null, context_tokens, context_window_size };
+  } else if (msg.type === "session_changed") {
+    c.info = { ...c.info, context_tokens: null, context_window_size: null };
   }
   for (const cb of lineCbs) cb(id, msg);
 }
@@ -497,7 +499,7 @@ function synth(id: string, c: Conn, msg: Record<string, unknown>) {
   switch (msg.type) {
     case "get_state": {
       const s = (c.state ?? { state: "idle", waiting: null }) as Record<string, unknown>;
-      return respond(id, msg, { ...s, requests: [...c.requests.values()], queue: c.queue, tasks: c.tasks });
+      return respond(id, msg, { ...s, ...c.info, requests: [...c.requests.values()], queue: c.queue, tasks: c.tasks });
     }
     case "get_tasks":
       return respond(id, msg, { tasks: c.tasks });
@@ -534,6 +536,7 @@ function synth(id: string, c: Conn, msg: Record<string, unknown>) {
     case "set_model":
     case "set_effort": {
       if (c.state && (c.state as { state?: string }).state !== "idle") return respond(id, msg, null, "not_idle");
+      if (msg.type === "set_model") c.info.context_window_size = null;
       const next =
         msg.type === "set_model"
           ? (MOCK_MODELS[String(msg.model)] ?? {

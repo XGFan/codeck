@@ -2,6 +2,7 @@
 //! `web/src/features/connect/state/conn.ts` that every client of the Host shares. The events' own objects (requests, the
 //! turn's end, progress, the waiting, tasks, the feedback draft) are kept as ccrpc wrote them.
 
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
@@ -24,6 +25,7 @@ pub struct ConnState {
     pub model: Option<Value>,
     pub effort: Option<String>,
     pub context_tokens: Option<u64>,
+    pub context_window_size: Option<NonZeroU32>,
     /// Why `new` never got a Session (`start_failed`): ccrpc closed that Pane and ended. ccrpc's
     /// `{code, message}` as it wrote it.
     pub start_failed: Option<Value>,
@@ -134,6 +136,7 @@ impl ConnState {
             model: None,
             effort: None,
             context_tokens: None,
+            context_window_size: None,
             start_failed: None,
             fatal: None,
             requests: Vec::new(),
@@ -174,6 +177,18 @@ impl ConnState {
         }
     }
 
+    /// Both `ready` and `session_info` contain a full snapshot. Older ccrpc has no capacity.
+    fn session_info(&mut self, m: &Value) {
+        self.mode = text(&m["mode"]);
+        self.model = some(&m["model"]);
+        self.effort = text(&m["effort"]);
+        self.context_tokens = m["context_tokens"].as_u64();
+        self.context_window_size = m["context_window_size"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(NonZeroU32::new);
+    }
+
     /// Folds one ccrpc line (an event; responses and content change nothing). True when the state may have
     /// changed.
     pub fn apply(&mut self, m: &Value) -> bool {
@@ -188,10 +203,7 @@ impl ConnState {
                     self.state = s.to_string();
                 }
                 self.waiting = some(&m["waiting"]);
-                self.mode = text(&m["mode"]);
-                self.model = some(&m["model"]);
-                self.effort = text(&m["effort"]);
-                self.context_tokens = m["context_tokens"].as_u64();
+                self.session_info(m);
                 self.requests = array(&m["requests"]);
                 self.requests.retain(|r| !crate::keepalive::is_marker(r));
                 self.queue = array(&m["queue"]);
@@ -304,12 +316,7 @@ impl ConnState {
             "permission_request" | "question" | "choice" | "rewind" | "dialog" | "unrecognized"
             | "btw" => self.upsert_request(m.clone()),
             "request_end" => self.requests.retain(|r| r["request_id"] != m["request_id"]),
-            "session_info" => {
-                self.mode = text(&m["mode"]);
-                self.model = some(&m["model"]);
-                self.effort = text(&m["effort"]);
-                self.context_tokens = m["context_tokens"].as_u64();
-            }
+            "session_info" => self.session_info(m),
             "progress" => {
                 if self.state != "busy" {
                     return false;
@@ -621,6 +628,7 @@ mod tests {
         let mut r = ready();
         r["queue"] = json!([qi("a")]);
         r["effort"] = json!("high");
+        r["context_window_size"] = json!(512000);
         r["state"] = json!("waiting");
         r["waiting"] = json!({ "kind": "dialog", "waiting_for": "dialog open" });
         let mut s = fold(&[r]);
@@ -631,6 +639,7 @@ mod tests {
         assert_eq!(s.queue, [qi("a")]);
         assert_eq!(s.effort.as_deref(), Some("high"));
         assert_eq!(s.context_tokens, Some(5));
+        assert_eq!(s.context_window_size, NonZeroU32::new(512000));
         s.apply(&json!({ "type": "queue", "items": [qi("a"), qi("b")] }));
         assert_eq!(s.queue, [qi("a"), qi("b")]);
         s.apply(&json!({ "type": "session_info", "mode": "plan", "model": { "id": null, "name": "Sonnet 4.5" }, "context_tokens": 9 }));
@@ -643,6 +652,27 @@ mod tests {
             )
         );
         assert_eq!(s.context_tokens, Some(9));
+        assert_eq!(s.context_window_size, None);
+        for size in [
+            json!(0),
+            json!(4_294_967_296u64),
+            json!("512000"),
+            json!(200.5),
+        ] {
+            s.apply(
+                &json!({"type": "session_info", "context_tokens": 9, "context_window_size": size}),
+            );
+            assert_eq!(s.context_window_size, None);
+        }
+        s.apply(
+            &json!({"type": "session_info", "context_tokens": 9, "context_window_size": 256000}),
+        );
+        assert_eq!(
+            serde_json::to_value(&s).unwrap()["contextWindowSize"],
+            256000
+        );
+        s.apply(&json!({"type":"session_changed", "session_id":"new", "previous":"old"}));
+        assert_eq!(s.context_window_size, None);
     }
 
     #[test]

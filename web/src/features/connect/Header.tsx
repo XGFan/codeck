@@ -319,20 +319,20 @@ function ConnectError({ errKey, text }: { errKey: string; text: string }) {
   );
 }
 
-/** Context window size for the ring: 1M for the `[1m]` models, else 200K. */
-const windowOf = (model: ModelInfo | null) => {
+/** Until a main-line hook reports the capacity: 1M for the `[1m]` models, else 200K. */
+const estimatedWindow = (model: ModelInfo | null) => {
   const key = model?.id ?? model?.name;
   return key && /\[1m\]|1m/i.test(key) ? 1_000_000 : 200_000;
 };
 
 /** How full the context is, as a small ring (Codex style). */
-function ContextRing({ tokens, model }: { tokens: number; model: ModelInfo | null }) {
-  const f = Math.min(1, tokens / windowOf(model));
+function ContextRing({ tokens, capacity }: { tokens: number; capacity: number }) {
+  const f = Math.min(1, tokens / capacity);
   const c = 2 * Math.PI * 9;
   return (
     <span
       className="flex shrink-0 items-center gap-1.5 text-secondary"
-      title={`上下文 ${formatTokens(tokens)} / ${formatTokens(windowOf(model))}`}
+      title={`上下文 ${formatTokens(tokens)} / ${formatTokens(capacity)}`}
       data-testid="connect-context"
     >
       <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden>
@@ -396,7 +396,9 @@ export function ConnectFooter({ c, children }: { c: ConnState; children?: React.
       </DropdownMenu>
       {children}
       <span className="flex-1" />
-      {c.contextTokens != null && <ContextRing tokens={c.contextTokens} model={c.model} />}
+      {c.contextTokens != null && (
+        <ContextRing tokens={c.contextTokens} capacity={c.contextWindowSize ?? estimatedWindow(c.model)} />
+      )}
       <ModelPicker c={c} />
     </div>
   );

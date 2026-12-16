@@ -1,6 +1,62 @@
 //! The Session's model as `session_info`, `ready` and `get_state` give it.
 
+use std::num::NonZeroU32;
+
 use serde::Serialize;
+
+use super::HookMsg;
+
+/// Claude Code 2.1.345+: capacity on the main line, not a token count from usage.
+/// Keep the hook's model id: a hook may reach us before the corresponding reply.
+pub(super) struct ContextWindow {
+    model: String,
+    pub(super) size: NonZeroU32,
+}
+
+impl ContextWindow {
+    pub(super) fn from_hook(
+        msg: &HookMsg,
+        session: Option<&str>,
+        current: Option<&Model>,
+    ) -> Option<Self> {
+        let i = &msg.input;
+        let sid = session.filter(|s| !s.trim().is_empty())?;
+        if !matches!(
+            msg.event.as_str(),
+            "PreToolUse"
+                | "PostToolUse"
+                | "PostToolUseFailure"
+                | "PermissionRequest"
+                | "PermissionDenied"
+                | "Stop"
+        ) || !i["agent_id"].is_null()
+            || i["session_id"].as_str() != Some(sid)
+        {
+            return None;
+        }
+        let n = i["context_window"]["context_window_size"].as_u64()?;
+        let size = NonZeroU32::new(u32::try_from(n).ok()?)?;
+        let model = i["model"].as_str()?.trim();
+        if model.is_empty() || model == "<synthetic>" {
+            return None;
+        }
+        let window = Self {
+            model: model.into(),
+            size,
+        };
+        if let Some(id) = current.and_then(|m| m.id.as_deref())
+            && !window.matches(id)
+        {
+            return None;
+        }
+        Some(window)
+    }
+
+    /// The hook's id can include the window suffix even when the transcript's does not.
+    pub(super) fn matches(&self, id: &str) -> bool {
+        self.model.trim_end_matches("[1m]") == id.trim_end_matches("[1m]")
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Model {
@@ -79,7 +135,77 @@ fn parse_id(id: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn context_window_follows_only_main_line_tool_permission_and_stop_hooks() {
+        let current = Model::replied(None, "gateway");
+        let mut msg = HookMsg {
+            event: "PreToolUse".into(),
+            input: json!({"session_id":"s", "agent_type":"custom", "model":"gateway[1m]",
+                "context_window":{"context_window_size":512000, "total_input_tokens":10}}),
+            reply: None,
+        };
+        for kind in [
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "PermissionRequest",
+            "PermissionDenied",
+            "Stop",
+        ] {
+            msg.event = kind.into();
+            let window = ContextWindow::from_hook(&msg, Some("s"), Some(&current)).unwrap();
+            assert_eq!(window.size.get(), 512000);
+            assert!(window.matches("gateway"));
+            assert!(!window.matches("other"));
+        }
+        for kind in [
+            "SessionStart",
+            "UserPromptSubmit",
+            "MessageDisplay",
+            "SubagentStop",
+            "other",
+        ] {
+            msg.event = kind.into();
+            assert!(ContextWindow::from_hook(&msg, Some("s"), None).is_none());
+        }
+        msg.event = "Stop".into();
+        assert!(ContextWindow::from_hook(&msg, Some("new"), None).is_none());
+        assert!(ContextWindow::from_hook(&msg, None, None).is_none());
+        let other = Model::replied(None, "other");
+        assert!(ContextWindow::from_hook(&msg, Some("s"), Some(&other)).is_none());
+        for (field, value) in [
+            ("agent_id", json!("sub")),
+            ("agent_id", json!(false)),
+            ("model", json!("")),
+            ("model", json!("<synthetic>")),
+            ("model", json!(42)),
+            ("session_id", json!(null)),
+            ("context_window", json!(null)),
+        ] {
+            let saved = msg.input[field].take();
+            msg.input[field] = value;
+            assert!(
+                ContextWindow::from_hook(&msg, Some("s"), None).is_none(),
+                "{field}"
+            );
+            msg.input[field] = saved;
+        }
+        for size in [
+            json!(0),
+            json!(-1),
+            json!(3.1),
+            json!("200000"),
+            json!(u32::MAX as u64 + 1),
+            json!(null),
+        ] {
+            msg.input["context_window"]["context_window_size"] = size;
+            assert!(ContextWindow::from_hook(&msg, Some("s"), None).is_none());
+        }
+    }
 
     #[test]
     fn names_come_from_ids() {

@@ -416,6 +416,24 @@ impl TurnTracker {
         self.active
     }
 
+    /// Ignore late metadata from a completed or different prompt. A continuation can reuse
+    /// its id; a turn moved to a background process can have another id there.
+    fn accepts_context(&self, i: &Value) -> bool {
+        let Some(value) = i.get("prompt_id") else {
+            return true;
+        };
+        let Some(pid) = value.as_str().filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        if self.active
+            && !self.stats.moved
+            && let Some(active) = &self.stats.prompt_id
+        {
+            return active == pid;
+        }
+        !self.ended_prompts.contains(pid)
+    }
+
     /// A turn already running at connect: its Stop (whatever its prompt id) ends it.
     pub(super) fn adopt_running(&mut self) {
         // Its Stop was already read in the first look: it ends as any stopped turn.
@@ -994,6 +1012,12 @@ impl Engine {
         let s = |k: &str| i[k].as_str().map(str::to_string);
         if m.event != "SessionStart" && i["agent_id"].is_null() {
             self.follow_relocated(s("session_id"), s("transcript_path"));
+            if let Some(window) =
+                ContextWindow::from_hook(&m, self.session_id.as_deref(), self.model.as_ref())
+                && self.turns.accepts_context(i)
+            {
+                self.context_window = Some(window);
+            }
         }
         // Code Mode: what the main line's code is doing, which the transcript says only later.
         if i["agent_id"].is_null()
@@ -1003,7 +1027,7 @@ impl Engine {
         }
         match m.event.as_str() {
             "SessionStart" => {
-                self.note_start_model(i["model"].as_str());
+                self.note_model(i["model"].as_str());
                 if let (Some(sid), Some(path)) = (s("session_id"), s("transcript_path")) {
                     let path = PathBuf::from(path);
                     if locate::is_transcript_path(&self.roots, &path) {
@@ -1089,11 +1113,12 @@ impl Engine {
         }
     }
 
-    /// The model a Session has as it starts (SessionStart's, live or from the check-in): all there
-    /// is to say until a reply or `/model` says more. Before the transcript is read, whose replies
-    /// are later than a check-in.
-    pub(super) fn note_start_model(&mut self, model: Option<&str>) {
+    /// The SessionStart model (live or from the check-in), then the main line's replies.
+    pub(super) fn note_model(&mut self, model: Option<&str>) {
         if let Some(m) = model.filter(|m| !m.is_empty()) {
+            if self.context_window.as_ref().is_some_and(|w| !w.matches(m)) {
+                self.context_window = None;
+            }
             self.model = Some(Model::replied(self.model.as_ref(), m));
         }
     }
@@ -1104,9 +1129,7 @@ impl Engine {
         effort: Option<&str>,
         u: &transcript::pricing::Usage,
     ) {
-        if let Some(m) = model.filter(|m| !m.is_empty() && *m != "<synthetic>") {
-            self.model = Some(Model::replied(self.model.as_ref(), m));
-        }
+        self.note_model(model.filter(|m| *m != "<synthetic>"));
         // Older versions record none: keep what the screen said.
         if let Some(e) = effort.filter(|e| !e.is_empty()) {
             self.effort = Some(e.to_string());
@@ -1126,6 +1149,7 @@ impl Engine {
         if let Some(m) = model {
             let old = self.model.as_ref().map(|c| c.name.clone());
             if old.as_deref() != Some(m.as_str()) {
+                self.context_window = None;
                 let effort = self.effort.take();
                 self.effort = switched_effort(&mut self.model_efforts, old.as_deref(), effort, &m);
             }
@@ -1406,6 +1430,22 @@ mod tests {
         assert_eq!(starts(&submit(&mut t, at, "p1", "more")).len(), 1);
         stop(&mut t, at, "p1", "third");
         assert_eq!(ends(&marker(&mut t, at, 8))[0]["last_text"], "third");
+    }
+
+    #[test]
+    fn context_window_ignores_late_prompt_ids_without_changing_turn_tracking() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        let old = json!({"prompt_id": "old"});
+        submit(&mut t, now, "old", "first");
+        assert!(t.accepts_context(&old));
+        stop(&mut t, now, "old", "done");
+        marker(&mut t, now, 1);
+        assert!(!t.accepts_context(&old));
+        submit(&mut t, now, "new", "second");
+        assert!(!t.accepts_context(&old));
+        assert!(!t.accepts_context(&json!({"prompt_id": "different"})));
+        assert!(!t.accepts_context(&json!({"prompt_id": 5})));
+        assert!(t.accepts_context(&json!({"prompt_id":"new"})));
     }
 
     #[test]

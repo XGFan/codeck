@@ -18,6 +18,7 @@ final class ConnStateGoldenTests: XCTestCase {
         XCTAssertEqual(c.model, .init(id: "claude-opus-4-7", name: "Opus 4.7"))
         XCTAssertEqual(c.effort, "xhigh")
         XCTAssertEqual(c.contextTokens, 52000)
+        XCTAssertEqual(c.contextWindowSize, 512000)
         XCTAssertEqual(c.startFailed, .init(code: "exited", message: "claude 没有启动"))
         XCTAssertNil(c.fatal)
 

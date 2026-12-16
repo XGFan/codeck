@@ -22,6 +22,15 @@
         "number"
       ]
     },
+    "context_window_size": {
+      "description": "主线工具、权限或 Stop hook 报告的上下文容量（token），不是已用量。未知为 null；旧版 ccrpc 没有这个字段。",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1,
+      "maximum": 4294967295
+    },
     "state": {
       "description": "Session 状态。",
       "enum": [
@@ -506,6 +515,9 @@
             "null"
           ],
           "description": "它的 input + cache_read + cache_creation token 数（当前上下文大小）。"
+        },
+        "context_window_size": {
+          "$ref": "#/$defs/context_window_size"
         },
         "title": {
           "type": [
@@ -3845,7 +3857,7 @@
       },
       "session_info": {
         "title": "session_info",
-        "description": "权限模式、模型、思考等级、上下文大小或标题变了。",
+        "description": "权限模式、模型、思考等级、上下文用量、容量或标题变了。",
         "type": "object",
         "properties": {
           "type": {
@@ -3874,6 +3886,9 @@
               "null"
             ],
             "description": "它的 input + cache_read + cache_creation token 数（当前上下文大小）。"
+          },
+          "context_window_size": {
+            "$ref": "#/$defs/context_window_size"
           },
           "title": {
             "type": [

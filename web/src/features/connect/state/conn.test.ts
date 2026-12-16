@@ -173,6 +173,24 @@ describe("conn reducer", () => {
     expect(s.lastTurn).toBe(end);
   });
 
+  it("keeps capacity separate from used tokens, tolerating old and malformed snapshots", () => {
+    expect(fold([ready()]).contextWindowSize).toBeNull();
+    const s = fold([ready({ context_window_size: 512_000 })]);
+    expect(s).toMatchObject({ contextTokens: 5, contextWindowSize: 512_000 });
+    const info = { type: "session_info", mode: "manual", model: null, effort: null, context_tokens: 8 } as const;
+    expect(apply(s, { ...info, context_window_size: 256_000 })).toMatchObject({
+      contextTokens: 8,
+      contextWindowSize: 256_000,
+    });
+    for (const size of [undefined, null, 0, -1, 4.2, 2 ** 32, Number.NaN]) {
+      expect(apply(s, { ...info, context_window_size: size }).contextWindowSize).toBeNull();
+    }
+    expect(apply(s, { type: "session_changed", session_id: "s2", previous: "s1", cwd: null })).toMatchObject({
+      contextTokens: null,
+      contextWindowSize: null,
+    });
+  });
+
   it("starts over on session_changed, keeping what describes the Pane", () => {
     const old = ready({ session_id: "old" });
     const queued: InMsg = {
