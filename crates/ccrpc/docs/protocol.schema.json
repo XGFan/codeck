@@ -3146,7 +3146,7 @@
               "string",
               "null"
             ],
-            "description": "确认页的 ⚠ 警告原文（有代码要恢复时才有），没有为 null。"
+            "description": "确认页的警告原文（不含 ⚠ 标记，多段以空行分隔），没有为 null。"
           },
           "options": {
             "type": "array",

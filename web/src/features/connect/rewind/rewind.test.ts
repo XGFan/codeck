@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BranchPoint, Node } from "@/ipc/bindings";
-import { codeLine, mainLinePrompts, rewindable, rewoundLabel } from "./rewind";
+import { codeLine, mainLinePrompts, rewindable, rewoundLabel, warningText } from "./rewind";
 
 const prompt = (id: string, origin: Extract<Node["body"], { kind: "userPrompt" }>["origin"] = { kind: "human" }) =>
   ({
@@ -31,6 +31,15 @@ const point = (selected: string, main: string): BranchPoint => ({
 });
 
 describe("rewind", () => {
+  it("keeps extra notices and only translates the known overwrite warning", () => {
+    const original =
+      "Restored files go back whole, losing later changes by anyone. Bash changes to other files are not undone.";
+    const translated = "恢复的文件整份覆盖，之后的改动都会丢失；Bash 对其他文件的改动不会撤销。";
+    expect(warningText(original)).toBe(translated);
+    expect(warningText(original + "\n\nMore detail.")).toBe(translated + "\n\nMore detail.");
+    expect(warningText("Unknown notice.")).toBe("Unknown notice.");
+  });
+
   it("says what the confirm page says about the code", () => {
     const code = (restores: boolean, delta: string | null, target: string | null) => ({ restores, delta, target });
     expect(codeLine(code(false, null, null), "x")).toBe("这条提示词及之后的对话会被移除；代码不变");

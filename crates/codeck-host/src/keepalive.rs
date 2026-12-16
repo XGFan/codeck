@@ -882,6 +882,8 @@ mod tests {
             request_id: "req_1".into(),
             query_source: Some("side_question".into()),
             model: Some("claude-opus-5-5".into()),
+            canonical_model: None,
+            estimated_cost_usd: None,
             input_tokens: 415,
             output_tokens: 4,
             cache_read_tokens: read,

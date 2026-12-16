@@ -296,7 +296,7 @@ export interface RewindRequest {
   code: RewindCode | null;
   /** That sentence as the page has it. */
   code_text: string | null;
-  /** The `⚠` warning when code would be restored. */
+  /** Warning text without the `⚠` markers; blank lines separate paragraphs. */
   warning: string | null;
   /** The restores the page offers (only `conversation` without code changes). */
   options: { option: RewindOption; label: string }[];

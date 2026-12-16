@@ -283,6 +283,26 @@ impl LogRecord {
         })
     }
 
+    /// Two encodings of one estimate. Prefer integer millionths; do not truncate a fractional
+    /// or malformed value to zero. Older exports may only have the USD amount.
+    fn estimated_cost_usd(&self) -> Option<f64> {
+        if let Some(micros) = self
+            .value("cost_usd_micros", "intValue")
+            .and_then(int)
+            .filter(|&n| n >= 0)
+        {
+            return Some(micros as f64 / 1_000_000.0);
+        }
+        self.value("cost_usd", "doubleValue")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                self.value("cost_usd", "intValue")
+                    .and_then(int)
+                    .map(|n| n as f64)
+            })
+            .filter(|&usd| usd.is_finite() && usd >= 0.0)
+    }
+
     /// The usage of an `api_request` event that names its Session and request; nothing else of it is kept.
     fn api_request(&self) -> Option<ApiRequest> {
         if self.string("event.name")? != "api_request" {
@@ -299,12 +319,18 @@ impl LogRecord {
                     .map(|ns| ns / 1_000_000)
             })
             .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        // 2.1.345 mentions canonical_model for OTel, not necessarily for logs. Use only an
+        // explicit attribute of this api_request; never infer an alias from a provider ID.
+        let model = text("model");
+        let canonical_model = text("canonical_model").filter(|s| Some(s) != model.as_ref());
         Some(ApiRequest {
             ts_ms,
             session_id: text("session.id")?,
             request_id: text("request_id")?,
             query_source: text("query_source"),
-            model: text("model"),
+            model,
+            canonical_model,
+            estimated_cost_usd: self.estimated_cost_usd(),
             input_tokens: self.int("input_tokens").unwrap_or(0),
             output_tokens: self.int("output_tokens").unwrap_or(0),
             cache_read_tokens: self.int("cache_read_tokens"),
@@ -445,6 +471,8 @@ mod tests {
             request_id: "req_1".into(),
             query_source: None,
             model: None,
+            canonical_model: None,
+            estimated_cost_usd: None,
             input_tokens: 0,
             output_tokens: 0,
             cache_read_tokens: None,
@@ -477,6 +505,80 @@ mod tests {
             ..bare(1_796_778_910_340)
         };
         assert_eq!(parse(vec![record(&attrs)]), [want]);
+    }
+
+    #[test]
+    fn reads_one_estimate_and_only_the_api_requests_own_pricing_fields() {
+        let mut attrs = ids();
+        attrs.extend([
+            ("model", json!({ "stringValue": "provider-alias" })),
+            (
+                "canonical_model",
+                json!({ "stringValue": "claude-sonnet-4-6" }),
+            ),
+            ("cost_usd_micros", json!({ "intValue": "123456" })),
+            ("cost_usd", json!({ "doubleValue": 0.1234558 })),
+            ("plugin.name", json!({ "stringValue": "not retained" })),
+            ("skill.name", json!({ "stringValue": "not retained" })),
+            ("prompt", json!({ "stringValue": "not retained" })),
+            ("api_key", json!({ "stringValue": "not retained" })),
+            (
+                "client_request_id",
+                json!({ "stringValue": "not the server id" }),
+            ),
+        ]);
+        let mut event = record(&attrs);
+        event["timeUnixNano"] = json!("1796778910340000000");
+        let want = ApiRequest {
+            model: Some("provider-alias".into()),
+            canonical_model: Some("claude-sonnet-4-6".into()),
+            estimated_cost_usd: Some(0.123_456),
+            ..bare(1_796_778_910_340)
+        };
+        assert_eq!(parse(vec![event]), [want]);
+    }
+
+    #[test]
+    fn invalid_or_absent_micros_can_fall_back_to_usd_without_losing_the_request() {
+        for (micros, usd, want) in [
+            (
+                json!({"intValue": 0}),
+                json!({"doubleValue": 0.1}),
+                Some(0.0),
+            ),
+            (
+                json!({"intValue": -1}),
+                json!({"doubleValue": 0.5}),
+                Some(0.5),
+            ),
+            (
+                json!({"intValue": "1.2"}),
+                json!({"intValue": "2"}),
+                Some(2.0),
+            ),
+            (
+                Value::Null,
+                json!({"doubleValue": 0.1234567}),
+                Some(0.1234567),
+            ),
+            (
+                json!({"intValue": "9223372036854775808"}),
+                json!({"doubleValue": -1.0}),
+                None,
+            ),
+            (
+                json!({"doubleValue": 0.5}),
+                json!({"stringValue": "NaN"}),
+                None,
+            ),
+        ] {
+            let mut attrs = ids();
+            if !micros.is_null() {
+                attrs.push(("cost_usd_micros", micros));
+            }
+            attrs.push(("cost_usd", usd));
+            assert_eq!(parse(vec![record(&attrs)])[0].estimated_cost_usd, want);
+        }
     }
 
     #[test]

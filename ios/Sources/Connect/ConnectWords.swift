@@ -461,8 +461,13 @@ enum RewindWords {
         }
     }
 
-    /// The confirm page's `⚠` warning, said in Chinese.
-    static let warning = "恢复的文件整份覆盖，之后的改动都会丢失；Bash 对其他文件的改动不会撤销。"
+    /// Translate only the known overwrite warning. Other notices must reach the caller verbatim.
+    static func warning(_ text: String) -> String {
+        let overwrite = "Restored files go back whole, losing later changes by anyone. Bash changes to other files are not undone."
+        return text.components(separatedBy: "\n").map { line in
+            line == overwrite ? "恢复的文件整份覆盖，之后的改动都会丢失；Bash 对其他文件的改动不会撤销。" : line
+        }.joined(separator: "\n")
+    }
 
     private static let removed = "这条提示词及之后的对话会被移除"
 

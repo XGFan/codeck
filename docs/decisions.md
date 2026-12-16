@@ -104,6 +104,7 @@ agy、codex、pi 都这样，只在派活的 Session 里打开，接新后端也
 - 探针 claude 会写自己的进程文件，Engine 按 pid 排除。spawn 到登记之间若恰好扫描，会多出一闪 Live，不处理。
 - 没选扫描 `commands`、`skills` 目录：漏掉插件开关与同步的 skill，名字也可能和 claude 的不一致。
 - 没选在 CoDeck 里操作终端面板：面板随版本变，稳定性保证不了；需要终端的命令拦下，桌面可打开终端窗口。
+- 补列终端命令时，若主名已被占用，就用第一个未被占用的别名；同名的真实命令优先于别名。
 
 ## ADR-0024 用量另从 claude 的 OTel 事件补
 
@@ -111,4 +112,5 @@ agy、codex、pi 都这样，只在派活的 Session 里打开，接新后端也
 
 - 只覆盖 Host 启动的 claude，`codeck new` 与终端里起的没有；启动规则的 `--settings` 是文件时也不加，免得把文件内容带上命令行。
 - 接收端只挡网页，不防本机进程伪造用量。
+- 只在 OTel 里有的请求，Cost 仍按当前价格表算。原模型没有价格时才查事件里可选的 `canonical_model`，仍没有才用 claude 的估算值（优先 `cost_usd_micros`，其次 `cost_usd`）。估算值不是账单；价格表更新后仍要重算。
 - 没选读 `~/.claude.json` 的 `lastModelUsage`：退出时才写，分不出时间。

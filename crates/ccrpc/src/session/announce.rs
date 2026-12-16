@@ -505,7 +505,7 @@ impl Engine {
         if recognize::permission(&s.lines).is_some()
             || recognize::ask(&s.lines).is_some()
             || recognize::rewind_picker(&s.lines).is_some()
-            || recognize::rewind_confirm(&s.lines).is_some()
+            || recognize::rewind_confirm_frame(&s.lines)
         {
             return false;
         }

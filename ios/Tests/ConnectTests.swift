@@ -209,6 +209,14 @@ final class ConnStateDecodingTests: XCTestCase {
 /// Mirrors web/src/features/connect/rewind/rewind.test.ts, plus what the Transcript page is told.
 @MainActor
 final class RewindTests: XCTestCase {
+    func testOnlyTheKnownOverwriteWarningIsTranslated() {
+        let original = "Restored files go back whole, losing later changes by anyone. Bash changes to other files are not undone."
+        let translated = "恢复的文件整份覆盖，之后的改动都会丢失；Bash 对其他文件的改动不会撤销。"
+        XCTAssertEqual(RewindWords.warning(original), translated)
+        XCTAssertEqual(RewindWords.warning(original + "\n\nMore detail."), translated + "\n\nMore detail.")
+        XCTAssertEqual(RewindWords.warning("Unknown notice."), "Unknown notice.")
+    }
+
     func testCodeLineSaysWhatTheConfirmPageSays() {
         XCTAssertEqual(RewindWords.codeLine(nil, nil), "这条提示词及之后的对话会被移除")
         XCTAssertEqual(RewindWords.codeLine(.init(restores: false), "x"), "这条提示词及之后的对话会被移除；代码不变")
@@ -623,7 +631,9 @@ final class SlashRulesTests: XCTestCase {
     }
 
     private let list = [
-        cmd("clear"), cmd("compact"), cmd("cost"), cmd("release-notes"), cmd("release", "project"),
+        cmd("clear"), cmd("compact"), cmd("cost"),
+        SlashCommand(name: "changelog", interactive: true, aliases: ["release-notes"], handling: .terminal),
+        cmd("release", "project"),
         cmd("kit:review", "plugin"), cmd("review"), cmd("omc:autopilot", "plugin"), cmd("omc:plan", "plugin"),
         cmd("kit:plan", "plugin"), cmd("dir:test", "project"), cmd("model", interactive: true),
     ]
@@ -762,6 +772,24 @@ final class SlashRulesTests: XCTestCase {
         XCTAssertEqual(SlashRules.decide("/undo", hosted, busy: false), .native("rewind", ""))
     }
 
+    func testChangelogAliasBeatsShortPluginNamesButNotExactNames() throws {
+        let commands = list + [Self.cmd("kit:release-notes", "plugin")]
+        for name in ["changelog", "release-notes"] {
+            let first = try XCTUnwrap(SlashRules.matches(name, commands).first)
+            XCTAssertEqual(first.name, "changelog")
+            for busy in [false, true] {
+                XCTAssertEqual(SlashRules.menuBlock(first, busy: busy), "需在终端")
+                for suffix in ["", " query"] {
+                    XCTAssertEqual(SlashRules.decide("/\(name)\(suffix)", commands, busy: busy), .blocked("/\(name) 需要在终端里操作"))
+                }
+            }
+        }
+        let shadowed = commands + [Self.cmd("release-notes", "project")]
+        XCTAssertEqual(SlashRules.decide("/release-notes", shadowed, busy: false), .send)
+        XCTAssertEqual(SlashRules.decide("/changelog", shadowed, busy: false), .blocked("/changelog 需要在终端里操作"))
+        XCTAssertEqual(SlashRules.decide("/kit:release-notes", commands, busy: false), .send)
+    }
+
     func testArgumentsPickTheHandling() {
         XCTAssertEqual(SlashRules.decide("/add-dir", hosted, busy: false), .blocked("/add-dir 需要在终端里操作"))
         XCTAssertEqual(SlashRules.decide("/add-dir  /tmp/x", hosted, busy: false), .send)
@@ -790,7 +818,7 @@ final class SlashRulesTests: XCTestCase {
 
     func testMatchesRankLikeTheDesktop() {
         let names = { (q: String) in SlashRules.matches(q, self.list).map(\.name) }
-        XCTAssertEqual(names("re"), ["release-notes", "release", "review", "kit:review"])
+        XCTAssertEqual(names("re"), ["changelog", "release", "review", "kit:review"])
         XCTAssertEqual(names("review"), ["review", "kit:review"])
         XCTAssertEqual(names("plan"), ["omc:plan", "kit:plan"])
         XCTAssertEqual(names("ease").count, 2)

@@ -8,7 +8,7 @@
 //! unless one of them was typed while busy (it may not be listed): then `ambiguous`.
 
 use super::*;
-use crate::recognize::{RewindConfirm, rewind_confirm, rewind_picker};
+use crate::recognize::{RewindConfirm, rewind_confirm, rewind_confirm_frame, rewind_picker};
 use crate::rpc::RewindOption;
 
 /// A rewind under way. While ccrpc drives the screens `id` is `None`; once the confirm page is
@@ -425,7 +425,7 @@ impl Engine {
     /// only while one of them is).
     pub(super) fn leave_rewind(&mut self) {
         let shown =
-            |s: &Screen| rewind_picker(&s.lines).is_some() || rewind_confirm(&s.lines).is_some();
+            |s: &Screen| rewind_picker(&s.lines).is_some() || rewind_confirm_frame(&s.lines);
         for _ in 0..3 {
             match self.fresh_screen() {
                 Ok(s) if shown(&s) => {}
@@ -499,7 +499,7 @@ impl Engine {
         let off = |e: &Engine| {
             e.state == State::Idle
                 && e.screen().is_ok_and(|s| {
-                    rewind_confirm(&s.lines).is_none() && rewind_picker(&s.lines).is_none()
+                    !rewind_confirm_frame(&s.lines) && rewind_picker(&s.lines).is_none()
                 })
         };
         if !self.wait_after_keys(Duration::from_secs(10), off) {

@@ -441,7 +441,10 @@ pub fn reprice_all(conn: &Connection) -> CoreResult<()> {
         [],
     )?;
     conn.execute(
-        "UPDATE api_requests SET cost = cv_cost(model, in_tok, out_tok, cr_tok, cc_tok, cc1h_tok, fast, NULL)",
+        "UPDATE api_requests SET cost = coalesce(
+            cv_cost(model, in_tok, out_tok, cr_tok, cc_tok, cc1h_tok, fast, NULL),
+            cv_cost(canonical_model, in_tok, out_tok, cr_tok, cc_tok, cc1h_tok, fast, NULL),
+            estimated_cost)",
         [],
     )?;
     rebill(conn, None)
