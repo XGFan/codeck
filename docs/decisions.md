@@ -112,4 +112,5 @@ agy、codex、pi 都这样，只在派活的 Session 里打开，接新后端也
 
 - 只覆盖 Host 启动的 claude，`codeck new` 与终端里起的没有；启动规则的 `--settings` 是文件时也不加，免得把文件内容带上命令行。
 - 接收端只挡网页，不防本机进程伪造用量。
+- 只在 OTel 里有的请求，Cost 仍按当前价格表算。原模型没有价格时才查事件里可选的 `canonical_model`，仍没有才用 claude 的估算值（优先 `cost_usd_micros`，其次 `cost_usd`）。估算值不是账单；价格表更新后仍要重算。
 - 没选读 `~/.claude.json` 的 `lastModelUsage`：退出时才写，分不出时间。

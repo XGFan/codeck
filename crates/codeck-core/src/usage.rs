@@ -36,6 +36,12 @@ pub struct ApiRequest {
     /// What the request was for: `side_question` (`/btw`), `compact`, …
     pub query_source: Option<String>,
     pub model: Option<String>,
+    /// Optional pricing alias; the provider's model remains the label in stats.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canonical_model: Option<String>,
+    /// Claude Code's estimate, not a bill or a transcript's historical `costUSD`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_cost_usd: Option<f64>,
     pub input_tokens: i64,
     pub output_tokens: i64,
     pub cache_read_tokens: Option<i64>,
@@ -80,8 +86,10 @@ pub(crate) fn ingest(conn: &Connection, ledger: &Path) -> CoreResult<Vec<Session
     reader.seek(SeekFrom::Start(start))?;
     let mut insert = conn.prepare_cached(
         "INSERT INTO api_requests(request_id, session_id, ts_ms, model, in_tok, out_tok, cr_tok, cc_tok,
-            cc1h_tok, fast, cost)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, cv_cost(?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL))
+            cc1h_tok, fast, canonical_model, estimated_cost, cost)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            coalesce(cv_cost(?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL),
+                     cv_cost(?11, ?5, ?6, ?7, ?8, ?9, ?10, NULL), ?12))
          ON CONFLICT(request_id) DO NOTHING",
     )?;
     let mut offset = start;
@@ -107,13 +115,15 @@ pub(crate) fn ingest(conn: &Connection, ledger: &Path) -> CoreResult<Vec<Session
             r.request_id,
             r.session_id,
             r.ts_ms,
-            r.model,
+            r.model.as_ref().or(r.canonical_model.as_ref()),
             r.input_tokens,
             r.output_tokens,
             r.cache_read_tokens.unwrap_or(0),
             r.cache_creation_tokens.unwrap_or(0),
             r.cache_creation_1h_tokens.unwrap_or(0),
             r.fast,
+            r.canonical_model,
+            r.estimated_cost_usd,
         ])?;
         if added > 0 {
             sessions.insert(r.session_id);

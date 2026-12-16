@@ -407,7 +407,8 @@ impl Engine {
         })
     }
 
-    /// USD cost of one request of the ledger at the current prices; None when its model has none.
+    /// As in ledger replay and repricing: the current rates first, the OTel estimate only
+    /// when neither model name is priced. A transcript's historical cost is unrelated.
     pub fn api_request_cost(&self, r: &usage::ApiRequest) -> Option<f64> {
         let n = |v: Option<i64>| v.unwrap_or(0) as f64;
         let tokens = transcript::pricing::Usage::from_tokens(
@@ -418,7 +419,11 @@ impl Engine {
             n(r.cache_creation_1h_tokens),
             r.fast,
         );
-        self.prices.read().cost(r.model.as_deref(), &tokens, None)
+        let prices = self.prices.read();
+        prices
+            .cost(r.model.as_deref(), &tokens, None)
+            .or_else(|| prices.cost(r.canonical_model.as_deref(), &tokens, None))
+            .or(r.estimated_cost_usd)
     }
 
     /// Drops and recreates the index, then runs a full scan. Everything is new to the fresh
