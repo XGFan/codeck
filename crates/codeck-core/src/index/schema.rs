@@ -1,7 +1,7 @@
 //! DDL and schema version.
 
 /// `PRAGMA user_version`; any mismatch deletes and recreates the index.
-pub const SCHEMA_VERSION: u32 = 18;
+pub const SCHEMA_VERSION: u32 = 19;
 
 /// `files.source`.
 pub const SOURCE_CLAUDE: &str = "claude";
@@ -67,7 +67,7 @@ CREATE INDEX messages_request ON messages(request_id) WHERE request_id IS NOT NU
 CREATE TABLE api_requests (request_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, ts_ms INTEGER NOT NULL,
   model TEXT, in_tok INTEGER NOT NULL DEFAULT 0, out_tok INTEGER NOT NULL DEFAULT 0,
   cr_tok INTEGER NOT NULL DEFAULT 0, cc_tok INTEGER NOT NULL DEFAULT 0, cc1h_tok INTEGER NOT NULL DEFAULT 0,
-  fast INTEGER NOT NULL DEFAULT 0, cost REAL) WITHOUT ROWID;
+  fast INTEGER NOT NULL DEFAULT 0, cost REAL, canonical_model TEXT, estimated_cost REAL) WITHOUT ROWID;
 CREATE INDEX api_requests_ts ON api_requests(ts_ms);
 CREATE TABLE tool_calls (session_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '', tool_use_id TEXT NOT NULL,
   name TEXT NOT NULL, ts_ms INTEGER, is_error INTEGER NOT NULL DEFAULT 0, file_path TEXT,
@@ -127,7 +127,7 @@ DROP TABLE IF EXISTS meta;
 mod tests {
     use super::*;
 
-    /// The index is rebuilt, never migrated: whoever changes the tables raises [`SCHEMA_VERSION`], then both here.
+    /// Whoever changes the tables raises [`SCHEMA_VERSION`], then both here.
     #[test]
     fn a_changed_schema_has_a_new_version() {
         let hash = DDL
@@ -138,7 +138,7 @@ mod tests {
             });
         assert_eq!(
             (SCHEMA_VERSION, format!("{hash:016x}")),
-            (18, "aa52cb8854425f15".to_string()),
+            (19, "43ad8dc00c1f3d5e".to_string()),
             "DDL 变了：SCHEMA_VERSION 加一"
         );
     }

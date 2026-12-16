@@ -114,6 +114,8 @@ fn request(id: &str, session: &str, ts: &str, model: &str, input: i64, output: i
         request_id: id.into(),
         query_source: None,
         model: Some(model.into()),
+        canonical_model: None,
+        estimated_cost_usd: None,
         input_tokens: input,
         output_tokens: output,
         cache_read_tokens: None,
@@ -306,6 +308,41 @@ fn a_shrunk_or_replaced_ledger_is_read_again_from_the_start() {
 }
 
 #[test]
+fn upgrading_v18_keeps_requests_no_longer_in_the_ledger() {
+    let mut e = Env::new();
+    e.scan();
+    write_ledger(&e.ledger, &ledger_requests()[2..3]);
+    e.ingest();
+    let before = e.stats(Some((TITLE_TS, TITLE_TS))).overview;
+    assert_eq!(before.requests, 1);
+    let db = e.db();
+    drop(e.engine);
+    // Reconstruct v18. A failure on the second ALTER must roll back the first, not reset
+    // the index: first leave estimated_cost in place to force that failure.
+    db.execute_batch(
+        "ALTER TABLE api_requests DROP COLUMN canonical_model; PRAGMA user_version = 18;",
+    )
+    .unwrap();
+    let path = e.cache.path().join("index.sqlite");
+    assert!(codeck_core::index::Index::open(&path, e.root.path(), Default::default()).is_err());
+    db.execute_batch("ALTER TABLE api_requests DROP COLUMN estimated_cost;")
+        .unwrap();
+    drop(db);
+    // The title request never had a transcript and the ledger now contains only another row.
+    let new = ApiRequest {
+        estimated_cost_usd: Some(0.25),
+        ..request("req_new", SIDE, TITLE_TS, "unknown-provider", 100, 0)
+    };
+    write_ledger(&e.ledger, &[new]);
+    e.engine = open_engine(e.root.path(), e.cache.path());
+    assert_eq!(e.stats(Some((TITLE_TS, TITLE_TS))).overview, before);
+    assert_eq!(e.ingest(), [SIDE]);
+    let after = e.stats(Some((TITLE_TS, TITLE_TS))).overview;
+    assert_eq!(after.requests, 2);
+    assert!(close(after.cost, before.cost + 0.25));
+}
+
+#[test]
 fn a_rebuilt_index_replays_the_ledger_from_the_start() {
     let e = Env::new();
     e.scan();
@@ -324,6 +361,71 @@ fn a_rebuilt_index_replays_the_ledger_from_the_start() {
 }
 
 // ---------------------------------------------------------------- stats
+
+#[test]
+fn pricing_falls_back_to_the_alias_then_estimate_even_after_repricing_and_replay() {
+    let e = Env::new();
+    e.scan();
+    let r = ApiRequest {
+        canonical_model: Some(HAIKU.into()),
+        estimated_cost_usd: Some(0.25),
+        ..request("req_proxy", SIDE, TITLE_TS, "claude-proxy", 100, 0)
+    };
+    // An exporter retry must not add a second charge.
+    write_ledger(&e.ledger, &[r.clone(), r.clone()]);
+    e.ingest();
+    let check = |want: f64| {
+        assert_eq!(e.ledger_rows(), 1);
+        let st = e.stats(Some((TITLE_TS, TITLE_TS)));
+        assert_eq!(st.overview.requests, 1);
+        assert_eq!(st.overview.unpriced_messages, 0);
+        assert_eq!(st.daily[0].model, "claude-proxy");
+        assert!(close(st.overview.cost, want), "{:?}", st.overview);
+        assert!(close(e.engine.api_request_cost(&r).unwrap(), want));
+    };
+    check(0.0001); // Haiku's $1 / MTok; no price for the provider alias.
+    let neither = r#"{"claude-other":{"input_cost_per_token":1e-5}}"#;
+    let both = r#"{"claude-proxy":{"input_cost_per_token":1e-3},
+                   "claude-haiku-4-5":{"input_cost_per_token":2e-3}}"#;
+    e.engine.update_prices(neither).unwrap();
+    check(0.25);
+    e.engine.rebuild(&|_| {}).unwrap();
+    e.ingest();
+    check(0.25);
+    e.engine.update_prices(both).unwrap();
+    check(0.1);
+    e.engine.update_prices(neither).unwrap();
+    check(0.25);
+}
+
+#[test]
+fn an_otel_estimate_never_replaces_the_transcripts_historical_cost() {
+    let e = Env::new();
+    let r = ApiRequest {
+        estimated_cost_usd: Some(0.25),
+        ..request("req_old", MAIN, TITLE_TS, "unknown-provider", 100, 0)
+    };
+    write_ledger(&e.ledger, &[r]);
+    e.ingest();
+    let old = reply(
+        MAIN,
+        "a3",
+        "msg_old",
+        "req_old",
+        TITLE_TS,
+        r#"{"input_tokens":100}"#,
+    )
+    .replacen(
+        r#""type":"assistant""#,
+        r#""type":"assistant","costUSD":0.75"#,
+        1,
+    );
+    append(&main_file(e.root.path()), &old);
+    e.scan();
+    let st = e.stats(Some((TITLE_TS, TITLE_TS)));
+    assert_eq!(st.overview.requests, 1);
+    assert!(close(st.overview.cost, 0.75));
+}
 
 #[test]
 fn ledger_requests_count_once_next_to_the_transcripts() {
