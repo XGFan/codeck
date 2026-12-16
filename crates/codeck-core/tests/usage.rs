@@ -308,38 +308,35 @@ fn a_shrunk_or_replaced_ledger_is_read_again_from_the_start() {
 }
 
 #[test]
-fn upgrading_v18_keeps_requests_no_longer_in_the_ledger() {
+fn opening_v18_rebuilds_and_replays_the_unchanged_legacy_ledger() {
     let mut e = Env::new();
     e.scan();
-    write_ledger(&e.ledger, &ledger_requests()[2..3]);
+    write_ledger(&e.ledger, &ledger_requests());
     e.ingest();
-    let before = e.stats(Some((TITLE_TS, TITLE_TS))).overview;
-    assert_eq!(before.requests, 1);
+    let before = e.stats(None).overview;
+    assert_eq!(before.requests, 4);
+    let ledger = fs::read_to_string(&e.ledger).unwrap();
+    assert!(!ledger.contains("canonical_model") && !ledger.contains("estimated_cost_usd"));
+
+    // Reconstruct the v18 cache, including its replay position at the end of the ledger.
     let db = e.db();
     drop(e.engine);
-    // Reconstruct v18. A failure on the second ALTER must roll back the first, not reset
-    // the index: first leave estimated_cost in place to force that failure.
     db.execute_batch(
-        "ALTER TABLE api_requests DROP COLUMN canonical_model; PRAGMA user_version = 18;",
+        "ALTER TABLE api_requests DROP COLUMN canonical_model;
+         ALTER TABLE api_requests DROP COLUMN estimated_cost;
+         PRAGMA user_version = 18;",
     )
     .unwrap();
-    let path = e.cache.path().join("index.sqlite");
-    assert!(codeck_core::index::Index::open(&path, e.root.path(), Default::default()).is_err());
-    db.execute_batch("ALTER TABLE api_requests DROP COLUMN estimated_cost;")
-        .unwrap();
     drop(db);
-    // The title request never had a transcript and the ledger now contains only another row.
-    let new = ApiRequest {
-        estimated_cost_usd: Some(0.25),
-        ..request("req_new", SIDE, TITLE_TS, "unknown-provider", 100, 0)
-    };
-    write_ledger(&e.ledger, &[new]);
+
     e.engine = open_engine(e.root.path(), e.cache.path());
-    assert_eq!(e.stats(Some((TITLE_TS, TITLE_TS))).overview, before);
-    assert_eq!(e.ingest(), [SIDE]);
-    let after = e.stats(Some((TITLE_TS, TITLE_TS))).overview;
-    assert_eq!(after.requests, 2);
-    assert!(close(after.cost, before.cost + 0.25));
+    assert_eq!(e.ledger_rows(), 0, "the disposable cache was rebuilt");
+    e.scan();
+    assert_eq!(e.stats(None).overview.requests, 2, "transcripts only");
+    assert_eq!(e.ingest(), [MAIN, SIDE, EMPTY, UNKNOWN]);
+    assert_eq!(e.stats(None).overview, before);
+    assert!(e.ingest().is_empty(), "already replayed");
+    assert_eq!(fs::read_to_string(&e.ledger).unwrap(), ledger);
 }
 
 #[test]

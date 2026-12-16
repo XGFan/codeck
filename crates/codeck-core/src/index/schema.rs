@@ -127,7 +127,7 @@ DROP TABLE IF EXISTS meta;
 mod tests {
     use super::*;
 
-    /// Whoever changes the tables raises [`SCHEMA_VERSION`], then both here.
+    /// The index is rebuilt, never migrated: whoever changes the tables raises [`SCHEMA_VERSION`], then both here.
     #[test]
     fn a_changed_schema_has_a_new_version() {
         let hash = DDL

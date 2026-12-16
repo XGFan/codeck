@@ -1,6 +1,6 @@
 //! SQLite index: a disposable mirror cache in the app's Caches folder (ADR-0003).
-//! Opened with WAL and `synchronous=NORMAL`; rebuilt when `PRAGMA user_version` or
-//! `meta.data_root` differ, except for the additive v18 → v19 change below.
+//! Opened with WAL and `synchronous=NORMAL`; rebuilt (never migrated) when
+//! `PRAGMA user_version` or `meta.data_root` differ.
 
 pub mod reader;
 pub mod schema;
@@ -32,7 +32,7 @@ pub struct Index {
 }
 
 impl Index {
-    /// Opens (or recreates) the index at `path` for `data_root`. An incompatible version or
+    /// Opens (or recreates) the index at `path` for `data_root`. A schema-version or
     /// root mismatch, or an unreadable file, deletes `index.sqlite*` and starts over (ADR-0003).
     /// `prices` backs the `cv_cost` SQL function on the writer connection.
     pub fn open(
@@ -42,12 +42,7 @@ impl Index {
     ) -> CoreResult<Self> {
         let root = data_root.display().to_string();
         let conn = match open_valid(path, &root) {
-            Ok(Some((mut conn, version))) => {
-                if version == 18 {
-                    upgrade_usage(&mut conn)?;
-                }
-                conn
-            }
+            Ok(Some(conn)) => conn,
             Ok(None) | Err(_) => {
                 delete_db_files(path);
                 let conn = open_conn(path)?;
@@ -195,37 +190,18 @@ fn meta_value(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
         .optional()?)
 }
 
-/// Opens an existing compatible index with its version only if the data root matches.
-fn open_valid(path: &Path, root: &str) -> CoreResult<Option<(Connection, u32)>> {
+/// Opens an existing index and returns it only if its version and data root match.
+fn open_valid(path: &Path, root: &str) -> CoreResult<Option<Connection>> {
     if !path.exists() {
         return Ok(None);
     }
     let conn = open_conn(path)?;
     let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version != SCHEMA_VERSION && !(version == 18 && SCHEMA_VERSION == 19) {
+    if version != SCHEMA_VERSION {
         return Ok(None);
     }
     let stored_root = meta_value(&conn, "data_root")?;
-    Ok((stored_root.as_deref() == Some(root)).then_some((conn, version)))
-}
-
-/// A replaced ledger can leave requests only in the v18 index. Keep them and the replay
-/// position. Run outside `open_valid`: an ALTER failure must roll back, not trigger deletion.
-fn upgrade_usage(conn: &mut Connection) -> CoreResult<()> {
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    // Another writer might have upgraded it before we got the lock.
-    let version: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version == 18 {
-        tx.execute_batch(
-            "ALTER TABLE api_requests ADD COLUMN canonical_model TEXT;
-             ALTER TABLE api_requests ADD COLUMN estimated_cost REAL;",
-        )?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    } else if version != SCHEMA_VERSION {
-        return Err(CoreError::Internal("索引版本在升级时已变化".into()));
-    }
-    tx.commit()?;
-    Ok(())
+    Ok((stored_root.as_deref() == Some(root)).then_some(conn))
 }
 
 fn create(conn: &Connection, root: &str) -> CoreResult<()> {
