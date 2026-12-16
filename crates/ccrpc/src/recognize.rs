@@ -1096,7 +1096,7 @@ pub struct RewindConfirm {
     pub ago: Option<String>,
     /// `The code will be restored -1 in w.txt.` / `The code will be unchanged.`
     pub code: Option<String>,
-    /// The `⚠` line, without the sign.
+    /// All `⚠` paragraphs, without the signs. Blank lines separate paragraphs.
     pub warning: Option<String>,
     /// Shown options: number, label, cursor on it.
     pub options: Vec<(u32, String, bool)>,
@@ -1151,19 +1151,23 @@ pub fn rewind_confirm(lines: &[String]) -> Option<RewindConfirm> {
     if c.quote.is_empty() {
         return None;
     }
-    // What follows: paragraphs (the code line, the warning) and the menu; any of them may be
-    // wrapped onto more rows, which continue the paragraph or the option above.
+    // What follows: the conversation and code lines, the menu and any warnings. Never drop an
+    // unfamiliar paragraph: it could change what the caller is about to confirm.
     enum Para {
         None,
         Code,
         Warning,
-        Option,
+        WarningBreak,
+        Option(usize),
     }
     let mut para = Para::None;
     for line in &lines[i..] {
         let t = line.trim();
         if t.is_empty() {
-            para = Para::None;
+            para = match para {
+                Para::Warning | Para::WarningBreak => Para::WarningBreak,
+                _ => Para::None,
+            };
             continue;
         }
         let row = t.trim_start_matches(['❯', '↑', '↓']).trim_start();
@@ -1173,24 +1177,54 @@ pub fn rewind_confirm(lines: &[String]) -> Option<RewindConfirm> {
             .and_then(|(n, l)| Some((n.parse::<u32>().ok()?, l)))
         {
             c.options.push((n, label.trim().to_string(), cursor));
-            para = Para::Option;
-            continue;
-        }
-        if let Some(w) = t.strip_prefix('⚠') {
-            c.warning = Some(w.trim().to_string());
-            para = Para::Warning;
+            para = Para::Option(line.len() - line.trim_start().len());
             continue;
         }
         if t.starts_with("The code will be") {
+            if c.code.is_some() {
+                return None;
+            }
             c.code = Some(t.to_string());
             para = Para::Code;
             continue;
         }
+        let marked = t
+            .strip_prefix('⚠')
+            .map(|w| w.trim_start_matches('\u{fe0f}').trim());
+        if marked == Some("") {
+            return None;
+        }
+        if marked.is_some() || matches!(para, Para::WarningBreak) {
+            let w = c.warning.get_or_insert_with(String::new);
+            if !w.is_empty() {
+                w.push_str("\n\n");
+            }
+            w.push_str(marked.unwrap_or(t));
+            para = Para::Warning;
+            continue;
+        }
         let more = match para {
-            Para::None => continue,
+            // Only the two known descriptions of restoring the conversation are implicit.
+            Para::None
+                if c.code.is_none()
+                    && c.options.is_empty()
+                    && matches!(
+                        t,
+                        "This message and everything after it will be removed."
+                            | "The conversation goes back to before this message."
+                    ) =>
+            {
+                continue;
+            }
+            Para::None | Para::WarningBreak => return None,
             Para::Code => c.code.as_mut(),
             Para::Warning => c.warning.as_mut(),
-            Para::Option => c.options.last_mut().map(|o| &mut o.1),
+            // Wrapped labels are indented. Do not swallow an extra notice as part of the last
+            // menu item (which may not be a restore option and never reach the caller).
+            Para::Option(indent) if line.len() - line.trim_start().len() > indent => {
+                c.options.last_mut().map(|o| &mut o.1)
+            }
+            Para::Option(_) => return None,
         };
         if let Some(p) = more {
             p.push(' ');
@@ -2321,6 +2355,51 @@ mod tests {
         );
         assert!(c.options[0].2);
         assert!(rewind_confirm(&screen("rewind_picker_middle.txt")).is_none());
+    }
+
+    #[test]
+    fn rewind_confirm_keeps_all_warning_paragraphs_in_the_page_identity() {
+        // Synthetic additions, not a recording of a particular Claude Code build.
+        let mut lines = screen("rewind_confirm_code.txt");
+        let original = rewind_confirm(&lines).unwrap();
+        lines.extend(
+            [
+                "",
+                "   ⚠️ Another notice",
+                "     wraps here.",
+                "",
+                "   Extra detail.",
+            ]
+            .map(String::from),
+        );
+        let page = rewind_confirm(&lines).unwrap();
+        assert_eq!(
+            page.warning,
+            Some(format!(
+                "{}\n\nAnother notice wraps here.\n\nExtra detail.",
+                original.warning.as_ref().unwrap()
+            ))
+        );
+        assert!(!original.same_page(&page));
+        // Changing even the first warning must invalidate an outstanding answer.
+        let first = lines.iter_mut().find(|l| l.contains("⚠ Restored")).unwrap();
+        *first = "   ⚠ Changed.".into();
+        assert!(!page.same_page(&rewind_confirm(&lines).unwrap()));
+    }
+
+    #[test]
+    fn rewind_confirm_refuses_unknown_paragraphs_and_conflicting_code_lines() {
+        let mut lines = screen("rewind_confirm_code.txt");
+        let at = lines.iter().position(|l| l.contains("⚠ Restored")).unwrap();
+        lines[at] = "   An unfamiliar confirmation paragraph.".into();
+        assert!(rewind_confirm(&lines).is_none());
+        lines[at - 1] = "   An unfamiliar line directly after the menu.".into();
+        assert!(rewind_confirm(&lines).is_none());
+        lines[at - 1].clear();
+        lines[at] = "   ⚠".into();
+        assert!(rewind_confirm(&lines).is_none());
+        lines[at] = "   The code will be unchanged.".into();
+        assert!(rewind_confirm(&lines).is_none());
     }
 
     #[test]

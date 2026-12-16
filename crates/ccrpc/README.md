@@ -44,7 +44,7 @@ ccrpc attach <Holder ID | sessionId>
 
 没有加载插件的 Session（装插件前就在跑的 claude）不能 attach：重启 claude（如 `claude --resume <sessionId>`）后再连。一个 Session 同时只能连一个 ccrpc。
 
-从某个 Session 的一条提示词之前 Fork 出新的 Session（`claude --resume <sessionId> --fork-session` 后回退到那条提示词之前，再改名），做完发 `fork` 事件，之后同 `new` 一样连着它；不带 `--fork-at` 是复制整段，`--fork-restore both` 连代码一起恢复（确认页有覆盖警告时先以 `rewind` 请求问调用方）：
+从某个 Session 的一条提示词之前 Fork 出新的 Session（`claude --resume <sessionId> --fork-session` 后回退到那条提示词之前，再改名），做完发 `fork` 事件，之后同 `new` 一样连着它；不带 `--fork-at` 是复制整段。`--fork-restore both` 会覆盖与原 Session 共用的文件，恢复前先以 `rewind` 请求问调用方，即使没读到警告也要确认。只有确认页明确说代码不变、没有警告且不提供一起恢复时，才直接只恢复对话：
 
 ```sh
 ccrpc new --cwd ~/proj --fork <sessionId> --fork-at <提示词 uuid> --fork-title "标题 (Fork)"

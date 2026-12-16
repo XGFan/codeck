@@ -209,6 +209,14 @@ final class ConnStateDecodingTests: XCTestCase {
 /// Mirrors web/src/features/connect/rewind/rewind.test.ts, plus what the Transcript page is told.
 @MainActor
 final class RewindTests: XCTestCase {
+    func testOnlyTheKnownOverwriteWarningIsTranslated() {
+        let original = "Restored files go back whole, losing later changes by anyone. Bash changes to other files are not undone."
+        let translated = "恢复的文件整份覆盖，之后的改动都会丢失；Bash 对其他文件的改动不会撤销。"
+        XCTAssertEqual(RewindWords.warning(original), translated)
+        XCTAssertEqual(RewindWords.warning(original + "\n\nMore detail."), translated + "\n\nMore detail.")
+        XCTAssertEqual(RewindWords.warning("Unknown notice."), "Unknown notice.")
+    }
+
     func testCodeLineSaysWhatTheConfirmPageSays() {
         XCTAssertEqual(RewindWords.codeLine(nil, nil), "这条提示词及之后的对话会被移除")
         XCTAssertEqual(RewindWords.codeLine(.init(restores: false), "x"), "这条提示词及之后的对话会被移除；代码不变")
