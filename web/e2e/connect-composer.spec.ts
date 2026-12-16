@@ -523,7 +523,7 @@ test("斜杠命令：输入 / 列出补全，Tab 补全；CoDeck 接手的打开
   await expect(options).toHaveText([
     /^\/clear/,
     /^\/rename/,
-    /^\/release-notes/,
+    /^\/changelog/,
     /^\/release/,
     /^\/rewind/,
     /^\/kit:review/,
@@ -531,12 +531,26 @@ test("斜杠命令：输入 / 列出补全，Tab 补全；CoDeck 接手的打开
   await expect(options.first()).toHaveAttribute("aria-selected", "true");
   await input.press("ArrowDown");
   await input.press("ArrowDown");
-  await expect(options.nth(2)).toHaveAttribute("aria-selected", "true");
+  // /release-notes finds /changelog. It is a terminal panel, so the arrows skip it.
+  await expect(options.nth(2)).toHaveAttribute("aria-disabled", "true");
+  await expect(options.nth(2).getByTestId("slash-option-note")).toHaveText("需在终端");
+  await expect(options.nth(3)).toHaveAttribute("aria-selected", "true");
   await input.press("Tab");
-  await expect(input).toHaveValue("/release-notes ");
+  await expect(input).toHaveValue("/release ");
   await expect(menu).toHaveCount(0);
+  for (const name of ["/changelog", "/release-notes"]) {
+    await input.fill(name);
+    await expect(options).toHaveText([/^\/changelog/]);
+    await input.press("Enter");
+    await expect(refused).toContainText(name + " 需要在终端里操作");
+    await expect(refused.getByTestId("slash-open-terminal")).toBeVisible();
+    await expect(input).toHaveValue(name);
+    expect(await lastSent(page, "prompt")).toBeUndefined();
+  }
+  // A non-interactive built-in still goes through as typed.
+  await input.fill("/version");
   await input.press("Enter");
-  await expect.poll(() => lastSent(page, "prompt")).toMatchObject({ text: "/release-notes", if_busy: "steer" });
+  await expect.poll(() => lastSent(page, "prompt")).toMatchObject({ text: "/version", if_busy: "steer" });
   await expect(input).toHaveValue("");
   // `delivered_as: "command"`: no prompt, no placeholder.
   await expect(page.getByTestId("pending-prompt")).toHaveCount(0);
@@ -698,7 +712,7 @@ test("斜杠命令：输入置灰命令的全名回车是拦下，不补全成�
     window.__cvMock!.editSlashCommands((l) => [
       ...l,
       {
-        name: "update-config",
+        name: "release-config",
         description: "改设置的 skill",
         argumentHint: null,
         aliases: [],
@@ -717,7 +731,7 @@ test("斜杠命令：输入置灰命令的全名回车是拦下，不补全成�
   await input.fill("/config");
   await expect(page.getByTestId("slash-menu").getByTestId("slash-option")).toHaveText([
     /^\/config/,
-    /^\/update-config/,
+    /^\/release-config/,
   ]);
   await input.press("Enter");
   await expect(page.getByTestId("slash-refused")).toContainText("/config 需要在终端里操作");
@@ -727,7 +741,7 @@ test("斜杠命令：输入置灰命令的全名回车是拦下，不补全成�
   await input.fill("/release");
   await input.press("ArrowDown");
   await input.press("Enter");
-  await expect(input).toHaveValue("/release-notes ");
+  await expect(input).toHaveValue("/release-config ");
   expect(await lastSent(page, "prompt")).toBeUndefined();
 });
 

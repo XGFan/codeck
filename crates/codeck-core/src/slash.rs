@@ -54,7 +54,7 @@ impl Known {
 
 use SlashHandling::{Native, Terminal, TerminalOnly, Text, View};
 
-/// Claude Code 2.1.339's built-in commands as CoDeck takes them (`slash_drift` checks this list
+/// Claude Code's built-in commands as CoDeck takes them (`slash_drift` checks this list
 /// against the installed claude). Native: CoDeck's own screen or command instead of the terminal's
 /// panel. View: a read-only view of what the panel shows. Terminal: needs the terminal (refused here).
 /// TerminalOnly: only means something in a terminal (refused here). Text: sent as typed.
@@ -97,7 +97,14 @@ const KNOWN: &[Known] = &[
         Text,
     ),
     known("copy", &[], "[N]", "把最近的回复复制到 Mac 的剪贴板", Text),
-    known("release-notes", &[], "", "更新说明", Text),
+    // Since 2.1.345 both names open the searchable changelog, not a text reply.
+    known(
+        "changelog",
+        &["release-notes"],
+        "",
+        "浏览和搜索更新说明",
+        Terminal,
+    ),
     known("version", &[], "", "Claude Code 的版本", Text),
     known("config", &["settings"], "", "设置", Terminal),
     known(
@@ -170,7 +177,14 @@ const KNOWN: &[Known] = &[
         Terminal,
     ),
     known("session", &["remote"], "", "云端 Session 的地址", Terminal),
-    known("remote-control", &[], "", "远程控制", Terminal),
+    // CoDeck leaves Remote Control to the terminal even when it is typed with arguments.
+    known(
+        "remote-control",
+        &["rc"],
+        "[<message>|off]",
+        "开启远程控制并发送消息，或关闭远程控制",
+        Terminal,
+    ),
     known("remote-env", &[], "", "云端 Agent 的默认环境", Terminal),
     known("web-setup", &[], "", "设置云端 Session", Terminal),
     known("chrome", &[], "", "Claude in Chrome 设置", Terminal),
@@ -378,11 +392,29 @@ pub fn slash_commands(listed: Option<&[Value]>) -> Vec<SlashCommand> {
         out.push(c);
     }
     for k in KNOWN {
-        if !known.contains(k.name) && seen.insert(k.name.to_owned()) {
-            out.push(k.command());
+        if known.contains(k.name) {
+            continue;
         }
+        let mut c = k.command();
+        if seen.contains(k.name) {
+            // A project /changelog doesn't turn the unclaimed /release-notes into a prompt.
+            // Only terminal panels: native actions and views need their canonical name.
+            if k.handling != Terminal {
+                continue;
+            }
+            let Some(i) = c.aliases.iter().position(|a| !seen.contains(a)) else {
+                continue;
+            };
+            c.name = c.aliases.remove(i);
+        }
+        seen.insert(c.name.clone());
+        out.push(c);
     }
     for c in &mut out {
+        // A name beats an alias in both clients. Don't advertise the shadowed alias in completion.
+        if c.source == SlashSource::Builtin {
+            c.aliases.retain(|a| !seen.contains(a));
+        }
         c.interactive = c.source == SlashSource::Builtin && c.handling != Text;
     }
     out
@@ -723,6 +755,50 @@ mod tests {
     }
 
     #[test]
+    fn changelog_is_one_terminal_panel_under_both_names() {
+        let old = json!({"name": "release-notes", "builtin": true});
+        let new = json!({"name": "changelog", "aliases": ["release-notes"], "builtin": true});
+        for listed in [
+            Value::Null,
+            json!([old]),
+            json!([new]),
+            json!([old, new]),
+            json!([new, old]),
+        ] {
+            let list = slash_commands(listed.as_array().map(Vec::as_slice));
+            let c = find(&list, "changelog");
+            assert_eq!(c.aliases, ["release-notes"]);
+            assert_eq!((c.handling, c.args_handling), (Terminal, Terminal));
+            assert!(c.interactive);
+            assert!(!list.iter().any(|c| c.name == "release-notes"));
+        }
+    }
+
+    #[test]
+    fn project_commands_only_shadow_the_name_they_claim() {
+        for (project, panel) in [
+            ("changelog", "release-notes"),
+            ("release-notes", "changelog"),
+            ("remote-control", "rc"),
+            ("rc", "remote-control"),
+        ] {
+            let listed = [json!({"name": project, "descriptionEnding": " (project)"})];
+            let list = slash_commands(Some(&listed));
+            let custom = find(&list, project);
+            assert_eq!(
+                (custom.source, custom.handling),
+                (SlashSource::Project, Text)
+            );
+            let builtin = find(&list, panel);
+            assert_eq!(
+                (builtin.source, builtin.handling, builtin.args_handling),
+                (SlashSource::Builtin, Terminal, Terminal)
+            );
+            assert!(builtin.aliases.is_empty());
+        }
+    }
+
+    #[test]
     fn a_users_command_with_a_known_name_stays_theirs() {
         let listed = vec![
             json!({"name": "status", "description": "Team status (user)", "descriptionEnding": " (user)"}),
@@ -739,6 +815,8 @@ mod tests {
         assert_eq!(list.len(), KNOWN.len());
         assert!(list.iter().all(|c| c.source == SlashSource::Builtin));
         assert_eq!(find(&list, "config").handling, Terminal);
+        // Feature-gated skills aren't guessed when Claude can't advertise them.
+        assert!(!list.iter().any(|c| c.name == "eval-builder"));
     }
 
     #[test]
