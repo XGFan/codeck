@@ -236,7 +236,7 @@ mod tests {
         v
     }
 
-    /// Built-in commands `initialize` lists that open no panel, sent as typed (as of 2.1.339). One it
+    /// Built-in commands `initialize` lists that open no panel, sent as typed. One it
     /// lists that is neither here nor in `KNOWN` is new: see whether it opens a panel (ccrpc's
     /// `probe_slash`) and put it in one or the other.
     const SENT_AS_TYPED: &[&str] = &[
@@ -248,6 +248,8 @@ mod tests {
         "verify",
         "debug",
         "code-review",
+        // Paid beta skill: only advertised when this Session's initialize lists it.
+        "eval-builder",
         "simplify",
         "batch",
         "fewer-permission-prompts",

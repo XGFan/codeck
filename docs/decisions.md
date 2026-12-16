@@ -104,6 +104,8 @@ agy、codex、pi 都这样，只在派活的 Session 里打开，接新后端也
 - 探针 claude 会写自己的进程文件，Engine 按 pid 排除。spawn 到登记之间若恰好扫描，会多出一闪 Live，不处理。
 - 没选扫描 `commands`、`skills` 目录：漏掉插件开关与同步的 skill，名字也可能和 claude 的不一致。
 - 没选在 CoDeck 里操作终端面板：面板随版本变，稳定性保证不了；需要终端的命令拦下，桌面可打开终端窗口。
+- [Claude Code 2.1.345](https://github.com/anthropics/claude-code/blob/v2.1.348/CHANGELOG.md#21345) 起，`/changelog`（原名 `/release-notes`）可搜索，需要在终端操作。若同名的自定义命令占用其中一个名字，另一个仍指向终端面板。
+- [2.1.347](https://github.com/anthropics/claude-code/blob/v2.1.348/CHANGELOG.md#21347) 起，`/remote-control <message>` 会开启远程控制并发送消息，不再是命名；它和 `/rc` 带不带参数都要在终端操作。付费测试中的 [`/eval-builder`](https://code.claude.com/docs/en/commands) 是 skill，仅当 `initialize` 列出时才提供补全。
 
 ## ADR-0024 用量另从 claude 的 OTel 事件补
 

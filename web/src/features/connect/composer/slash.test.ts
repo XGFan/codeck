@@ -22,7 +22,7 @@ const LIST = [
   cmd("clear"),
   cmd("compact"),
   cmd("cost"),
-  cmd("release-notes"),
+  cmd("changelog", "builtin", { aliases: ["release-notes"], handling: "terminal", interactive: true }),
   cmd("release", "project"),
   cmd("kit:review", "plugin"),
   cmd("review"),
@@ -46,11 +46,11 @@ describe("typedCommand", () => {
 
 describe("matchCommands", () => {
   it("ranks prefix, then namespaced part, then substring matches", () => {
-    expect(matchCommands(LIST, "re").map((c) => c.name)).toEqual(["release-notes", "release", "review", "kit:review"]);
+    expect(matchCommands(LIST, "re").map((c) => c.name)).toEqual(["changelog", "release", "review", "kit:review"]);
     expect(matchCommands(LIST, "view").map((c) => c.name)).toEqual(["kit:review", "review"]);
     expect(matchCommands(LIST, "CO").map((c) => c.name)).toEqual(["compact", "cost"]);
     expect(matchCommands(LIST, "", 2).map((c) => c.name)).toEqual(["clear", "compact"]);
-    expect(matchCommands(LIST, "release").map((c) => c.name)).toEqual(["release", "release-notes"]);
+    expect(matchCommands(LIST, "release").map((c) => c.name)).toEqual(["release", "changelog"]);
   });
 });
 
@@ -75,6 +75,27 @@ describe("aliases", () => {
     expect(matchCommands(list, "cos").map((c) => c.name)).toEqual(["usage"]);
     expect(matchCommands(list, "co").map((c) => c.name)).toEqual(["usage", "compact"]);
     expect(commandOf("/stats", list)?.name).toBe("usage");
+  });
+
+  it("keeps the changelog in the terminal: exact names beat aliases, which beat short plugin names", () => {
+    const commands = [...LIST, cmd("kit:release-notes", "plugin")];
+    const natives = new Set<string>();
+    for (const name of ["changelog", "release-notes"]) {
+      const first = matchCommands(commands, name)[0]!;
+      expect(first.name).toBe("changelog");
+      expect(menuState(first, natives)).toEqual({ greyed: "需在终端", argsOnly: false });
+      for (const idle of [true, false]) {
+        expect(slashAction("/" + name + " query", commands, natives, idle)).toEqual({
+          kind: "blocked",
+          text: "/" + name + " 需要在终端里操作",
+          terminal: true,
+        });
+      }
+    }
+    const shadowed = [...commands, cmd("release-notes", "project")];
+    expect(slashAction("/release-notes", shadowed, natives, true)).toEqual({ kind: "send" });
+    expect(slashAction("/changelog", shadowed, natives, true)).toMatchObject({ kind: "blocked", terminal: true });
+    expect(slashAction("/kit:release-notes", commands, natives, true)).toEqual({ kind: "send" });
   });
 });
 
