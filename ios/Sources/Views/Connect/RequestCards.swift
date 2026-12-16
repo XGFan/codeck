@@ -203,8 +203,8 @@ private struct RewindCard: View {
                 .overlay(alignment: .leading) { Rectangle().fill(Palette.hairline).frame(width: 2) }
                 .padding(.horizontal, 4)
             Text(RewindWords.codeLine(r.code, r.codeText)).font(.footnote).padding(.horizontal, 4)
-            if r.warning != nil {
-                Text(RewindWords.warning).font(.footnote).foregroundStyle(Palette.warnText).padding(.horizontal, 4)
+            if let warning = r.warning {
+                Text(RewindWords.warning(warning)).font(.footnote).foregroundStyle(Palette.warnText).padding(.horizontal, 4)
             }
             ForEach(r.options, id: \.self) { option in
                 Button { answer(option) } label: {

@@ -18,7 +18,7 @@ const FORK_SETTLE: Duration = Duration::from_millis(300);
 pub(super) enum ForkPhase {
     /// Not started: waiting for the new Session to come up idle.
     Waiting,
-    /// The rewind's confirm page (restoring code, with a warning) waits for `answer_rewind`.
+    /// The rewind's confirm page waits for `answer_rewind`.
     Confirming,
     /// Answering, renaming: nothing may start it again meanwhile.
     Finishing,
@@ -59,21 +59,16 @@ impl ForkJob {
     }
 }
 
-/// The option to press on the confirm page `event` (a `rewind` response) for `restore`, and
-/// whether the caller must confirm it first: restoring code when the page warns (files are
-/// overwritten whole). `both` falls back to `conversation` when the page does not offer it
-/// (no code changed since the prompt).
-pub(super) fn pick_option(event: &Value, restore: RewindOption) -> (RewindOption, bool) {
-    let offered = |o: RewindOption| {
-        event["options"]
+/// The only automatic answer is conversation-only. A missing warning is not proof that overwriting
+/// shared files is safe (the screen may be incomplete). Fall back from `both` without asking only
+/// on the ordinary, explicitly unchanged page.
+fn needs_confirmation(event: &Value, restore: RewindOption) -> bool {
+    let unchanged = event["warning"].is_null()
+        && event["code"]["restores"] == false
+        && event["options"]
             .as_array()
-            .is_some_and(|a| a.iter().any(|x| x["option"] == o.name()))
-    };
-    if restore == RewindOption::Both && offered(RewindOption::Both) {
-        (RewindOption::Both, !event["warning"].is_null())
-    } else {
-        (RewindOption::Conversation, false)
-    }
+            .is_some_and(|opts| opts.len() == 1 && opts[0]["option"] == "conversation");
+    restore == RewindOption::Both && !unchanged
 }
 
 /// What a failed start left on the screen: claude's error (the last line starting with `No
@@ -228,25 +223,33 @@ impl Engine {
         };
         crate::clog!("fork: rewinding to before {at}");
         self.set_fork_phase(ForkPhase::Finishing);
-        let event = match self.rewind_in(&at, Some(&origin_path)) {
+        let mut event = match self.rewind_in(&at, Some(&origin_path)) {
             Ok(e) => e,
             Err((code, msg)) => return self.fail_fork(code, msg),
         };
-        let (option, confirm) = pick_option(&event, restore);
         let Some(id) = event["request_id"].as_str().map(str::to_string) else {
             return self.fail_fork("unrecognized_screen", "rewind 的确认页".into());
         };
-        if confirm {
-            // The caller sees the warning first: only the two options a Fork has.
-            let mut shown = event.clone();
-            if let Some(a) = shown["options"].as_array_mut() {
+        // Even cancel on this page needs the conversation option.
+        if !event["options"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|o| o["option"] == "conversation"))
+        {
+            return self.fail_fork(
+                "unrecognized_screen",
+                "rewind 的确认页缺少恢复对话选项".into(),
+            );
+        }
+        if needs_confirmation(&event, restore) {
+            // Only the two options a Fork has, if offered on this page.
+            if let Some(a) = event["options"].as_array_mut() {
                 a.retain(|o| o["option"] == "both" || o["option"] == "conversation");
             }
             self.set_fork_phase(ForkPhase::Confirming);
-            self.emit_request(shown);
+            self.emit_request(event);
             return;
         }
-        match self.answer_rewind(&id, Some(option)) {
+        match self.answer_rewind(&id, Some(RewindOption::Conversation)) {
             Ok(v) => self.finish_fork(v["text"].as_str().map(str::to_string)),
             Err((code, msg)) => self.fail_fork(code, msg),
         }
@@ -429,39 +432,27 @@ impl Engine {
 mod tests {
     use super::*;
 
-    fn page(options: &[&str], warning: Option<&str>) -> Value {
-        json!({
-            "request_id": "rewind:1",
-            "options": options.iter().map(|o| json!({"option": o})).collect::<Vec<_>>(),
-            "warning": warning,
-        })
-    }
-
     #[test]
-    fn the_option_a_fork_presses() {
+    fn a_fork_never_presses_a_code_restore_automatically() {
         use RewindOption::*;
-        // The conversation only: never asks.
-        assert_eq!(
-            pick_option(
-                &page(&["both", "conversation", "code"], Some("⚠")),
-                Conversation
-            ),
-            (Conversation, false)
-        );
-        // Code too: asks only when the page warns.
-        assert_eq!(
-            pick_option(&page(&["both", "conversation", "code"], None), Both),
-            (Both, false)
-        );
-        assert_eq!(
-            pick_option(&page(&["both", "conversation", "code"], Some("⚠")), Both),
-            (Both, true)
-        );
-        // No code changed since the prompt: the conversation is all there is.
-        assert_eq!(
-            pick_option(&page(&["conversation"], None), Both),
-            (Conversation, false)
-        );
+        let mut page = json!({
+            "options": [{"option":"both"}, {"option":"conversation"}, {"option":"code"}],
+            "code": {"restores":true}, "warning":"⚠"
+        });
+        assert!(!needs_confirmation(&page, Conversation));
+        assert!(needs_confirmation(&page, Both));
+        page["warning"] = Value::Null;
+        assert!(needs_confirmation(&page, Both));
+        // A contradictory screen is not the ordinary no-change fallback.
+        page["code"]["restores"] = json!(false);
+        assert!(needs_confirmation(&page, Both));
+        page["options"] = json!([{"option":"conversation"}]);
+        assert!(!needs_confirmation(&page, Both));
+        page["code"] = Value::Null;
+        assert!(needs_confirmation(&page, Both));
+        page["code"] = json!({"restores":false});
+        page["warning"] = json!("A notice");
+        assert!(needs_confirmation(&page, Both));
     }
 
     #[test]

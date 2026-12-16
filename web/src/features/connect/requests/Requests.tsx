@@ -32,7 +32,7 @@ import type {
 } from "@/ipc/protocol/ccrpc";
 import { NoticeCard } from "../Notice";
 import { QuestionForm } from "./QuestionForm";
-import { codeLine, REWIND_DESC, REWIND_LABELS, REWIND_ORDER, REWIND_WARNING } from "../rewind/rewind";
+import { codeLine, REWIND_DESC, REWIND_LABELS, REWIND_ORDER, warningText } from "../rewind/rewind";
 import { useConnect } from "../state/store";
 import { useAnswer, useNumberKeys } from "./useAnswer";
 
@@ -622,8 +622,8 @@ function RewindCard({ r, c, focus }: { r: RewindRequest; c: ConnState; focus: bo
           {codeLine(r.code, r.code_text)}
         </p>
         {r.warning && (
-          <p data-testid="rewind-warning" className="m-0 text-tag-text">
-            {REWIND_WARNING}
+          <p data-testid="rewind-warning" className="m-0 break-words whitespace-pre-wrap text-tag-text">
+            {warningText(r.warning)}
           </p>
         )}
         {/* None drawn picked: nothing that restores code is a default. */}

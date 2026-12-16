@@ -18,8 +18,17 @@ export const REWIND_DESC: Record<RewindOption, string | null> = {
   code: "对话保持现状",
 };
 
-/** The confirm page's `⚠` warning, said in Chinese. */
-export const REWIND_WARNING = "恢复的文件整份覆盖，之后的改动都会丢失；Bash 对其他文件的改动不会撤销。";
+/** Translate only the known overwrite warning. Other notices must reach the caller verbatim. */
+export function warningText(warning: string): string {
+  const overwrite =
+    "Restored files go back whole, losing later changes by anyone. Bash changes to other files are not undone.";
+  return warning
+    .split("\n")
+    .map((line) =>
+      line === overwrite ? "恢复的文件整份覆盖，之后的改动都会丢失；Bash 对其他文件的改动不会撤销。" : line,
+    )
+    .join("\n");
+}
 
 const REMOVED = "这条提示词及之后的对话会被移除";
 
