@@ -185,7 +185,11 @@ describe("connections shared with clients on the LAN", () => {
   });
 
   it("after a Reload the Host's connections are back: ready, cards kept, nothing of theirs that is not this window's", async () => {
-    await restart([hostConn(), hostConn({ conn: "c2", disconnected: true })]);
+    await restart([
+      hostConn({ contextTokens: 7000, contextWindowSize: 512_000 }),
+      hostConn({ conn: "c2", disconnected: true }),
+    ]);
+    expect(state().conns.c1).toMatchObject({ contextTokens: 7000, contextWindowSize: 512_000 });
     expect(state().conns.c1).toMatchObject({ ready: true, state: "waiting", requests: [{ request_id: "r1" }] });
     expect(state().conns.c1).not.toHaveProperty("fork");
     expect(state().conns.c1).not.toHaveProperty("disconnected");

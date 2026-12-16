@@ -85,6 +85,7 @@ export interface ConnState {
   model: ModelInfo | null;
   effort: string | null;
   contextTokens: number | null;
+  contextWindowSize: number | null;
   requests: Request[];
   progress: ProgressEvent | null;
   /** What waits in the TUI's own queue (sent when the current tool call ends, or at once with `send_now`). */
@@ -158,6 +159,7 @@ export function initial(
     model: null,
     effort: null,
     contextTokens: null,
+    contextWindowSize: null,
     requests: [],
     progress: null,
     queue: [],
@@ -198,6 +200,7 @@ export type HostConn = Pick<
   | "model"
   | "effort"
   | "contextTokens"
+  | "contextWindowSize"
   | "requests"
   | "progress"
   | "queue"
@@ -227,6 +230,7 @@ export function fromHost(h: HostConn): ConnState {
     model: h.model,
     effort: h.effort,
     contextTokens: h.contextTokens,
+    contextWindowSize: h.contextWindowSize ?? null,
     requests: h.requests,
     progress: h.progress,
     queue: h.queue,
@@ -282,6 +286,7 @@ export function apply(s: ConnState, m: InMsg): ConnState {
         model: m.model,
         effort: m.effort,
         contextTokens: m.context_tokens,
+        contextWindowSize: m.context_window_size ?? null,
         requests: m.requests.filter((r) => !isKeepAlive(r)),
         queue: m.queue,
         tasks: m.tasks,
@@ -377,7 +382,14 @@ export function apply(s: ConnState, m: InMsg): ConnState {
     case "request_end":
       return { ...s, requests: s.requests.filter((r) => r.request_id !== m.request_id) };
     case "session_info":
-      return { ...s, mode: m.mode, model: m.model, effort: m.effort, contextTokens: m.context_tokens };
+      return {
+        ...s,
+        mode: m.mode,
+        model: m.model,
+        effort: m.effort,
+        contextTokens: m.context_tokens,
+        contextWindowSize: m.context_window_size ?? null,
+      };
     case "progress":
       return s.state === "busy" ? { ...s, progress: m } : s;
     case "feedback_draft":

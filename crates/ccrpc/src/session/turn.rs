@@ -994,6 +994,12 @@ impl Engine {
         let s = |k: &str| i[k].as_str().map(str::to_string);
         if m.event != "SessionStart" && i["agent_id"].is_null() {
             self.follow_relocated(s("session_id"), s("transcript_path"));
+            // The latest one says the capacity of the model the main line runs on now.
+            if i["session_id"].as_str() == self.session_id.as_deref()
+                && let Some(size) = super::model::context_window_size(i)
+            {
+                self.context_window = Some(size);
+            }
         }
         // Code Mode: what the main line's code is doing, which the transcript says only later.
         if i["agent_id"].is_null()
@@ -1124,6 +1130,8 @@ impl Engine {
     /// `/effort` sets one for all, so it drops the levels known for the others.
     pub(super) fn note_setting(&mut self, model: Option<String>, effort: Option<String>) {
         if let Some(m) = model {
+            // The next hook says the new model's capacity.
+            self.context_window = None;
             let old = self.model.as_ref().map(|c| c.name.clone());
             if old.as_deref() != Some(m.as_str()) {
                 let effort = self.effort.take();

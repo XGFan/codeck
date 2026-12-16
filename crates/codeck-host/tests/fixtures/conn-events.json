@@ -1,5 +1,5 @@
 [
-  {"type":"ready","protocol":6,"holder_id":"h1","session_id":"s1","cwd":"/work/app","claude_version":"2.1.318","warnings":[],"state":"idle","waiting":null,"requests":[],"size":[120,40],"mode":"manual","model":{"id":"claude-opus-4-7","name":"Opus 4.7"},"effort":"high","context_tokens":51234,"title":"Fix the build","queue":[],"tasks":[],"code_calls":[],"pending_texts":[],"feedback_draft":null},
+  {"type":"ready","protocol":6,"holder_id":"h1","session_id":"s1","cwd":"/work/app","claude_version":"2.1.345","warnings":[],"state":"idle","waiting":null,"requests":[],"size":[120,40],"mode":"manual","model":{"id":"claude-opus-4-7","name":"Opus 4.7"},"effort":"high","context_tokens":51234,"title":"Fix the build","queue":[],"tasks":[],"code_calls":[],"pending_texts":[],"feedback_draft":null},
   {"type":"started","session_id":"s1","cwd":"/work/app"},
   {"type":"state","state":"busy","waiting":null},
   {"type":"progress","text":"Thinking… (12s · ↓ 1.2k tokens)","verb":"Thinking","elapsed_s":12,"tokens":1200},
@@ -14,7 +14,7 @@
   {"type":"btw","request_id":"btw:1","question":"ping, just say pong."},
   {"type":"queue","items":[{"id":"q1","kind":"typed","from":null,"text":"and then run lint","editable":true,"images":[]},{"id":"q2","kind":"session","from":"api","text":"migration is done","editable":false,"images":null}]},
   {"type":"tasks","tasks":[{"id":"b1","kind":"shell","tool_use_id":"toolu_9","description":"dev server","command":"pnpm dev","status":"running","idle":false}]},
-  {"type":"session_info","mode":"plan","model":{"id":"claude-opus-4-7","name":"Opus 4.7"},"effort":"xhigh","context_tokens":52000},
+  {"type":"session_info","mode":"plan","model":{"id":"claude-opus-4-7","name":"Opus 4.7"},"effort":"xhigh","context_tokens":52000,"context_window_size":512000,"title":"Fix the build"},
   {"type":"code_call","tool_use_id":"toolu_c1","name":"Read","input":{"file_path":"w.txt"},"code":"read('w.txt')"},
   {"type":"code_call_end","tool_use_id":"toolu_c1","is_error":false,"response":{"lines":12}},
   {"type":"pending_text","message_id":"m00","prompt_id":"p00","delta":"Long ago.\n"},

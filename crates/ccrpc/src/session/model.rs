@@ -1,6 +1,15 @@
 //! The Session's model as `session_info`, `ready` and `get_state` give it.
 
+use std::num::NonZeroU32;
+
 use serde::Serialize;
+use serde_json::Value;
+
+/// The context window's capacity a main-line hook reports (claude 2.1.345+); not usage.
+pub(super) fn context_window_size(input: &Value) -> Option<NonZeroU32> {
+    let n = input["context_window"]["context_window_size"].as_u64()?;
+    NonZeroU32::new(u32::try_from(n).ok()?)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Model {

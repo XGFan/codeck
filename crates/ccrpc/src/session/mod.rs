@@ -226,7 +226,10 @@ pub struct Engine {
     effort: Option<String>,
     /// The effort level last known for each model (by display name) it was switched away from.
     model_efforts: HashMap<String, String>,
+    /// Used tokens from the transcript, independently of the hook's capacity.
     context_tokens: Option<u64>,
+    /// The capacity the latest main-line hook reported; `/model` and a new Session clear it.
+    context_window: Option<std::num::NonZeroU32>,
     hook_mode: Option<String>,
     /// The mode line last seen (a dialog may cover it).
     screen_mode: Option<String>,
@@ -448,6 +451,7 @@ impl Engine {
             effort: None,
             model_efforts: HashMap::new(),
             context_tokens: None,
+            context_window: None,
             hook_mode: None,
             screen_mode: None,
             info_sent: None,
@@ -821,6 +825,10 @@ impl Engine {
             // Every request of the Session before is over, and the caller starts afresh: the
             // tasks and the queue go out again.
             if prev.is_some() {
+                // A new Session has neither the old one's usage nor its hook-reported capacity.
+                self.context_tokens = None;
+                self.context_window = None;
+                self.info_sent = None;
                 self.reported.clear();
                 self.announced = None;
                 self.tasks_sent = None;
@@ -1143,7 +1151,9 @@ impl Engine {
 
     fn session_info(&self) -> Value {
         json!({"mode": self.mode(), "model": self.model.as_ref(), "effort": self.effort,
-            "context_tokens": self.context_tokens, "title": self.title})
+            "context_tokens": self.context_tokens,
+            "context_window_size": self.context_window,
+            "title": self.title})
     }
 
     /// The title, once the transcript grew (titles are appended like everything else).
@@ -1180,7 +1190,9 @@ impl Engine {
         self.feedback_draft_gone();
         let info = self.session_info();
         if self.info_sent.as_ref() != Some(&info)
-            && (info["mode"].is_string() || info["model"].is_object())
+            && (info["mode"].is_string()
+                || info["model"].is_object()
+                || info["context_window_size"].is_number())
         {
             let mut v = info.clone();
             v["type"] = json!("session_info");
@@ -1992,7 +2004,14 @@ impl Snapshot<'_> {
         v["session_id"] = json!(self.session_id);
         v["cwd"] = json!(self.cwd);
         v["size"] = json!([self.size.0, self.size.1]);
-        for k in ["mode", "model", "effort", "context_tokens", "title"] {
+        for k in [
+            "mode",
+            "model",
+            "effort",
+            "context_tokens",
+            "context_window_size",
+            "title",
+        ] {
             v[k] = self.info[k].clone();
         }
         v["queue"] = json!(self.queue);
@@ -2077,6 +2096,7 @@ mod tests {
         "model",
         "effort",
         "context_tokens",
+        "context_window_size",
         "title",
         "queue",
         "tasks",
@@ -2119,8 +2139,8 @@ mod tests {
     #[test]
     fn ready_and_get_state_say_every_field() {
         let state = State::Idle;
-        let info = json!({"mode": null, "model": null, "effort": null, "context_tokens": null,
-            "title": null});
+        let info = json!({"mode": null, "model": null, "effort": null, "context_tokens": 7200,
+            "context_window_size": 512000, "title": null});
         let s = Snapshot {
             state: &state,
             requests: Vec::new(),
@@ -2143,11 +2163,14 @@ mod tests {
         let state = s.to_json();
         assert_eq!(keys(&state), fields);
         assert!(state["waiting"].is_null());
+        assert_eq!(state["context_tokens"], 7200);
+        assert_eq!(state["context_window_size"], 512000);
         let ready = ready_event(state, None, Vec::new());
         let mut want = fields;
         want.extend(["type", "protocol", "claude_version", "warnings"].map(String::from));
         assert_eq!(keys(&ready), want);
         assert_eq!(ready["protocol"], 6);
+        assert_eq!(ready["context_window_size"], 512000);
     }
 
     #[test]

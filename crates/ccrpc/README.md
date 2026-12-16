@@ -73,10 +73,10 @@ ccrpc doctor
 
 Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`），可以在子命令前用 `--claude-config-dir DIR` 指定；`--toh-state-dir DIR`（或 `TOH_STATE_DIR`）只原样交给 `toh`。ccrpc 不读 ToH 状态目录里的文件：Holder 经 `toh ls --json` / `toh new --json` 得到，再按其中的 socket 连上。
 
-一次交互。`>` 是调用方写入的一行，`<` 是 ccrpc 输出的一行：
+一次交互。`>` 是调用方写入的一行，`<` 是 ccrpc 输出的一行。`context_window_size` 是 claude 2.1.345 起主线 hook 报告的容量；还没有 hook 报过、`/model` 或换 Session 之后是 `null`，不改变从 transcript 读取的已用量 `context_tokens`。
 
 ```
-< {"type":"ready","protocol":6,"claude_version":"2.1.317","warnings":[],"state":"idle","waiting":null,"requests":[],"holder_id":"m9523c50cf1","session_id":"6f0e2b7c-4d31-4f6a-9c2e-08b1d5a7c340","cwd":"/Users/me/proj","size":[120,40],"mode":"manual","model":{"id":"claude-sonnet-4-5-20250929","name":"Sonnet 4.5"},"effort":null,"context_tokens":null,"title":null,"queue":[],"tasks":[],"code_calls":[],"pending_texts":[],"feedback_draft":null}
+< {"type":"ready","protocol":6,"claude_version":"2.1.317","warnings":[],"state":"idle","waiting":null,"requests":[],"holder_id":"m9523c50cf1","session_id":"6f0e2b7c-4d31-4f6a-9c2e-08b1d5a7c340","cwd":"/Users/me/proj","size":[120,40],"mode":"manual","model":{"id":"claude-sonnet-4-5-20250929","name":"Sonnet 4.5"},"effort":null,"context_tokens":null,"context_window_size":null,"title":null,"queue":[],"tasks":[],"code_calls":[],"pending_texts":[],"feedback_draft":null}
 > {"id":"1","type":"prompt","text":"给 src/util.rs 补一个单元测试"}
 < {"type":"state","state":"busy","waiting":null}
 < {"type":"turn_start","prompt_id":"5d0c…","trigger":"prompt"}
@@ -160,7 +160,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `workflow` | Workflow Run 的整份状态（阶段、各 agent） |
 | `choice` | 等待在一个非审批、非提问的菜单（如计划审批、启动时的目录信任框（启动目录的、`--add-dir` 目录的）、`/add-dir` 的确认框（2.1.326 起没进过的目录先问是否信任、再问是否加入，先后两个 `choice`），以及工具自己画的无编号菜单），用 `answer_choice` 作答；`layout_source` 区分内置布局与分析器学来的 |
 | `layout_learned` / `analysis_failed` | 分析器学到新布局 / 没给出可用的布局 |
-| `session_info` | 权限模式、模型（`{id, name}`，`name` 是显示名）、思考等级、上下文大小、标题变了 |
+| `session_info` | 权限模式、模型（`{id, name}`，`name` 是显示名）、思考等级、上下文用量（`context_tokens`）、容量（`context_window_size`）、标题变了 |
 | `progress` | busy 时屏幕上的进度行（动词、用时、token 数） |
 | `feedback_draft` | 模型起草了产品反馈（输入框上方的卡片）出现 / 消失，带 SendFeedback 的标题与全文 |
 | `code_call` / `code_call_end` | Code Mode 下主线的代码（`REPL`）发起 / 结束了一次工具调用：transcript 要等代码的结果送达才有这些调用，此前由插件的 hook 报来 |

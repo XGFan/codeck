@@ -3,7 +3,7 @@
   "holderId": "h1",
   "sessionId": "s1",
   "cwd": "/work/app",
-  "claudeVersion": "2.1.318",
+  "claudeVersion": "2.1.345",
   "ready": true,
   "state": "waiting",
   "waiting": {
@@ -17,6 +17,7 @@
   },
   "effort": "xhigh",
   "contextTokens": 52000,
+  "contextWindowSize": 512000,
   "startFailed": {
     "code": "exited",
     "message": "claude 没有启动"

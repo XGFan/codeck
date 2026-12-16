@@ -205,6 +205,8 @@ export interface SessionInfo {
   /** low / medium / high / xhigh / max (or auto); null for a model without effort levels. */
   effort: string | null;
   context_tokens: number | null;
+  /** Main-line capacity from a Claude Code hook (not usage); omitted by older ccrpc. */
+  context_window_size?: number | null;
 }
 
 /** `get_state`'s answer: everything about the Session now (also all of `ready`). */

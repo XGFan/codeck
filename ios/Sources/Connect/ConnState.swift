@@ -100,6 +100,8 @@ struct ConnState: Decodable, Equatable, Sendable {
     var model: Model?
     var effort: String?
     var contextTokens: Double?
+    /// Capacity from Claude Code, independent of used tokens. Older Hosts omit it.
+    var contextWindowSize: UInt32?
     var requests: [ConnRequest] = []
     var progress: Progress?
     var queue: [QueueItem] = []
@@ -124,6 +126,7 @@ struct ConnState: Decodable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case conn, holderId, sessionId, cwd, claudeVersion, ready, state, waiting, mode, model, effort, contextTokens
+        case contextWindowSize
         case requests, progress, queue, tasks, lastTurn, procExit, sessionExited, notices, fork, disconnected
         case startFailed, fatal, codeCalls, pendingTexts
     }
@@ -144,6 +147,7 @@ struct ConnState: Decodable, Equatable, Sendable {
         model = c.lenient(Model.self, .model)
         effort = c.lenient(String.self, .effort)
         contextTokens = c.lenient(Double.self, .contextTokens)
+        contextWindowSize = c.lenient(UInt32.self, .contextWindowSize)
         requests = c.lenient(Lossy<ConnRequest>.self, .requests)?.items ?? []
         progress = c.lenient(Progress.self, .progress)
         queue = c.lenient(Lossy<QueueItem>.self, .queue)?.items ?? []

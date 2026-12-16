@@ -428,6 +428,36 @@ test("Project 筛选不影响 Dock 角标：筛掉的 Project 里等待作答的
   expect((await probe(page)).badge).toBe(1);
 });
 
+test("上下文环按主线容量计算，缺少容量时仍按模型估算", async ({ page }) => {
+  await connectTo(page, TOOLS);
+  await expect(state(page)).toContainText("空闲");
+  const info = (id: string, size?: number) =>
+    page.evaluate(
+      ({ id, size }) =>
+        window.__cvCcrpc!.emit({
+          type: "session_info",
+          mode: "manual",
+          model: { id, name: id },
+          effort: null,
+          context_tokens: 128_000,
+          context_window_size: size,
+          title: null,
+        }),
+      { id, size },
+    );
+  const ring = page.getByTestId("connect-context");
+  await info("gateway", 512_000);
+  await expect(ring).toHaveText("128K");
+  await expect(ring).toHaveAttribute("title", "上下文 128K / 512K");
+  const dash = await ring.locator("circle").last().getAttribute("stroke-dasharray");
+  const [used, full] = dash!.split(" ").map(Number);
+  expect(used / full).toBeCloseTo(0.25);
+  await info("gateway[1m]", 128_000);
+  await expect(ring).toHaveAttribute("title", "上下文 128K / 128K");
+  await info("gateway[1m]");
+  await expect(ring).toHaveAttribute("title", "上下文 128K / 1M");
+});
+
 test("iPhone 发起的连接：桌面显示状态、能打字", async ({ page }) => {
   await page.goto("/");
   await open(page, TOOLS);
