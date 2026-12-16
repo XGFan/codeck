@@ -258,6 +258,32 @@ function KeepAliveField() {
   );
 }
 
+/** 「断线自动继续」: a turn cut off mid-response is continued once (the Host does it). */
+function AutoContinueField() {
+  const qc = useQueryClient();
+  const { data: on } = useQuery({ queryKey: ["autoContinue"], queryFn: () => api.autoContinue() });
+  const save = useMutation({
+    mutationFn: (v: boolean) => api.setAutoContinue(v),
+    onSuccess: (v) => qc.setQueryData(["autoContinue"], v),
+  });
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Segmented
+        label="断线自动继续"
+        value={on == null ? "" : on ? "on" : "off"}
+        options={[
+          { value: "on", label: "开启" },
+          { value: "off", label: "关闭" },
+        ]}
+        onChange={(v) => save.mutate(v === "on")}
+        testId="auto-continue"
+      />
+      <div className="text-[12px] text-secondary">回复中途断线时自动发一次 continue；这一轮又断了就不再发。</div>
+      {save.error && <div className="text-[12px] text-error">{errorText(save.error)}</div>}
+    </div>
+  );
+}
+
 const MINUTES = [1, 3, 5, 10].map((m) => ({ value: String(m), label: `${m} 分钟` }));
 /** 「关闭」 or how long a Session stays so, unseen, before its notification. */
 const DELAYS: { value: string; label: string }[] = [
@@ -495,6 +521,9 @@ function GeneralTab() {
           </Row>
           <Row label="缓存保活" testId="set-keep-alive">
             <KeepAliveField />
+          </Row>
+          <Row label="断线自动继续" testId="set-auto-continue">
+            <AutoContinueField />
           </Row>
         </>
       )}

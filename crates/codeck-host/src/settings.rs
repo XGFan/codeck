@@ -34,6 +34,9 @@ pub struct Settings {
     /// refreshes it (`keepalive.rs`); `None` = [`DEFAULT_KEEP_ALIVE_MINUTES`], `Some(0)` = off.
     #[serde(default)]
     pub keep_alive_minutes: Option<u32>,
+    /// 「设置 › 通用 › 断线自动继续」: a turn cut off mid-response is continued once (`connect`); `None` = on.
+    #[serde(default)]
+    pub auto_continue: Option<bool>,
     /// 「设置 › 通用」 的通知（`attention`，ADR-0019）.
     #[serde(default)]
     pub notify: NotifyFile,
@@ -50,6 +53,11 @@ impl Settings {
     pub fn keep_alive_minutes(&self) -> u32 {
         self.keep_alive_minutes
             .unwrap_or(DEFAULT_KEEP_ALIVE_MINUTES)
+    }
+
+    /// 「断线自动继续」.
+    pub fn auto_continue(&self) -> bool {
+        self.auto_continue.unwrap_or(true)
     }
 }
 
@@ -312,6 +320,7 @@ mod tests {
             }]),
             lan_access: true,
             keep_alive_minutes: Some(0),
+            auto_continue: Some(false),
             notify: NotifyFile {
                 waiting_minutes: Some(Delay::Off(Off::Off)),
                 done_minutes: Some(Delay::Minutes(0)),

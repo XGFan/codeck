@@ -17,6 +17,7 @@ type Probe = {
   barkTests: { server: string; deviceKey: string }[];
   barkTestError: string | null;
   keepAlive: number;
+  autoContinue: boolean;
   badge: number;
   keepAliveEvent(sessionId: string, active: boolean): void;
 };
@@ -155,4 +156,13 @@ test("设置里的缓存保活：默认 40 分钟，可关闭", async ({ page })
   await page.getByTestId("keep-alive-0").click();
   await expect(page.getByTestId("keep-alive-0")).toHaveAttribute("aria-checked", "true");
   expect(await probe(page, (p) => p.keepAlive)).toBe(0);
+});
+
+test("设置里的断线自动继续：默认开启，可关闭", async ({ page }) => {
+  await openApp(page);
+  await page.keyboard.press("Meta+,");
+  await expect(page.getByTestId("auto-continue-on")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("auto-continue-off").click();
+  await expect(page.getByTestId("auto-continue-off")).toHaveAttribute("aria-checked", "true");
+  expect(await probe(page, (p) => p.autoContinue)).toBe(false);
 });

@@ -146,6 +146,10 @@ export interface Api {
   keepAliveMinutes(): Promise<number>;
   /** Saves 「缓存保活」; returns what was saved. */
   setKeepAliveMinutes(minutes: number): Promise<number>;
+  /** 「断线自动继续」: a turn cut off mid-response is continued once. */
+  autoContinue(): Promise<boolean>;
+  /** Saves 「断线自动继续」; returns what was saved. */
+  setAutoContinue(on: boolean): Promise<boolean>;
   /** The Host starts (`active`) or ends refreshing a Session's prompt cache; `error` is why it failed. */
   onKeepAlive(cb: (e: { sessionId: string; active: boolean; error: string | null }) => void): Promise<Unlisten>;
   /** The Dock badge; 0 clears it. */

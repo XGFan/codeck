@@ -31,6 +31,8 @@ const THROTTLE: Duration = Duration::from_millis(100);
 /// How long a new attach waits for the ended connections of its Holder to go (ccrpc ends by itself once its
 /// Session did; one disconnected detaches once its stdin closes, and gets SIGTERM after five seconds).
 const ENDED_CONN_WAIT: Duration = Duration::from_secs(10);
+/// What the Host sends after a turn cut off mid-response ([`Entry::resume_cut_turn`]).
+const CONTINUE: &str = "continue";
 
 pub struct ConnectHub {
     inner: Mutex<Inner>,
@@ -48,6 +50,8 @@ pub struct ConnectHub {
     stopped: AtomicBool,
     /// Who wants a connection's event lines as they come (`observe`), by connection id.
     observers: Mutex<Vec<(String, std::sync::mpsc::Sender<Value>)>>,
+    /// 「设置 › 通用 › 断线自动继续」 (the Host sets it from its settings).
+    auto_continue: AtomicBool,
 }
 
 #[derive(Default)]
@@ -73,6 +77,41 @@ struct Entry {
     last_emit: Option<Instant>,
     /// A trailing emit is due.
     scheduled: bool,
+    /// The turn the Host's own `continue` started (its `prompt_id`; empty until ccrpc has answered that prompt).
+    continued: Option<String>,
+}
+
+impl Entry {
+    fn new(conn: &str) -> Self {
+        Entry {
+            state: ConnState::new(conn, None),
+            last_emit: None,
+            scheduled: false,
+            continued: None,
+        }
+    }
+
+    /// The Session settled after a turn cut off mid-response (`API Error: Connection lost mid-response…`; claude retries
+    /// no request that had begun to answer, unlike the other API errors): the Host continues it, once. Not when the
+    /// turn cut off is the one its own `continue` started, or may be (that prompt not answered yet).
+    fn resume_cut_turn(&mut self) -> bool {
+        let Some(t) = &self.state.last_turn else {
+            return false;
+        };
+        let cut = t["aborted"] != true
+            && t["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("mid-response"));
+        let ours = self
+            .continued
+            .as_deref()
+            .is_some_and(|p| p.is_empty() || t["prompt_id"] == p);
+        if !cut || ours || self.state.disconnected {
+            return false;
+        }
+        self.continued = Some(String::new());
+        true
+    }
 }
 
 struct Pending {
@@ -107,6 +146,7 @@ impl ConnectHub {
             keep: Mutex::default(),
             stopped: AtomicBool::new(false),
             observers: Mutex::default(),
+            auto_continue: AtomicBool::new(true),
         })
     }
 
@@ -144,11 +184,7 @@ impl ConnectHub {
         let e = inner
             .conns
             .entry(conn.to_string())
-            .or_insert_with(|| Entry {
-                state: ConnState::new(conn, None),
-                last_emit: None,
-                scheduled: false,
-            });
+            .or_insert_with(|| Entry::new(conn));
         if e.state.holder_id.is_none() {
             e.state.holder_id = holder_id;
         }
@@ -182,18 +218,22 @@ impl ConnectHub {
         let e = inner
             .conns
             .entry(conn.to_string())
-            .or_insert_with(|| Entry {
-                state: ConnState::new(conn, None),
-                last_emit: None,
-                scheduled: false,
-            });
-        if e.state.apply(&v) {
+            .or_insert_with(|| Entry::new(conn));
+        let changed = e.state.apply(&v);
+        let resume = v["type"] == "settled"
+            && !self.stopped()
+            && self.auto_continue.load(Ordering::Relaxed)
+            && e.resume_cut_turn();
+        if changed {
             self.changed(&mut inner, conn);
         }
         drop(inner);
         self.observers
             .lock()
             .retain(|(c, tx)| c != conn || tx.send(v.clone()).is_ok());
+        if resume {
+            self.send_continue(conn);
+        }
         // A failed Fork, or a `new` that never got a Session: ccrpc closes the Pane and exits, and the window that
         // did not start it has nothing to show.
         if (v["type"] == "fork" && !v["error"].is_null()) || v["type"] == "start_failed" {
@@ -202,6 +242,41 @@ impl ConnectHub {
             });
         }
         true
+    }
+
+    /// 「断线自动继续」 on or off.
+    pub(crate) fn set_auto_continue(&self, on: bool) {
+        self.auto_continue.store(on, Ordering::Relaxed);
+    }
+
+    /// Sends the Host's own `continue` to `conn` and keeps the turn it started. One that did not go (the Session got busy
+    /// meanwhile) leaves the next cut-off turn to be continued again.
+    fn send_continue(self: &Arc<Self>, conn: &str) {
+        let (hub, conn) = (self.clone(), conn.to_string());
+        std::thread::spawn(move || {
+            let prompt = json!({ "type": "prompt", "text": CONTINUE });
+            let r = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .map_err(internal)
+                .and_then(|rt| rt.block_on(hub.command(&conn, prompt)));
+            let started = match &r {
+                Ok(r) if r["success"] == true => {
+                    Some(r["data"]["prompt_id"].as_str().unwrap_or("").to_string())
+                }
+                Ok(r) => {
+                    tracing::warn!("{conn}: auto-continue not sent: {}", r["error"]);
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!("{conn}: auto-continue not sent: {}", e.message);
+                    None
+                }
+            };
+            if let Some(e) = hub.inner.lock().conns.get_mut(&conn) {
+                e.continued = started;
+            }
+        });
     }
 
     /// The response to a command the Host sent (`id` pending): handled here, true. Otherwise false.
@@ -955,6 +1030,100 @@ mod tests {
             e,
             HostEvent::ConnectState(s) if s.start_failed == Some(json!({ "code": "exited", "message": "claude 没有启动" }))
         )));
+    }
+
+    impl Fixture {
+        /// The turn the Host's own `continue` on c1 started, once it is known (`want`), at most five seconds on.
+        fn continued(&self, want: Option<&str>) -> Option<String> {
+            let read = || self.hub.inner.lock().conns["c1"].continued.clone();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while read().as_deref() != want && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            read()
+        }
+
+        /// The Host's `continue` went out: ccrpc answers it as `r` (`{success, data | error}`).
+        fn continue_sent(&self, r: Value) {
+            let (conn, cmd) = self.wrote();
+            assert_eq!(conn, "c1");
+            assert_eq!(cmd["type"], "prompt");
+            assert_eq!(cmd["text"], "continue");
+            let mut resp = json!({ "type": "response", "id": cmd["id"], "command": "prompt" });
+            resp.as_object_mut()
+                .unwrap()
+                .extend(r.as_object().unwrap().clone());
+            self.line(resp);
+        }
+    }
+
+    fn turn_end(prompt_id: &str, message: &str) -> Value {
+        json!({
+            "type": "turn_end", "prompt_id": prompt_id, "trigger": "prompt", "aborted": false, "last_text": null,
+            "error": { "kind": "server_error", "message": message },
+        })
+    }
+
+    const CUT: &str =
+        "API Error: Connection lost mid-response. The response above may be incomplete.";
+
+    #[test]
+    fn a_turn_cut_off_mid_response_is_continued_once() {
+        let f = fixture();
+        f.hub.register("c1", Some("H1".into()));
+        let settled = || f.line(json!({ "type": "settled", "background_tasks": [] }));
+        // Only once the Session settled: what claude had queued runs first.
+        f.line(turn_end("p1", CUT));
+        assert!(f.written.try_recv().is_err());
+        settled();
+        f.continue_sent(json!({ "success": true, "data": { "delivered_as": "prompt", "prompt_id": "p2", "uuid": "u2" } }));
+        assert_eq!(f.continued(Some("p2")).as_deref(), Some("p2"));
+        // The turn it started was cut off too: left to the user.
+        f.line(turn_end("p2", CUT));
+        settled();
+        assert_eq!(f.continued(Some("p2")).as_deref(), Some("p2"));
+        assert!(f.written.try_recv().is_err());
+        // A later turn of the user's cut off is continued again.
+        f.line(turn_end("p3", "API Error: Your computer went to sleep mid-response. The response above may be incomplete."));
+        settled();
+        f.continue_sent(json!({ "success": false, "error": { "code": "not_idle", "message": "当前状态为 busy" } }));
+        // That one did not go (the Session got busy): the next cut-off turn is continued.
+        assert_eq!(f.continued(None), None);
+        f.line(turn_end("p4", CUT));
+        settled();
+        f.continue_sent(json!({ "success": true, "data": { "prompt_id": "p5" } }));
+        assert_eq!(f.continued(Some("p5")).as_deref(), Some("p5"));
+    }
+
+    #[test]
+    fn other_errors_and_interrupted_turns_are_not_continued() {
+        let f = fixture();
+        f.hub.register("c1", Some("H1".into()));
+        let ends = [
+            // claude retried these itself, then gave up.
+            turn_end(
+                "p1",
+                "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment.",
+            ),
+            turn_end("p2", "API Error: Connection dropped (ECONNRESET)"),
+            json!({ "type": "turn_end", "prompt_id": "p3", "aborted": false, "error": null }),
+            json!({ "type": "turn_end", "prompt_id": "p4", "aborted": true, "error": { "kind": "server_error", "message": CUT } }),
+        ];
+        for end in ends {
+            f.line(end);
+            f.line(json!({ "type": "settled", "background_tasks": [] }));
+        }
+        // Turned off in the settings.
+        f.hub.set_auto_continue(false);
+        f.line(turn_end("p5", CUT));
+        f.line(json!({ "type": "settled", "background_tasks": [] }));
+        f.hub.set_auto_continue(true);
+        // A cut-off turn of a connection being disconnected.
+        f.line(turn_end("p6", CUT));
+        f.hub.mark_disconnected("c1");
+        f.line(json!({ "type": "settled", "background_tasks": [] }));
+        assert_eq!(f.hub.inner.lock().conns["c1"].continued, None);
+        assert!(f.written.try_recv().is_err());
     }
 
     #[test]

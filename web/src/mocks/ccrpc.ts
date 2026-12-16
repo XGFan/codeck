@@ -193,6 +193,8 @@ export interface CcrpcProbe {
   barkTestError: string | null;
   /** 「缓存保活」 as last saved (minutes, 0 = off). */
   keepAlive: number;
+  /** 「断线自动继续」 as last saved. */
+  autoContinue: boolean;
   /** The Host starts (`active`) or ends refreshing this Session's prompt cache. */
   keepAliveEvent: (sessionId: string, active: boolean, error?: string) => void;
   images: number;
@@ -288,6 +290,7 @@ const probe: CcrpcProbe = {
   barkTests: [],
   barkTestError: null,
   keepAlive: 40,
+  autoContinue: true,
   keepAliveEvent: (sessionId, active, error) => {
     if (active) refreshing.add(sessionId);
     else refreshing.delete(sessionId);
@@ -652,6 +655,8 @@ type CcrpcApi = Pick<
   | "testBark"
   | "keepAliveMinutes"
   | "setKeepAliveMinutes"
+  | "autoContinue"
+  | "setAutoContinue"
   | "onKeepAlive"
   | "onNotificationClick"
   | "onCcrpcLine"
@@ -892,6 +897,8 @@ export function createMockCcrpc(): CcrpcApi {
     },
     keepAliveMinutes: async () => probe.keepAlive,
     setKeepAliveMinutes: async (m) => (probe.keepAlive = m),
+    autoContinue: async () => probe.autoContinue,
+    setAutoContinue: async (on) => (probe.autoContinue = on),
     onKeepAlive: (cb) => subscribe(keepAliveCbs, cb),
     onCcrpcLine: (cb) => subscribe(lineCbs, cb),
     onCcrpcExit: (cb) => subscribe(exitCbs, cb),

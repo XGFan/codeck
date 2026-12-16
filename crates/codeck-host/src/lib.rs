@@ -202,6 +202,7 @@ impl Host {
         let ccrpc = ccrpc::CcrpcState::new(config.ccrpc_logs.clone(), config.images.clone());
         let connect = config.track_connect.then(|| {
             let hub = connect::ConnectHub::new(events.clone(), ccrpc.writer());
+            hub.set_auto_continue(settings::load().auto_continue());
             if config.keep_ls_watch {
                 ccrpc.keep_watching(hub.clone(), events.clone());
             }

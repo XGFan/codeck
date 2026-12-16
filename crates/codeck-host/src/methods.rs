@@ -63,6 +63,10 @@ macro_rules! for_each_method {
             local fn keep_alive_minutes() -> u32;
             /// Saves 「缓存保活」 (minutes, 0 = off); returns what was saved.
             local fn set_keep_alive_minutes(minutes: u32) -> u32;
+            /// 「断线自动继续」: a turn cut off mid-response is continued once.
+            local fn auto_continue() -> bool;
+            /// Saves 「断线自动继续」 and applies it at once; returns what was saved.
+            local fn set_auto_continue(on: bool) -> bool;
             /// Tells the Host which Session this caller looks at (`None`: none): the desktop window while in front, the
             /// iPhone's Session page while the app is (ADR-0019).
             remote fn set_viewing(session_id: Option<String>) -> ();

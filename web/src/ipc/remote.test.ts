@@ -45,6 +45,8 @@ describe("remote api", () => {
       "getPlanUsage",
       "keepAliveMinutes",
       "setKeepAliveMinutes",
+      "autoContinue",
+      "setAutoContinue",
       "attentionDone",
       "notifySettings",
       "setNotifySettings",

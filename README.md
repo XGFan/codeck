@@ -6,7 +6,7 @@
 
 - **搜索**：⌘K 同时查 Project、Session 和对话全文，点命中直接跳到那条消息。
 - **阅读**：每轮的执行过程折叠成一行，工具调用、diff、Subagent 按需展开；运行中的 Session 实时更新。
-- **Connect**：在应用里发提示词、作答审批与提问、回退、Fork，也可以新建 Session 或 Resume 已结束的。
+- **Connect**：在应用里发提示词、作答审批与提问、回退、Fork，也可以新建 Session 或 Resume 已结束的；回复中途断线时自动发一次 continue（可在设置里关闭）。
 - **通知**：Session 等待作答或已完成而你没去看时提醒，可以推送到 iPhone。
 - **统计**：订阅额度，以及按时间和模型汇总的用量与 Cost。
 - **iPhone**：经局域网浏览和 Connect Mac 或 Linux 上的 Session，见 [iPhone 与 Host](docs/iphone.md)。

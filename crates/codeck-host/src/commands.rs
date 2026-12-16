@@ -201,6 +201,31 @@ impl Host {
         .map_err(internal)?
     }
 
+    /// 「断线自动继续」.
+    pub async fn auto_continue(&self) -> CmdResult<bool> {
+        tokio::task::spawn_blocking(|| crate::settings::load().auto_continue())
+            .await
+            .map_err(internal)
+    }
+
+    /// Saves 「断线自动继续」 and applies it at once; returns what was saved.
+    pub async fn set_auto_continue(&self, on: bool) -> CmdResult<bool> {
+        let saved = tokio::task::spawn_blocking(move || {
+            crate::settings::update(|s| s.auto_continue = Some(on))
+                .map(|s| s.auto_continue())
+                .map_err(|e| AppError {
+                    code: ErrorCode::Internal,
+                    message: format!("保存设置失败：{e}"),
+                })
+        })
+        .await
+        .map_err(internal)??;
+        if let Some(hub) = &self.connect {
+            hub.set_auto_continue(saved);
+        }
+        Ok(saved)
+    }
+
     /// Saves the Projects in the sidebar (paths trimmed, empty and repeated ones dropped); returns what was saved.
     pub async fn set_sidebar_projects(
         &self,

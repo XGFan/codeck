@@ -275,6 +275,8 @@ export function createRemoteApi(target: string | RemoteTransport): RemoteApi {
     setBadge: async () => {},
     keepAliveMinutes: () => desktopOnly("缓存保活"),
     setKeepAliveMinutes: () => desktopOnly("缓存保活"),
+    autoContinue: () => desktopOnly("断线自动继续"),
+    setAutoContinue: () => desktopOnly("断线自动继续"),
     onKeepAlive: async () => () => {},
     onNotificationClick: async () => () => {},
     setViewing: async (sessionId) => void (await rpc("set_viewing", { sessionId })),

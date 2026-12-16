@@ -73,6 +73,8 @@ export function createRealApi(): Api {
     setBadge: (count) => getCurrentWindow().setBadgeCount(count > 0 ? count : undefined),
     keepAliveMinutes: commands.keepAliveMinutes,
     setKeepAliveMinutes: commands.setKeepAliveMinutes,
+    autoContinue: commands.autoContinue,
+    setAutoContinue: commands.setAutoContinue,
     onKeepAlive: (cb) => events.keepAliveEvent.listen(({ payload }) => cb(payload)),
     // The shell brings the window back (`notify::init` in lib.rs); the link says which Session to open.
     onNotificationClick: (cb) => events.notificationClickEvent.listen(({ payload }) => cb(payload.url)),

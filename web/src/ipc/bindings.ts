@@ -76,6 +76,10 @@ export const commands = {
 	keepAliveMinutes: () => __TAURI_INVOKE<number>("keep_alive_minutes"),
 	/**  Saves 「缓存保活」 (minutes, 0 = off); returns what was saved. */
 	setKeepAliveMinutes: (minutes: number) => __TAURI_INVOKE<number>("set_keep_alive_minutes", { minutes }),
+	/**  「断线自动继续」: a turn cut off mid-response is continued once. */
+	autoContinue: () => __TAURI_INVOKE<boolean>("auto_continue"),
+	/**  Saves 「断线自动继续」 and applies it at once; returns what was saved. */
+	setAutoContinue: (on: boolean) => __TAURI_INVOKE<boolean>("set_auto_continue", { on }),
 	/**
 	 *  Tells the Host which Session this caller looks at (`None`: none): the desktop window while in front, the
 	 *  iPhone's Session page while the app is (ADR-0019).
