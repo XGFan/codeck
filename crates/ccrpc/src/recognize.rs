@@ -999,6 +999,10 @@ const REWIND_CONFIRM_SUB_326: &str = "Restore to the point before you sent this 
 /// started with `-p`): only the conversation is offered.
 const REWIND_CONFIRM_SUB_CONVERSATION: &str =
     "Confirm you want to restore the conversation to the point before you sent this message:";
+/// The conversation-only confirmation subtitle recorded on 2.1.348 after resuming a print run.
+const REWIND_CONFIRM_SUB_CONVERSATION_348: &str =
+    "Restore the conversation to the point before you sent this message:";
+const REWIND_CONFIRM_FOOT: &str = "enter to confirm · esc to go back";
 /// The picker's last row: the conversation as it is.
 pub const REWIND_CURRENT: &str = "(current)";
 
@@ -1025,10 +1029,10 @@ impl RewindPicker {
     }
 }
 
-/// Row after the subtitle `sub` of a Rewind screen: the bottom-most `Rewind` title drawn right
+/// Row after a known subtitle of a Rewind screen: the bottom-most `Rewind` title drawn right
 /// under the dialog rule (`▔▔▔`), with no input box on the screen (a prompt or a reply quoting
 /// these words is not the screen).
-fn rewind_screen(lines: &[String], sub: &str) -> Option<usize> {
+fn rewind_screen(lines: &[String], subtitles: &[&str]) -> Option<usize> {
     if input_box(lines).is_some() {
         return None;
     }
@@ -1036,7 +1040,7 @@ fn rewind_screen(lines: &[String], sub: &str) -> Option<usize> {
         .rev()
         .find(|&i| lines[i].trim() == REWIND_TITLE && lines[i - 1].trim_start().starts_with('▔'))?;
     let s = (t + 1..lines.len()).find(|&i| !lines[i].trim().is_empty())?;
-    (lines[s].trim() == sub).then_some(s + 1)
+    subtitles.contains(&lines[s].trim()).then_some(s + 1)
 }
 
 /// `↑ 8 more` / `↓ 3 more`: (up, count).
@@ -1050,7 +1054,7 @@ fn more_marker(t: &str) -> Option<(bool, usize)> {
 }
 
 pub fn rewind_picker(lines: &[String]) -> Option<RewindPicker> {
-    let start = rewind_screen(lines, REWIND_PICKER_SUB)?;
+    let start = rewind_screen(lines, &[REWIND_PICKER_SUB])?;
     let foot = (start..lines.len()).find(|&i| hint_row(&lines[i]).ends_with(REWIND_PICKER_FOOT))?;
     let mut p = RewindPicker {
         rows: Vec::new(),
@@ -1087,7 +1091,7 @@ pub fn rewind_picker(lines: &[String]) -> Option<RewindPicker> {
 
 /// The Rewind confirm page (Enter on a picker row): the prompt quoted (at most its first rows,
 /// wrapped) and when it was sent, what happens to the code, the numbered options (a long menu
-/// scrolls: a `↓ 5.` row), and a warning when code would be restored.
+/// scrolls: a `↓ 5.` row), and any warnings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RewindConfirm {
     /// Quoted rows without `│ `, leaving out the `(5s ago)` row.
@@ -1116,10 +1120,26 @@ impl RewindConfirm {
     }
 }
 
+fn rewind_confirm_start(lines: &[String]) -> Option<usize> {
+    rewind_screen(
+        lines,
+        &[
+            REWIND_CONFIRM_SUB,
+            REWIND_CONFIRM_SUB_326,
+            REWIND_CONFIRM_SUB_CONVERSATION,
+            REWIND_CONFIRM_SUB_CONVERSATION_348,
+        ],
+    )
+}
+
+/// Identifies the frame even if the body cannot be safely parsed. This is enough to back out or
+/// keep a known Rewind dialog away from the analyzer, never enough to select an option.
+pub fn rewind_confirm_frame(lines: &[String]) -> bool {
+    rewind_confirm_start(lines).is_some()
+}
+
 pub fn rewind_confirm(lines: &[String]) -> Option<RewindConfirm> {
-    let start = rewind_screen(lines, REWIND_CONFIRM_SUB)
-        .or_else(|| rewind_screen(lines, REWIND_CONFIRM_SUB_326))
-        .or_else(|| rewind_screen(lines, REWIND_CONFIRM_SUB_CONVERSATION))?;
+    let start = rewind_confirm_start(lines)?;
     let mut c = RewindConfirm {
         quote: Vec::new(),
         ago: None,
@@ -1161,7 +1181,19 @@ pub fn rewind_confirm(lines: &[String]) -> Option<RewindConfirm> {
         Option(usize),
     }
     let mut para = Para::None;
-    for line in &lines[i..] {
+    let body = &lines[i..];
+    let end = body
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(0, |last| {
+            // The 2.1.348 key hint is optional, and only a footer when it ends the dialog.
+            if hint_row(&body[last]) == REWIND_CONFIRM_FOOT {
+                last
+            } else {
+                last + 1
+            }
+        });
+    for line in &body[..end] {
         let t = line.trim();
         if t.is_empty() {
             para = match para {
@@ -2328,6 +2360,57 @@ mod tests {
     }
 
     #[test]
+    fn rewind_confirm_accepts_the_348_footer_without_relaxing_body_checks() {
+        // PR #13's macOS report, with the standard top rule restored to the excerpt.
+        let mut lines = screen("rewind_confirm_348_footer.txt");
+        let page = rewind_confirm(&lines).unwrap();
+        assert_eq!(page.quote, ["third one"]);
+        assert_eq!(page.code.as_deref(), Some("The code will be unchanged."));
+        assert_eq!(page.warning, None);
+        assert_eq!(page.options[0], (1, "Restore conversation".into(), true));
+        assert!(rewind_confirm_frame(&lines));
+
+        let footer = lines
+            .iter()
+            .position(|l| hint_row(l) == REWIND_CONFIRM_FOOT)
+            .unwrap();
+        lines.insert(footer, "  An unfamiliar notice.".into());
+        assert!(rewind_confirm_frame(&lines));
+        assert!(rewind_confirm(&lines).is_none());
+    }
+
+    #[test]
+    fn rewind_confirm_reads_real_348_screens() {
+        // Confirmations captured with the official Linux CLI, a local mock model and disposable data.
+        for name in [
+            "rewind_confirm_348_no_changes.txt",
+            "rewind_confirm_348_no_history.txt",
+        ] {
+            let page = rewind_confirm(&screen(name)).unwrap();
+            assert_eq!(page.code.as_deref(), Some("The code will be unchanged."));
+            assert_eq!(page.options[0], (1, "Restore conversation".into(), true));
+            assert_eq!(page.options.len(), 4);
+            assert!(page.warning.is_none());
+        }
+        let page = rewind_confirm(&screen("rewind_confirm_348_code.txt")).unwrap();
+        assert_eq!(
+            page.code.as_deref(),
+            Some("The code will be restored -1 in synthetic.txt.")
+        );
+        assert_eq!(
+            page.options[0],
+            (1, "Restore code and conversation".into(), true)
+        );
+        assert_eq!(page.options.len(), 6);
+        assert!(
+            page.warning
+                .as_deref()
+                .unwrap()
+                .ends_with("Bash changes to other files are not undone.")
+        );
+    }
+
+    #[test]
     fn rewind_confirm_with_code_and_scrolled_menu() {
         let c = rewind_confirm(&screen("rewind_confirm_code.txt")).unwrap();
         assert_eq!(c.quote, ["MOCK-WRITE /tmp/proj/w2.txt code-only"]);
@@ -2381,6 +2464,8 @@ mod tests {
             ))
         );
         assert!(!original.same_page(&page));
+        lines.extend(["", "  Enter to confirm · Esc to go back", ""].map(String::from));
+        assert!(page.same_page(&rewind_confirm(&lines).unwrap()));
         // Changing even the first warning must invalidate an outstanding answer.
         let first = lines.iter_mut().find(|l| l.contains("⚠ Restored")).unwrap();
         *first = "   ⚠ Changed.".into();
@@ -2511,6 +2596,7 @@ mod tests {
         // The words quoted in the conversation, with the input box below: not the screen.
         let mut lines = screen("rewind_confirm_code.txt");
         lines.extend(screen("rewind_restored.txt").into_iter().skip(43));
+        assert!(!rewind_confirm_frame(&lines));
         assert!(rewind_confirm(&lines).is_none());
         // Without the dialog rule above the title: not the screen.
         let mut lines = screen("rewind_picker_middle.txt");
