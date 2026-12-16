@@ -492,11 +492,9 @@ impl Engine {
         }
         // The plugin saw it submitted, normally before it reached the transcript.
         let hook_prompt = |e: &Engine| {
-            e.hook_prompts
-                .iter()
-                .rev()
-                .find(|(seq, _, t)| *seq > hook_before && typed.hook_matches(t))
-                .map(|(_, p, _)| p.clone())
+            typed
+                .hook_prompt_id(hook_before, &e.hook_prompts)
+                .map(str::to_string)
         };
         if hook_prompt(self).is_none() {
             self.wait_after_keys(Duration::from_secs(1), |e| hook_prompt(e).is_some());

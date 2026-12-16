@@ -268,6 +268,31 @@ impl Typed {
             ends_with_text(reported, &self.text)
         }
     }
+
+    /// Only after the transcript confirmed delivery: break ties between matching hooks by
+    /// image count. Attachments exclude path references, so never require a count to match.
+    pub(super) fn hook_prompt_id<'a>(
+        &self,
+        after: u64,
+        prompts: &'a VecDeque<HookPrompt>,
+    ) -> Option<&'a str> {
+        let mut matching = prompts
+            .iter()
+            .rev()
+            .take_while(|(seq, ..)| *seq > after)
+            .filter(|(_, _, text, _)| self.hook_matches(text));
+        let (_, newest, _, images) = matching.next()?;
+        if self.images > 0
+            && images.is_some_and(|n| n != self.images)
+            && let Some((_, id, ..)) = matching.find(|(_, _, text, n)| {
+                // Don't promote an older suffix match with unrelated leading text.
+                *n == Some(self.images) && (self.parts || parts_match(text, &self.text, None))
+            })
+        {
+            return Some(id);
+        }
+        Some(newest)
+    }
 }
 
 impl Marks {
@@ -1020,7 +1045,8 @@ impl Engine {
                     self.set_task_status(&id, &status);
                 }
                 self.hook_seq += 1;
-                self.hook_prompts.push_back((self.hook_seq, pid, text));
+                self.hook_prompts
+                    .push_back((self.hook_seq, pid, text, hook::prompt_images(i)));
                 if self.hook_prompts.len() > 64 {
                     self.hook_prompts.pop_front();
                 }
@@ -1985,6 +2011,46 @@ mod tests {
                 None => rpc::Part::Image("/tmp/x.png".into()),
             })
             .collect()
+    }
+
+    #[test]
+    fn prompt_attachments_only_break_ties_after_transcript_confirmation() {
+        let mut hooks = VecDeque::from([
+            (1, "one".into(), "[Image #1] look".into(), Some(1)),
+            (2, "two".into(), "[Image #2][Image #3] look".into(), Some(2)),
+            (3, "other".into(), "[Image #4] skip".into(), Some(1)),
+        ]);
+        let single = Typed::parts(&parts(&[None, Some("look")]));
+        assert_eq!(single.hook_prompt_id(0, &hooks), Some("one"));
+        assert_eq!(
+            Typed::plain("look".into(), 1).hook_prompt_id(0, &hooks),
+            Some("one")
+        );
+        // A single candidate still wins even with a different count; no stale hook is used.
+        assert_eq!(single.hook_prompt_id(1, &hooks), Some("two"));
+        assert_eq!(single.hook_prompt_id(2, &hooks), None);
+        let suffix = VecDeque::from([
+            (1, "old".into(), "[Image #1] take a look".into(), Some(1)),
+            (2, "new".into(), "look".into(), Some(0)),
+        ]);
+        assert_eq!(
+            Typed::plain("look".into(), 1).hook_prompt_id(0, &suffix),
+            Some("new")
+        );
+        // Neither plain text nor an older plugin needs attachment metadata.
+        assert_eq!(
+            Typed::plain("look".into(), 0).hook_prompt_id(0, &hooks),
+            Some("two")
+        );
+        hooks.push_back((4, "legacy".into(), "look".into(), None));
+        assert_eq!(single.hook_prompt_id(0, &hooks), Some("legacy"));
+        let mut marks = Marks::default();
+        marks.prompt("u".into(), "[Image #1] look".into(), 0);
+        assert_eq!(
+            marks.typed_after(0, &single),
+            None,
+            "a hook can't supply the image"
+        );
     }
 
     #[test]

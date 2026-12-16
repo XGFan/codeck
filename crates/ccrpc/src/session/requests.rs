@@ -252,8 +252,8 @@ impl HookRequest {
     }
 }
 
-/// A prompt the plugin saw submitted: `(sequence, prompt_id, text)`.
-pub(super) type HookPrompt = (u64, String, String);
+/// A prompt the plugin saw submitted: `(sequence, prompt_id, text, attached image count)`.
+pub(super) type HookPrompt = (u64, String, String, Option<usize>);
 
 impl Engine {
     /// A permission request (or AskUserQuestion) from the plugin. Held for the caller only when

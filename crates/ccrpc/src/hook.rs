@@ -343,6 +343,44 @@ pub fn run_hook(args: &[String]) {
     }
 }
 
+/// UserPromptSubmit (2.1.348+): keep only attachment types on the socket and in HookMsg,
+/// never saved image paths. An unrecognized entry makes the whole count unknown.
+fn keep_attachment_types(input: &mut Value) {
+    if input["hook_event_name"] != "UserPromptSubmit" || input.get("attachments").is_none() {
+        return;
+    }
+    if prompt_images(input).is_none() {
+        input["attachments"] = Value::Null;
+    } else if let Some(items) = input["attachments"].as_array_mut() {
+        for fields in items.iter_mut().filter_map(Value::as_object_mut) {
+            fields.retain(|key, _| key == "type");
+        }
+    }
+}
+
+pub(crate) fn prompt_images(input: &Value) -> Option<usize> {
+    let mut images = 0;
+    for item in input["attachments"].as_array()? {
+        if ["media_type", "file_path"]
+            .into_iter()
+            .any(|k| item.get(k).is_some_and(|v| !v.is_string()))
+        {
+            return None;
+        }
+        match item["type"].as_str()? {
+            "image" => images += 1,
+            "document" => (),
+            _ => return None,
+        }
+    }
+    Some(images)
+}
+
+fn encode_msg(mut input: Value) -> Option<String> {
+    keep_attachment_types(&mut input);
+    serde_json::to_string(&json!({"v": HOOK_PROTOCOL, "input": input})).ok()
+}
+
 /// Sends the event to the listening ccrpc; for a PermissionRequest waits for its reply and
 /// returns the hook output to print (none when ccrpc passes or goes away).
 fn forward(sock: &Path, event: &str, input: Value) -> Option<String> {
@@ -351,7 +389,7 @@ fn forward(sock: &Path, event: &str, input: Value) -> Option<String> {
         return None;
     }
     let mut s = UnixStream::connect(sock).ok()?;
-    let line = serde_json::to_string(&json!({"v": HOOK_PROTOCOL, "input": input})).ok()?;
+    let line = encode_msg(input)?;
     s.write_all(line.as_bytes()).ok()?;
     s.write_all(b"\n").ok()?;
     if event != "PermissionRequest" {
@@ -617,11 +655,18 @@ fn read_msg(s: &mut UnixStream) -> Option<Value> {
             Err(_) => return None,
         }
     }
-    let v: Value = serde_json::from_slice(&buf).ok()?;
+    decode_msg(&buf)
+}
+
+fn decode_msg(buf: &[u8]) -> Option<Value> {
+    let mut v: Value = serde_json::from_slice(buf).ok()?;
     if v["v"].as_u64() != Some(HOOK_PROTOCOL as u64) {
         return None;
     }
-    Some(v["input"].clone())
+    // Older plugins forward the original attachments verbatim.
+    let mut input = v.get_mut("input")?.take();
+    keep_attachment_types(&mut input);
+    Some(input)
 }
 
 #[cfg(test)]
@@ -840,6 +885,46 @@ mod tests {
         let link = d.path().join("link");
         std::os::unix::fs::symlink(d.path(), &link).unwrap();
         assert!(!dir_is_private(&link), "a symlink is not the directory");
+    }
+
+    #[test]
+    fn prompt_attachments_only_send_types_even_with_an_older_peer() {
+        let input = json!({"hook_event_name": "UserPromptSubmit", "prompt": "see @note", "attachments": [
+            {"type": "image", "media_type": "image/png", "file_path": "/not-a-real-path/x"},
+            {"type": "document", "media_type": "application/pdf"},
+            {"type": "image"},
+        ]});
+        let expected = json!({"hook_event_name": "UserPromptSubmit", "prompt": "see @note", "attachments": [
+            {"type": "image"}, {"type": "document"}, {"type": "image"},
+        ]});
+        // What an older ccrpc would see on the wire.
+        let msg: Value = serde_json::from_str(&encode_msg(input.clone()).unwrap()).unwrap();
+        assert_eq!(msg["input"], expected);
+        // An older plugin sends the original metadata. Don't keep it in HookMsg either.
+        let old = json!({"v": HOOK_PROTOCOL, "input": input}).to_string();
+        let received = decode_msg(old.as_bytes()).unwrap();
+        assert_eq!(received, expected);
+        assert_eq!(prompt_images(&received), Some(2));
+    }
+
+    #[test]
+    fn prompt_attachments_are_optional_and_never_partially_counted() {
+        assert_eq!(prompt_images(&json!({"prompt": "@image.png"})), None);
+        assert_eq!(prompt_images(&json!({"attachments": []})), Some(0));
+        for invalid in [
+            Value::Null,
+            json!({"type": "image"}),
+            json!([{"type": "image"}, null]),
+            json!([{"type": "image"}, {"file_path": "private"}]),
+            json!([{"type": "image"}, {"type": "other"}]),
+            json!([{"type": "image", "file_path": ["private"]}]),
+            json!([{"type": "image", "media_type": 1}]),
+        ] {
+            let mut input = json!({"hook_event_name": "UserPromptSubmit", "attachments": invalid});
+            keep_attachment_types(&mut input);
+            assert_eq!(prompt_images(&input), None);
+            assert!(!input.to_string().contains("private"));
+        }
     }
 
     /// A hook event reaches the server; a PermissionRequest gets the server's reply, and its
