@@ -1546,7 +1546,11 @@ impl Engine {
 
     pub fn execute(&mut self, c: &Command) -> CmdResult {
         let res = match c {
-            Command::Prompt { input, if_busy } => self.prompt_cmd(input, *if_busy),
+            Command::Prompt {
+                input,
+                if_busy,
+                keep_draft,
+            } => self.prompt_cmd(input, *if_busy, *keep_draft),
             Command::SetMode { mode } => self.set_mode(*mode),
             Command::GetTasks => Ok(json!({"tasks": self.tasks()})),
             Command::StopTask { task_id } => self.stop_task(task_id),

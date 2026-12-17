@@ -598,6 +598,7 @@
         "unsupported",
         "unrecognized_screen",
         "input_not_empty",
+        "has_draft",
         "delivered",
         "compact_failed",
         "timeout",
@@ -971,6 +972,11 @@
               "steer"
             ],
             "description": "Session 忙时怎么办（执行时判定，缺省报 not_idle）：steer 在 busy 时按 steer 发出；waiting（对话框盖住输入框）时报 not_idle，message 为「有请求在等作答」。"
+          },
+          "keep_draft": {
+            "type": "boolean",
+            "default": false,
+            "description": "为 true 时，发送前输入框里有未发送的内容就不按任何键，报 has_draft；读不出输入框（/btw 面板开着、屏幕认不出）时照常报错，同样不按任何键。if_busy 为 steer 走插话路径时不受影响。"
           }
         },
         "required": [
