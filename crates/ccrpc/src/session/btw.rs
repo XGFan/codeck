@@ -128,11 +128,16 @@ impl Engine {
     }
 
     /// Types a `/btw`, confirmed by its panel: nothing of it reaches the transcript.
-    pub(super) fn send_btw(&mut self, clean: &str, images: &[String]) -> CmdResult {
+    pub(super) fn send_btw(
+        &mut self,
+        clean: &str,
+        images: &[String],
+        keep_draft: bool,
+    ) -> CmdResult {
         if !images.is_empty() {
             return err("bad_request", "以 / 开头的提示词不能带图片");
         }
-        self.clear_input()?;
+        self.prepare_input(keep_draft)?;
         self.paste_and_submit(clean)?;
         let shown = self.wait_screen(Duration::from_secs(5), |_, s| {
             recognize::btw_panel(&s.lines).map(|_| ())

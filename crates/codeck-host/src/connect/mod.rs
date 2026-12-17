@@ -72,13 +72,24 @@ struct Inner {
     gone: HashSet<String>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum Continued {
+    /// Sent, awaiting ccrpc's response: any turn ending meanwhile may be the one it started.
+    Sending { cut: Value },
+    /// The `prompt_id` of the turn it started.
+    Turn(String),
+    /// ccrpc answered without a `prompt_id` (queued, or the hook arrived late): the first turn
+    /// ending after the cut-off one is taken as the one it started.
+    Unbound { cut: Value },
+}
+
 struct Entry {
     state: ConnState,
     last_emit: Option<Instant>,
     /// A trailing emit is due.
     scheduled: bool,
-    /// The turn the Host's own `continue` started (its `prompt_id`; empty until ccrpc has answered that prompt).
-    continued: Option<String>,
+    /// The turn the Host's own `continue` started.
+    continued: Option<Continued>,
 }
 
 impl Entry {
@@ -91,9 +102,19 @@ impl Entry {
         }
     }
 
+    /// Binds an unbound `continue` to the first turn that ends after the cut-off one.
+    fn bind_continued(&mut self, prompt_id: &Value) {
+        if let Some(Continued::Unbound { cut }) = &self.continued
+            && let Some(id) = prompt_id.as_str().filter(|s| !s.is_empty())
+            && prompt_id != cut
+        {
+            self.continued = Some(Continued::Turn(id.to_string()));
+        }
+    }
+
     /// The Session settled after a turn cut off mid-response (`API Error: Connection lost mid-response…`; claude retries
     /// no request that had begun to answer, unlike the other API errors): the Host continues it, once. Not when the
-    /// turn cut off is the one its own `continue` started, or may be (that prompt not answered yet).
+    /// turn cut off is the one its own `continue` started, or may be (that prompt not answered yet or unbound).
     fn resume_cut_turn(&mut self) -> bool {
         let Some(t) = &self.state.last_turn else {
             return false;
@@ -102,14 +123,17 @@ impl Entry {
             && t["error"]["message"]
                 .as_str()
                 .is_some_and(|m| m.contains("mid-response"));
-        let ours = self
-            .continued
-            .as_deref()
-            .is_some_and(|p| p.is_empty() || t["prompt_id"] == p);
+        let ours = match &self.continued {
+            None => false,
+            Some(Continued::Sending { .. } | Continued::Unbound { .. }) => true,
+            Some(Continued::Turn(p)) => t["prompt_id"] == p.as_str(),
+        };
         if !cut || ours || self.state.disconnected {
             return false;
         }
-        self.continued = Some(String::new());
+        self.continued = Some(Continued::Sending {
+            cut: t["prompt_id"].clone(),
+        });
         true
     }
 }
@@ -220,6 +244,9 @@ impl ConnectHub {
             .entry(conn.to_string())
             .or_insert_with(|| Entry::new(conn));
         let changed = e.state.apply(&v);
+        if v["type"] == "turn_end" {
+            e.bind_continued(&v["prompt_id"]);
+        }
         let resume = v["type"] == "settled"
             && !self.stopped()
             && self.auto_continue.load(Ordering::Relaxed)
@@ -250,31 +277,47 @@ impl ConnectHub {
     }
 
     /// Sends the Host's own `continue` to `conn` and keeps the turn it started. One that did not go (the Session got busy
-    /// meanwhile) leaves the next cut-off turn to be continued again.
+    /// meanwhile, or the input box held a draft) leaves the next cut-off turn to be continued again.
     fn send_continue(self: &Arc<Self>, conn: &str) {
         let (hub, conn) = (self.clone(), conn.to_string());
         std::thread::spawn(move || {
-            let prompt = json!({ "type": "prompt", "text": CONTINUE });
+            enum Outcome {
+                Turn(String),
+                Unbound,
+                Failed,
+            }
+            let prompt = json!({ "type": "prompt", "text": CONTINUE, "keep_draft": true });
             let r = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
                 .build()
                 .map_err(internal)
                 .and_then(|rt| rt.block_on(hub.command(&conn, prompt)));
-            let started = match &r {
+            let outcome = match &r {
                 Ok(r) if r["success"] == true => {
-                    Some(r["data"]["prompt_id"].as_str().unwrap_or("").to_string())
+                    match r["data"]["prompt_id"].as_str().filter(|s| !s.is_empty()) {
+                        Some(id) => Outcome::Turn(id.to_string()),
+                        None => Outcome::Unbound,
+                    }
                 }
                 Ok(r) => {
                     tracing::warn!("{conn}: auto-continue not sent: {}", r["error"]);
-                    None
+                    Outcome::Failed
                 }
                 Err(e) => {
                     tracing::warn!("{conn}: auto-continue not sent: {}", e.message);
-                    None
+                    Outcome::Failed
                 }
             };
             if let Some(e) = hub.inner.lock().conns.get_mut(&conn) {
-                e.continued = started;
+                match outcome {
+                    Outcome::Turn(id) => e.continued = Some(Continued::Turn(id)),
+                    Outcome::Unbound => {
+                        if let Some(Continued::Sending { cut }) = &e.continued {
+                            e.continued = Some(Continued::Unbound { cut: cut.clone() });
+                        }
+                    }
+                    Outcome::Failed => e.continued = None,
+                }
             }
         });
     }
@@ -1034,10 +1077,10 @@ mod tests {
 
     impl Fixture {
         /// The turn the Host's own `continue` on c1 started, once it is known (`want`), at most five seconds on.
-        fn continued(&self, want: Option<&str>) -> Option<String> {
+        fn continued(&self, want: Option<&Continued>) -> Option<Continued> {
             let read = || self.hub.inner.lock().conns["c1"].continued.clone();
             let deadline = Instant::now() + Duration::from_secs(5);
-            while read().as_deref() != want && Instant::now() < deadline {
+            while read().as_ref() != want && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
             read()
@@ -1049,6 +1092,7 @@ mod tests {
             assert_eq!(conn, "c1");
             assert_eq!(cmd["type"], "prompt");
             assert_eq!(cmd["text"], "continue");
+            assert_eq!(cmd["keep_draft"], true);
             let mut resp = json!({ "type": "response", "id": cmd["id"], "command": "prompt" });
             resp.as_object_mut()
                 .unwrap()
@@ -1077,11 +1121,12 @@ mod tests {
         assert!(f.written.try_recv().is_err());
         settled();
         f.continue_sent(json!({ "success": true, "data": { "delivered_as": "prompt", "prompt_id": "p2", "uuid": "u2" } }));
-        assert_eq!(f.continued(Some("p2")).as_deref(), Some("p2"));
+        let p2 = Continued::Turn("p2".into());
+        assert_eq!(f.continued(Some(&p2)), Some(p2.clone()));
         // The turn it started was cut off too: left to the user.
         f.line(turn_end("p2", CUT));
         settled();
-        assert_eq!(f.continued(Some("p2")).as_deref(), Some("p2"));
+        assert_eq!(f.continued(Some(&p2)), Some(p2));
         assert!(f.written.try_recv().is_err());
         // A later turn of the user's cut off is continued again.
         f.line(turn_end("p3", "API Error: Your computer went to sleep mid-response. The response above may be incomplete."));
@@ -1092,7 +1137,85 @@ mod tests {
         f.line(turn_end("p4", CUT));
         settled();
         f.continue_sent(json!({ "success": true, "data": { "prompt_id": "p5" } }));
-        assert_eq!(f.continued(Some("p5")).as_deref(), Some("p5"));
+        let p5 = Continued::Turn("p5".into());
+        assert_eq!(f.continued(Some(&p5)), Some(p5));
+    }
+
+    #[test]
+    fn continue_without_prompt_id_binds_to_the_next_turn_and_does_not_block_later_ones() {
+        let f = fixture();
+        f.hub.register("c1", Some("H1".into()));
+        let settled = || f.line(json!({ "type": "settled", "background_tasks": [] }));
+
+        // Queued / late hook: ccrpc returns prompt_id: null.
+        f.line(turn_end("p1", CUT));
+        settled();
+        f.continue_sent(json!({ "success": true, "data": { "delivered_as": "queued", "prompt_id": null, "uuid": null } }));
+        let unbound = Continued::Unbound { cut: json!("p1") };
+        assert_eq!(f.continued(Some(&unbound)), Some(unbound));
+
+        // The continued turn itself is cut off: binds to p2 and is not continued again.
+        f.line(turn_end("p2", CUT));
+        let p2 = Continued::Turn("p2".into());
+        assert_eq!(f.continued(Some(&p2)), Some(p2.clone()));
+        settled();
+        assert_eq!(f.continued(Some(&p2)), Some(p2));
+        assert!(f.written.try_recv().is_err());
+
+        // A later independent turn cut off is continued once.
+        f.line(turn_end("p3", CUT));
+        settled();
+        f.continue_sent(json!({ "success": true, "data": { "delivered_as": "prompt", "prompt_id": null, "uuid": "u4" } }));
+        let unbound_p3 = Continued::Unbound { cut: json!("p3") };
+        assert_eq!(f.continued(Some(&unbound_p3)), Some(unbound_p3));
+
+        // The continued turn ends normally: binds to p4 so a later independent turn can be continued.
+        f.line(json!({ "type": "turn_end", "prompt_id": "p4", "aborted": false, "error": null }));
+        let p4 = Continued::Turn("p4".into());
+        assert_eq!(f.continued(Some(&p4)), Some(p4));
+        settled();
+        assert!(f.written.try_recv().is_err());
+
+        f.line(turn_end("p5", CUT));
+        settled();
+        f.continue_sent(json!({ "success": true, "data": { "delivered_as": "prompt", "prompt_id": "p6", "uuid": "u6" } }));
+        let p6 = Continued::Turn("p6".into());
+        assert_eq!(f.continued(Some(&p6)), Some(p6));
+
+        // When turn_end keeps having prompt_id: null, it stays Unbound rather than looping.
+        f.line(turn_end("p7", CUT));
+        settled();
+        f.continue_sent(json!({ "success": true, "data": { "delivered_as": "prompt", "prompt_id": null, "uuid": "u8" } }));
+        let unbound_p7 = Continued::Unbound { cut: json!("p7") };
+        assert_eq!(f.continued(Some(&unbound_p7)), Some(unbound_p7.clone()));
+        f.line(json!({
+            "type": "turn_end", "prompt_id": null, "trigger": "prompt", "aborted": false, "last_text": null,
+            "error": { "kind": "server_error", "message": CUT },
+        }));
+        settled();
+        assert_eq!(f.continued(Some(&unbound_p7)), Some(unbound_p7));
+        assert!(f.written.try_recv().is_err());
+    }
+
+    #[test]
+    fn continue_refused_for_draft_resets_so_a_later_cut_turn_can_continue() {
+        let f = fixture();
+        f.hub.register("c1", Some("H1".into()));
+        let settled = || f.line(json!({ "type": "settled", "background_tasks": [] }));
+
+        f.line(turn_end("p1", CUT));
+        settled();
+        f.continue_sent(json!({
+            "success": false,
+            "error": { "code": "has_draft", "message": "输入框里有未发送的内容" }
+        }));
+        assert_eq!(f.continued(None), None);
+
+        f.line(turn_end("p2", CUT));
+        settled();
+        f.continue_sent(json!({ "success": true, "data": { "delivered_as": "prompt", "prompt_id": "p3", "uuid": "u3" } }));
+        let p3 = Continued::Turn("p3".into());
+        assert_eq!(f.continued(Some(&p3)), Some(p3));
     }
 
     #[test]

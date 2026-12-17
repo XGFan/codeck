@@ -98,6 +98,7 @@ pub enum Command {
     Prompt {
         input: Input,
         if_busy: Option<IfBusy>,
+        keep_draft: bool,
     },
     Steer {
         input: Input,
@@ -605,6 +606,7 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                     _ => return Err("prompt 的 if_busy 只能是 steer".into()),
                 }),
             },
+            keep_draft: opt_bool(obj, kind, "keep_draft")?,
         }),
         "set_mode" => {
             let m = req_text(obj, kind, "mode")?;
@@ -1017,6 +1019,7 @@ mod tests {
             Command::Prompt {
                 input: want.clone(),
                 if_busy: None,
+                keep_draft: false,
             }
         );
         assert_eq!(want.typed_text(), "AAA ");
@@ -1043,6 +1046,7 @@ mod tests {
                     images: vec!["a.png".into()]
                 },
                 if_busy: None,
+                keep_draft: false,
             }
         );
         // Not both forms, at least one item, each item exactly one of text / image.
@@ -1072,6 +1076,7 @@ mod tests {
                 command: Command::Prompt {
                     input: Input::text("hi"),
                     if_busy: None,
+                    keep_draft: false,
                 },
             }
         );
@@ -1081,11 +1086,29 @@ mod tests {
                 Command::Prompt {
                     input: Input::text("hi"),
                     if_busy: want,
+                    keep_draft: false,
                 }
             );
         }
         for v in ["\"queue\"", "\"follow_up\"", "1", "true"] {
             let line = format!(r#"{{"type":"prompt","text":"hi","if_busy":{v}}}"#);
+            assert_eq!(err(&line).code, "bad_request", "{line}");
+        }
+        for (v, want) in [("true", true), ("false", false), ("null", false)] {
+            assert_eq!(
+                parse(&format!(
+                    r#"{{"type":"prompt","text":"hi","keep_draft":{v}}}"#
+                ))
+                .command,
+                Command::Prompt {
+                    input: Input::text("hi"),
+                    if_busy: None,
+                    keep_draft: want,
+                }
+            );
+        }
+        for v in ["\"true\"", "1", "[]"] {
+            let line = format!(r#"{{"type":"prompt","text":"hi","keep_draft":{v}}}"#);
             assert_eq!(err(&line).code, "bad_request", "{line}");
         }
         assert_eq!(

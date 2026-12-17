@@ -218,6 +218,18 @@ impl Engine {
         err("input_not_empty", "输入框清不空")
     }
 
+    /// Ensures the prompt input box is empty before typing: when `keep_draft` is set, refuses
+    /// without pressing any key if anything is in the box; otherwise clears it.
+    pub(super) fn prepare_input(&mut self, keep_draft: bool) -> std::result::Result<(), CmdErr> {
+        if keep_draft {
+            if !self.input_box_now()?.is_empty() {
+                return err("has_draft", "输入框里有未发送的内容");
+            }
+            return Ok(());
+        }
+        self.clear_input()
+    }
+
     /// Pastes `clean` and presses Enter, checking before each step that the input box (not a
     /// dialog) has the screen, so Enter cannot answer a dialog.
     pub(super) fn paste_and_submit(&mut self, clean: &str) -> std::result::Result<(), CmdErr> {
@@ -260,7 +272,7 @@ impl Engine {
     }
 
     pub(super) fn send_prompt(&mut self, text: &str) -> CmdResult {
-        self.send_prompt_with(text, &[])
+        self.send_prompt_with(text, &[], false)
     }
 
     /// Image paths made absolute (Claude Code resolves a relative one against its own cwd); each
@@ -353,12 +365,12 @@ impl Engine {
     }
 
     /// `prompt`: `text` after `images`, or `parts` in order.
-    pub(super) fn send_input(&mut self, input: &rpc::Input) -> CmdResult {
+    pub(super) fn send_input(&mut self, input: &rpc::Input, keep_draft: bool) -> CmdResult {
         match input {
-            rpc::Input::Text { text, images } => self.send_prompt_with(text, images),
+            rpc::Input::Text { text, images } => self.send_prompt_with(text, images, keep_draft),
             rpc::Input::Parts(_) => match Self::checked_input(input)? {
-                rpc::Input::Parts(parts) => self.send_parts(&parts),
-                rpc::Input::Text { text, .. } => self.send_prompt_with(&text, &[]),
+                rpc::Input::Parts(parts) => self.send_parts(&parts, keep_draft),
+                rpc::Input::Text { text, .. } => self.send_prompt_with(&text, &[], keep_draft),
             },
         }
     }
@@ -377,7 +389,12 @@ impl Engine {
         )
     }
 
-    pub(super) fn send_prompt_with(&mut self, text: &str, images: &[String]) -> CmdResult {
+    pub(super) fn send_prompt_with(
+        &mut self,
+        text: &str,
+        images: &[String],
+        keep_draft: bool,
+    ) -> CmdResult {
         self.require_prompt_ready()?;
         let clean = Self::clean_text(text)?;
         // A `!` command (`!` first, as in the TUI): run in its shell mode, the output going to
@@ -386,14 +403,14 @@ impl Engine {
             if !images.is_empty() {
                 return err("bad_request", "! 命令不能带图片");
             }
-            return self.send_bang(cmd.trim());
+            return self.send_bang(cmd.trim(), keep_draft);
         }
         if btw::is_btw(&clean) {
-            return self.send_btw(&clean, images);
+            return self.send_btw(&clean, images, keep_draft);
         }
         let paths = Self::image_paths(images)?;
+        self.prepare_input(keep_draft)?;
         self.pending_images = Some(paths.clone());
-        self.clear_input()?;
         self.paste_images(&paths)?;
         let before = self.marks.seq;
         let hook_before = self.hook_seq;
@@ -409,10 +426,10 @@ impl Engine {
     }
 
     /// Checked `parts` with images, pasted one by one, then Enter.
-    fn send_parts(&mut self, parts: &[rpc::Part]) -> CmdResult {
+    fn send_parts(&mut self, parts: &[rpc::Part], keep_draft: bool) -> CmdResult {
         self.require_prompt_ready()?;
+        self.prepare_input(keep_draft)?;
         self.pending_images = Some(Self::part_images(parts));
-        self.clear_input()?;
         let before = self.marks.seq;
         let hook_before = self.hook_seq;
         self.paste_parts(parts)?;
@@ -533,11 +550,11 @@ impl Engine {
     /// Runs `! cmd` as the TUI does: pasted, the leading `!` switches the input box to shell mode;
     /// checked there, then Enter. Done once the transcript has its `<bash-input>` record (no
     /// UserPromptSubmit comes, so no prompt id).
-    fn send_bang(&mut self, cmd: &str) -> CmdResult {
+    fn send_bang(&mut self, cmd: &str, keep_draft: bool) -> CmdResult {
         if cmd.is_empty() || cmd.contains('\n') {
             return err("bad_request", "! 命令必须是非空的一行");
         }
-        self.clear_input()?;
+        self.prepare_input(keep_draft)?;
         let before = self.marks.seq;
         self.paste(&format!("!{cmd}"))?;
         // In shell mode, holding just this command (a long one may wrap: whitespace aside).
@@ -641,11 +658,12 @@ impl Engine {
         &mut self,
         input: &rpc::Input,
         if_busy: Option<rpc::IfBusy>,
+        keep_draft: bool,
     ) -> CmdResult {
         match (if_busy, &self.state) {
             (Some(rpc::IfBusy::Steer), State::Busy) => self.steer_input(input),
             (Some(rpc::IfBusy::Steer), State::Waiting { .. }) => err("not_idle", "有请求在等作答"),
-            _ => self.send_input(input),
+            _ => self.send_input(input, keep_draft),
         }
     }
 
@@ -676,7 +694,7 @@ impl Engine {
         let clean = Self::clean_text(text)?;
         Self::no_bang(&clean)?;
         if btw::is_btw(&clean) {
-            return self.send_btw(&clean, images);
+            return self.send_btw(&clean, images, false);
         }
         let paths = Self::image_paths(images)?;
         self.pending_images = Some(paths.clone());
@@ -877,7 +895,7 @@ impl Engine {
             let sent = if self.state == State::Busy {
                 self.steer_input(input)
             } else {
-                self.send_input(input)
+                self.send_input(input, false)
             };
             let sent = sent.map_err(|(code, msg)| (code, format!("{msg}（{id} 没有放回）")))?;
             if let Some(q) = sent["queue_id"].as_str() {
@@ -1230,5 +1248,198 @@ mod tests {
                 images: vec![img]
             })
         );
+    }
+
+    struct FakeHolder {
+        _dir: tempfile::TempDir,
+        engine: Engine,
+        inputs: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    }
+
+    fn box_screen(inner: &str) -> String {
+        let rule = "─".repeat(40);
+        format!("\x1b[2J\x1b[H{rule}\r\n❯ {inner}\r\n{rule}\r\n")
+    }
+
+    fn fake_holder(initial_screen: String, echo_submit: bool) -> FakeHolder {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        use toh_proto::{Decoder, Frame};
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("holder.sock");
+        let transcript = dir.path().join("transcript.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let listener = UnixListener::bind(&sock).unwrap();
+        let inputs: Arc<std::sync::Mutex<Vec<Vec<u8>>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = inputs.clone();
+        let tx_path = transcript.clone();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut dec = Decoder::new();
+            let mut buf = [0u8; 4096];
+            let mut pasted = String::new();
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                dec.push(&buf[..n]);
+                while let Ok(Some(frame)) = dec.next_frame() {
+                    match frame {
+                        Frame::Attach(_) => {
+                            let _ = stream.write_all(&Frame::Size { cols: 80, rows: 24 }.encode());
+                            let _ = stream.write_all(
+                                &Frame::Snapshot(initial_screen.as_bytes().to_vec()).encode(),
+                            );
+                        }
+                        Frame::Input(b) => {
+                            rec.lock().unwrap().push(b.clone());
+                            if !echo_submit {
+                                continue;
+                            }
+                            if b == key::CTRL_U {
+                                pasted.clear();
+                                let next = box_screen("");
+                                let _ =
+                                    stream.write_all(&Frame::Snapshot(next.into_bytes()).encode());
+                            } else if let Ok(s) = std::str::from_utf8(&b)
+                                && let Some(body) = s
+                                    .strip_prefix("\x1b[200~")
+                                    .and_then(|s| s.strip_suffix("\x1b[201~"))
+                            {
+                                pasted = body.to_string();
+                                let next = box_screen(&pasted);
+                                let _ =
+                                    stream.write_all(&Frame::Snapshot(next.into_bytes()).encode());
+                            } else if b == key::ENTER {
+                                let line = json!({
+                                    "type": "user",
+                                    "uuid": "u-sent",
+                                    "message": {"role": "user", "content": pasted},
+                                });
+                                let mut f = std::fs::OpenOptions::new()
+                                    .append(true)
+                                    .open(&tx_path)
+                                    .unwrap();
+                                writeln!(f, "{line}").unwrap();
+                                let next = box_screen("");
+                                let _ =
+                                    stream.write_all(&Frame::Snapshot(next.into_bytes()).encode());
+                            }
+                        }
+                        Frame::Detach => return,
+                        _ => {}
+                    }
+                }
+            }
+        });
+        let roots = Roots {
+            toh_state: Some(dir.path().join("toh")),
+            claude_config: dir.path().join("claude"),
+        };
+        let pane = Pane {
+            id: "fake".into(),
+            backend: None,
+            hidden: None,
+            cwd: dir.path().display().to_string(),
+            shell_pid: u32::MAX,
+            socket: sock,
+        };
+        let mut engine = Engine::open(roots, &pane, Out::new(Box::new(std::io::sink()))).unwrap();
+        engine.state_dir = dir.path().join("state");
+        engine.analyzer = None;
+        engine.state = State::Idle;
+        engine.tailer = Some(Tailer::new(&transcript));
+        FakeHolder {
+            _dir: dir,
+            engine,
+            inputs,
+        }
+    }
+
+    #[test]
+    fn keep_draft_refuses_without_pressing_keys_when_box_has_text_or_cannot_be_read() {
+        // Text input with a draft in the box: refused, zero keys written.
+        let mut h = fake_holder(box_screen("half typed draft"), false);
+        let err = h
+            .engine
+            .prompt_cmd(&Input::text("continue"), None, true)
+            .unwrap_err();
+        assert_eq!(err, ("has_draft", "输入框里有未发送的内容".into()));
+        assert!(h.inputs.lock().unwrap().is_empty());
+
+        // Parts input (with image) with a draft: refused before pasting anything.
+        let img = h._dir.path().join("a.png");
+        std::fs::write(&img, b"png").unwrap();
+        let parts = Input::Parts(vec![
+            Part::Image(img.display().to_string()),
+            Part::Text(" look".into()),
+        ]);
+        let err = h.engine.prompt_cmd(&parts, None, true).unwrap_err();
+        assert_eq!(err, ("has_draft", "输入框里有未发送的内容".into()));
+        assert!(h.inputs.lock().unwrap().is_empty());
+        h.engine.conn.detach();
+
+        // /btw panel open: returns btw_open without pressing any key.
+        let btw =
+            "\x1b[2J\x1b[H  /btw why\r\n\r\n    because\r\n\r\n  Space, Enter, or Esc to close\r\n";
+        let mut h = fake_holder(btw.into(), false);
+        let err = h
+            .engine
+            .prompt_cmd(&Input::text("continue"), None, true)
+            .unwrap_err();
+        assert_eq!(err.0, "btw_open");
+        assert!(h.inputs.lock().unwrap().is_empty());
+        h.engine.conn.detach();
+
+        // Unrecognized screen (no input box): returns unrecognized_screen without pressing any key.
+        let mut h = fake_holder("\x1b[2J\x1b[Hjust some text\r\n".into(), false);
+        let err = h
+            .engine
+            .prompt_cmd(&Input::text("continue"), None, true)
+            .unwrap_err();
+        assert_eq!(err.0, "unrecognized_screen");
+        assert!(h.inputs.lock().unwrap().is_empty());
+        h.engine.conn.detach();
+    }
+
+    #[test]
+    fn keep_draft_sends_normally_when_box_is_empty_and_steer_is_unaffected() {
+        // Dim placeholder in an otherwise empty box does not count as a draft.
+        let mut h = fake_holder(box_screen("\x1b[0;2mTry \"edit\"\x1b[0m"), true);
+        let res = h
+            .engine
+            .prompt_cmd(&Input::text("continue"), None, true)
+            .unwrap();
+        assert_eq!(res["delivered_as"], "prompt");
+        assert_eq!(res["uuid"], "u-sent");
+        let sent = h.inputs.lock().unwrap().clone();
+        assert_eq!(
+            sent,
+            vec![b"\x1b[200~continue\x1b[201~".to_vec(), key::ENTER.to_vec()]
+        );
+        h.engine.conn.detach();
+
+        // if_busy=steer while busy takes the steer path even with keep_draft and a draft.
+        let mut h = fake_holder(box_screen("draft"), true);
+        h.engine.state = State::Busy;
+        let res = h
+            .engine
+            .prompt_cmd(&Input::text("steer now"), Some(rpc::IfBusy::Steer), true)
+            .unwrap();
+        assert_eq!(res["delivered_as"], "prompt");
+        let sent = h.inputs.lock().unwrap().clone();
+        assert_eq!(
+            sent,
+            vec![
+                key::CTRL_U.to_vec(),
+                b"\x1b[200~steer now\x1b[201~".to_vec(),
+                key::ENTER.to_vec(),
+            ]
+        );
+        h.engine.conn.detach();
     }
 }
