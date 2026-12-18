@@ -76,8 +76,8 @@ struct Inner {
 enum Continued {
     /// Sent, awaiting ccrpc's response: any turn ending meanwhile may be the one it started.
     Sending { cut: Value },
-    /// The `prompt_id` of the turn it started.
-    Turn(String),
+    /// The `prompt_id` of the turn it started (null when that turn ended without one).
+    Turn(Value),
     /// ccrpc answered without a `prompt_id` (queued, or the hook arrived late): the first turn
     /// ending after the cut-off one is taken as the one it started.
     Unbound { cut: Value },
@@ -105,10 +105,9 @@ impl Entry {
     /// Binds an unbound `continue` to the first turn that ends after the cut-off one.
     fn bind_continued(&mut self, prompt_id: &Value) {
         if let Some(Continued::Unbound { cut }) = &self.continued
-            && let Some(id) = prompt_id.as_str().filter(|s| !s.is_empty())
             && prompt_id != cut
         {
-            self.continued = Some(Continued::Turn(id.to_string()));
+            self.continued = Some(Continued::Turn(prompt_id.clone()));
         }
     }
 
@@ -126,7 +125,7 @@ impl Entry {
         let ours = match &self.continued {
             None => false,
             Some(Continued::Sending { .. } | Continued::Unbound { .. }) => true,
-            Some(Continued::Turn(p)) => t["prompt_id"] == p.as_str(),
+            Some(Continued::Turn(p)) => t["prompt_id"] == *p,
         };
         if !cut || ours || self.state.disconnected {
             return false;
@@ -310,7 +309,7 @@ impl ConnectHub {
             };
             if let Some(e) = hub.inner.lock().conns.get_mut(&conn) {
                 match outcome {
-                    Outcome::Turn(id) => e.continued = Some(Continued::Turn(id)),
+                    Outcome::Turn(id) => e.continued = Some(Continued::Turn(id.into())),
                     Outcome::Unbound => {
                         if let Some(Continued::Sending { cut }) = &e.continued {
                             e.continued = Some(Continued::Unbound { cut: cut.clone() });
@@ -1182,7 +1181,7 @@ mod tests {
         let p6 = Continued::Turn("p6".into());
         assert_eq!(f.continued(Some(&p6)), Some(p6));
 
-        // When turn_end keeps having prompt_id: null, it stays Unbound rather than looping.
+        // Its turn_end has no prompt_id either: still taken as the continued turn, not continued again.
         f.line(turn_end("p7", CUT));
         settled();
         f.continue_sent(json!({ "success": true, "data": { "delivered_as": "prompt", "prompt_id": null, "uuid": "u8" } }));
@@ -1193,8 +1192,16 @@ mod tests {
             "error": { "kind": "server_error", "message": CUT },
         }));
         settled();
-        assert_eq!(f.continued(Some(&unbound_p7)), Some(unbound_p7));
+        let no_id = Continued::Turn(Value::Null);
+        assert_eq!(f.continued(Some(&no_id)), Some(no_id));
         assert!(f.written.try_recv().is_err());
+
+        // So a later independent turn cut off is continued.
+        f.line(turn_end("p9", CUT));
+        settled();
+        f.continue_sent(json!({ "success": true, "data": { "delivered_as": "prompt", "prompt_id": "p10", "uuid": "u10" } }));
+        let p10 = Continued::Turn("p10".into());
+        assert_eq!(f.continued(Some(&p10)), Some(p10));
     }
 
     #[test]
