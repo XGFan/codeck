@@ -827,9 +827,10 @@ pub struct TrustDialog {
     pub on_yes: bool,
 }
 
-/// The trust dialog on the screen: for the folder claude starts in (`trust_folder.txt`), or for an
-/// `--add-dir` folder (2.1.336, `trust_add_dir.txt`), where No starts without it, or exits (before
-/// 2.1.336 always). `/add-dir`'s own dialog offers another No and is not one.
+/// The trust dialog on the screen: for the folder claude starts in (`trust_folder.txt`; 2.1.354
+/// words it anew, `trust_folder_354.txt`), or for an `--add-dir` folder (2.1.336,
+/// `trust_add_dir.txt`), where No starts without it, or exits (before 2.1.336 always).
+/// `/add-dir`'s own dialog offers another No and is not one.
 pub fn trust_dialog(lines: &[String]) -> Option<TrustDialog> {
     if !lines
         .iter()
@@ -838,7 +839,8 @@ pub fn trust_dialog(lines: &[String]) -> Option<TrustDialog> {
         return None;
     }
     let text = collapse_ws(&lines.join(" "));
-    let (add_dir, yes, nos): (_, _, &[&'static str]) = if text.contains(TRUST_TITLE) {
+    let start_dir = text.contains(TRUST_TITLE) || lines.iter().any(|l| l.trim() == TRUST_TITLE_354);
+    let (add_dir, yes, nos): (_, _, &[&'static str]) = if start_dir {
         (None, "Yes, I trust this folder", &["No, exit"])
     } else {
         let title = lines.iter().rposition(|l| l.trim() == ADD_DIR_TITLE)?;
@@ -876,6 +878,7 @@ pub fn trust_dialog(lines: &[String]) -> Option<TrustDialog> {
 }
 
 pub const TRUST_TITLE: &str = "Is this a project you created or one you trust?";
+const TRUST_TITLE_354: &str = "Trust this folder?";
 pub const ADD_DIR_TITLE: &str = "Adding a new directory:";
 
 /// The option of [`exit_with_tasks`] that stops the tasks and exits.
@@ -2196,6 +2199,7 @@ mod tests {
                 Some("/Users/me/extra"),
                 "No, start without it",
             ),
+            ("trust_folder_354.txt", None, "No, exit"),
         ] {
             let lines = screen(name);
             let d = trust_dialog(&lines).unwrap();
