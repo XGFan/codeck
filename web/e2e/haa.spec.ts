@@ -393,11 +393,11 @@ test("Worker 的行点开右侧面板看它的对话、再点收起；agy、code
   const row = (name: string) => page.getByTestId("haa-worker").filter({ hasText: name });
   const agyRow = row("agy-web");
   const codexRow = row("codex-review");
-  await expect(agyRow).toHaveAttribute("role", "button");
-  await expect(codexRow).toHaveAttribute("role", "button");
-  await expect(row("pi-research")).toHaveAttribute("role", "button");
-  await expect(row("unknown-worker")).not.toHaveAttribute("role", "button");
-  await expect(row("codex-old")).not.toHaveAttribute("role", "button");
+  await expect(agyRow.getByRole("button")).toHaveCount(1);
+  await expect(codexRow.getByRole("button")).toHaveCount(1);
+  await expect(row("pi-research").getByRole("button")).toHaveCount(1);
+  await expect(row("unknown-worker").getByRole("button")).toHaveCount(0);
+  await expect(row("codex-old").getByRole("button")).toHaveCount(0);
 
   await agyRow.click();
   const panel = page.getByTestId("worker-panel");
@@ -409,7 +409,7 @@ test("Worker 的行点开右侧面板看它的对话、再点收起；agy、code
   await expect(panel.getByTestId("panel-meta")).toContainText("1 个 Task");
   await expect(panel.getByRole("button", { name: "单独打开" })).toHaveCount(0);
   await expect(agyRow).toHaveAttribute("data-open", "true");
-  await expect(agyRow).toHaveAttribute("aria-pressed", "true");
+  await expect(agyRow.getByRole("button")).toHaveAttribute("aria-pressed", "true");
   await assertAlignedNoOverflow(page);
 
   // A row whose conversation is not readable does nothing; the open row closes the panel again.
@@ -436,8 +436,8 @@ test("Worker 的行点开右侧面板看它的对话、再点收起；agy、code
   await row("pi-research").click();
   await expect(panel).toHaveCount(0);
 
-  // Keyboard: Enter on the focused row opens it.
-  await agyRow.focus();
+  // Keyboard: Enter on the focused row button opens it.
+  await agyRow.getByRole("button").focus();
   await page.keyboard.press("Enter");
   await expect(panel).toBeVisible();
 });

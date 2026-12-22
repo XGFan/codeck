@@ -45,8 +45,8 @@ test("侧栏三块：Live 列出 Live Session，Project 按添加的顺序分组
 
   await live.nth(2).click();
   await expect(page.getByTestId("header").getByRole("heading")).toContainText("优化首页首屏加载");
-  await expect(waitingRow).toHaveAttribute("aria-selected", "true");
-  await expect(live.nth(2)).toHaveAttribute("aria-selected", "true");
+  await expect(waitingRow.getByRole("button").first()).toHaveAttribute("aria-current", "page");
+  await expect(live.nth(2).getByRole("button").first()).toHaveAttribute("aria-current", "page");
 });
 
 test("三块的标题、Live 点、组头箭头、Recent 行的标题左边对齐；Live 标题不带数量", async ({ page }) => {
@@ -104,7 +104,7 @@ test("组可收起，重启后保持；收起时显示最后时间与 Live 点",
   await page.getByTestId("search").getByRole("combobox").fill("Redis");
   await page.getByTestId("search-session").filter({ hasText: "排查 Redis 连接池泄漏" }).click();
   const redis = page.getByTestId("session-row").filter({ hasText: "排查 Redis 连接池泄漏" });
-  await expect(redis).toHaveAttribute("aria-selected", "true");
+  await expect(redis.getByRole("button").first()).toHaveAttribute("aria-current", "page");
   await expect(redis).toBeInViewport();
 });
 
@@ -116,7 +116,7 @@ test("在组的「···」菜单里按 ↑↓ 只移动菜单项，不切换 Se
   await expect(page.getByRole("menuitem", { name: "从侧栏移除" })).toBeVisible();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
-  await expect(page.locator("[data-testid=session-row][aria-selected=true]")).toHaveCount(0);
+  await expect(page.locator("[data-testid=session-row] [aria-current=page]")).toHaveCount(0);
 });
 
 test("从侧栏移除后它的 Session 仍在 Recent 里；「添加 Project」再加回来", async ({ page }) => {
@@ -260,7 +260,7 @@ test("Recent 高度：拖动上边缘按整行调节，最少 1 行，重启后�
 test("Project 标题和 Live、Recent 一样固定，不随列表滚走", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 640 });
   await page.goto("/");
-  const list = page.getByRole("listbox", { name: "Session 列表" });
+  const list = page.getByRole("list", { name: "Session 列表" });
   const heading = page.getByTestId("project-heading");
   await expect(page.getByTestId("session-row").first()).toBeVisible();
   const before = (await heading.boundingBox())!.y;
@@ -430,5 +430,28 @@ test.describe(() => {
     await filterProject(page, "orbit-web");
     await expect(page.getByTestId("pane-sessions")).toBeVisible();
     await expect(page.getByTestId("session-row").filter({ hasText: "迁移表单校验到 zod" })).toBeVisible();
+  });
+
+  test("键盘操作：语义 list 中用 ↑↓ 与 Tab 导航 Session 与 haa Worker 按钮", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("list", { name: "Live Session" })).toBeVisible();
+    await expect(page.getByRole("list", { name: "Session 列表" })).toBeVisible();
+    await expect(page.getByRole("list", { name: "Recent Session" })).toBeVisible();
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+
+    const rows = page.getByTestId("session-row");
+    const firstBtn = rows.nth(0).getByRole("button").first();
+    const secondBtn = rows.nth(1).getByRole("button").first();
+    await firstBtn.focus();
+    await page.keyboard.press("Enter");
+    await expect(firstBtn).toHaveAttribute("aria-current", "page");
+
+    await page.keyboard.press("ArrowDown");
+    await expect(secondBtn).toHaveAttribute("aria-current", "page");
+    await expect(secondBtn).toBeFocused();
+
+    await page.keyboard.press("ArrowUp");
+    await expect(firstBtn).toHaveAttribute("aria-current", "page");
+    await expect(firstBtn).toBeFocused();
   });
 });

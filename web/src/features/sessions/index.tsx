@@ -1,6 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Folder, X } from "lucide-react";
-import { useEffect, useMemo, useRef, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useConnect } from "@/features/connect";
 import type { Drill, ProjectSummary, SessionSummary } from "@/ipc/bindings";
 import { family, FAMILY_LABEL } from "@/features/stats/charts";
@@ -10,6 +10,7 @@ import { useUi } from "@/state/ui";
 import { buildSidebar, ROW_PX, type SideSession } from "./groups";
 import { forkingSessions, pendingSessions } from "./pending";
 import { Row, SidebarColumn, SidebarDialogs, useSidebar, type Selection } from "./Sidebar";
+import { SidebarSessionList } from "./SidebarSessionList";
 
 /** Stable while the list loads, so the rows are not rebuilt on every render. */
 const NO_SESSIONS: SessionSummary[] = [];
@@ -87,16 +88,7 @@ function FilteredList({ sel }: { sel: Selection }) {
     scrollRef.current?.scrollTo({ top: 0 });
   }, [projectIds, drill]);
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.target !== e.currentTarget || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
-    e.preventDefault();
-    const cur = rows.findIndex((s) => s.id === sel.sessionId);
-    const next = Math.max(0, Math.min(rows.length - 1, cur < 0 ? 0 : cur + (e.key === "ArrowDown" ? 1 : -1)));
-    const target = rows[next];
-    if (!target) return;
-    sel.pick(target.id);
-    virtualizer.scrollToIndex(next, { align: "auto" });
-  };
+  const rowIds = useMemo(() => rows.map((s) => s.id), [rows]);
 
   return (
     <>
@@ -143,13 +135,18 @@ function FilteredList({ sel }: { sel: Selection }) {
           {formatCount(rows.length)}
         </span>
       </div>
-      <div
-        ref={scrollRef}
-        tabIndex={0}
-        role="listbox"
-        aria-label="Session 列表"
-        onKeyDown={onKeyDown}
+      <SidebarSessionList
+        scrollRef={scrollRef}
+        label="Session 列表"
+        sessionIds={rowIds}
+        sel={sel}
+        onNavigate={(next) => virtualizer.scrollToIndex(next, { align: "auto" })}
         className="min-h-0 flex-1 overflow-y-auto px-[6px] pt-[4px] pb-[10px] outline-none"
+        empty={
+          data && rows.length === 0 ? (
+            <div className="p-6 text-center text-[12px] text-secondary">没有 Session</div>
+          ) : undefined
+        }
       >
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((v) => {
@@ -157,6 +154,7 @@ function FilteredList({ sel }: { sel: Selection }) {
             return (
               <div
                 key={v.key}
+                role="listitem"
                 className="absolute top-0 left-0 w-full"
                 style={{ transform: `translateY(${v.start}px)` }}
               >
@@ -173,8 +171,7 @@ function FilteredList({ sel }: { sel: Selection }) {
             );
           })}
         </div>
-        {data && rows.length === 0 && <div className="p-6 text-center text-[12px] text-secondary">没有 Session</div>}
-      </div>
+      </SidebarSessionList>
     </>
   );
 }

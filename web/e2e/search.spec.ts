@@ -73,10 +73,9 @@ test("Enter 打开 Session；不在当前 Project 筛选里时清除筛选", asy
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("project-chip")).toHaveCount(0);
   await expect(page.getByTestId("header").getByRole("heading", { name: "排查 Redis 连接池泄漏" })).toBeVisible();
-  await expect(page.getByTestId("session-row").filter({ hasText: "排查 Redis 连接池泄漏" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(
+    page.getByTestId("session-row").filter({ hasText: "排查 Redis 连接池泄漏" }).getByRole("button").first(),
+  ).toHaveAttribute("aria-current", "page");
 });
 
 test("⌘↵ 把 Project 设为搜索范围，三段都只在其中；输入为空时 ⌫ 移除范围", async ({ page }) => {

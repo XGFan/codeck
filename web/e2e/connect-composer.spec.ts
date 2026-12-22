@@ -362,7 +362,7 @@ test("忙时 Enter 插话（和终端里一样进 Claude Code 的队列）；数
   // the button stops it and leaves the panel alone.
   await writer.hover();
   await expect(writer.getByTestId("subagent-stop")).toBeVisible();
-  await writer.focus();
+  await writer.getByRole("button").first().focus();
   await page.keyboard.press("Tab");
   await expect(writer.getByTestId("subagent-stop")).toBeFocused();
   await page.keyboard.press("Enter");

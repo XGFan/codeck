@@ -13,10 +13,9 @@ test("codeck://session/<id> 打开这个 Session，盖在上面的统计面板�
   await openUrl(page, `codeck://session/${id}`);
   await expect(heading(page)).toHaveText(RICH_TITLE);
   await expect(page.getByTestId("stats")).toHaveCount(0);
-  await expect(page.locator(`[data-testid=session-row][data-session-id="${id}"]`)).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(
+    page.locator(`[data-testid=session-row][data-session-id="${id}"] [data-session-action]`),
+  ).toHaveAttribute("aria-current", "page");
 });
 
 test("认不出的链接不改变当前页面", async ({ page }) => {

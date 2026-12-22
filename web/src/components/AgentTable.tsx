@@ -85,12 +85,12 @@ export function AgentTableRows({ children }: { children: ReactNode }) {
   return <div className="-mx-1.5 max-h-[45vh] overflow-x-hidden overflow-y-auto">{children}</div>;
 }
 
-/** One row; with `onOpen` it toggles the row's conversation in the right panel (`open`: the panel shows it). */
+/** One row; a `NameCell` with `onOpen` toggles the row's conversation in the right panel (`open`: the panel shows it). */
 export function AgentRow({
   testId,
   state,
   open,
-  onOpen,
+  interactive = false,
   attrs,
   className,
   children,
@@ -98,7 +98,7 @@ export function AgentRow({
   testId: string;
   state: string;
   open: boolean;
-  onOpen?: () => void;
+  interactive?: boolean;
   attrs?: Record<`data-${string}`, string | undefined>;
   className?: string;
   children: ReactNode;
@@ -109,25 +109,10 @@ export function AgentRow({
       data-state={state}
       data-open={open || undefined}
       {...attrs}
-      role={onOpen ? "button" : undefined}
-      tabIndex={onOpen ? 0 : undefined}
-      aria-pressed={onOpen ? open : undefined}
-      onClick={onOpen}
-      onKeyDown={
-        onOpen
-          ? (e) => {
-              // A key on a control inside the row (its stop button) is that control's.
-              if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-              e.preventDefault();
-              onOpen();
-            }
-          : undefined
-      }
       className={cn(
         AGENT_GRID,
-        "h-[24px] overflow-hidden rounded-[5px] px-1.5",
-        onOpen &&
-          "cursor-pointer hover:bg-selection/60 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent",
+        "relative h-[24px] overflow-hidden rounded-[5px] px-1.5",
+        interactive && "cursor-pointer hover:bg-selection/60",
         open && "bg-selection hover:bg-selection",
         className,
       )}
@@ -137,20 +122,24 @@ export function AgentRow({
   );
 }
 
-/** The name cell: a state dot and the name, emphasized while it works. */
+/** The name cell: a state dot and the name, emphasized while it works; with `onOpen`, a native stretched row button. */
 export function NameCell({
   dot,
   active,
   title,
+  open = false,
+  onOpen,
   children,
 }: {
   dot: string;
   active: boolean;
   title?: string;
+  open?: boolean;
+  onOpen?: () => void;
   children: ReactNode;
 }) {
-  return (
-    <div className="flex min-w-0 items-center gap-[6px] overflow-hidden whitespace-nowrap">
+  const content = (
+    <>
       <span className={cn("size-[6px] shrink-0 rounded-full", dot)} aria-hidden />
       <span
         className={cn("min-w-0 truncate", active ? "font-medium text-text" : "font-normal text-secondary")}
@@ -158,6 +147,21 @@ export function NameCell({
       >
         {children}
       </span>
-    </div>
+    </>
   );
+  if (onOpen) {
+    return (
+      <div className="flex min-w-0 items-center">
+        <button
+          type="button"
+          aria-pressed={open}
+          onClick={onOpen}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-[6px] text-left whitespace-nowrap outline-none after:absolute after:inset-0 after:rounded-[5px] after:content-[''] focus-visible:after:ring-1 focus-visible:after:ring-accent focus-visible:after:ring-inset"
+        >
+          {content}
+        </button>
+      </div>
+    );
+  }
+  return <div className="flex min-w-0 items-center gap-[6px] overflow-hidden whitespace-nowrap">{content}</div>;
 }

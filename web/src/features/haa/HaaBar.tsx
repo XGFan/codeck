@@ -102,11 +102,13 @@ function WorkerRow({ w, now, onOpen, open }: { w: HaaWorker; now: number; onOpen
   const taskTooltip = formatTaskTooltip(w);
 
   return (
-    <AgentRow testId="haa-worker" state={w.state} open={open} onOpen={onOpen}>
+    <AgentRow testId="haa-worker" state={w.state} open={open} interactive={Boolean(onOpen)}>
       <NameCell
         dot={DOT_CLASS[w.state]}
         active={isActiveState(w.state)}
         title={[w.name, [w.agent, w.model].filter(Boolean).join(" · ")].filter(Boolean).join("\n")}
+        open={open}
+        onOpen={onOpen}
       >
         {w.name}
       </NameCell>

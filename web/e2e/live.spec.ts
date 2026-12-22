@@ -80,10 +80,9 @@ test("打开的 Session 转入后台后切到接替它的 Session，列表里只
   const header = page.getByTestId("header");
   await expect(header.getByRole("heading", { name: "迁移表单校验到 zod" })).toBeVisible();
   await expect(page.locator(`[data-testid="session-row"][data-session-id="${old}"]`)).toHaveCount(0);
-  await expect(page.locator(`[data-testid="session-row"][data-session-id="${next}"]`)).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(
+    page.locator(`[data-testid="session-row"][data-session-id="${next}"] [data-session-action]`),
+  ).toHaveAttribute("aria-current", "page");
 
   // Moved to the background again while open: on to the newest Session.
   const third = await page

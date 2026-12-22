@@ -90,7 +90,7 @@ test("clay 里刚打开、未进索引的 Session 以占位行列在最上方，
   await expect(row.getByTestId("live-dot")).toHaveAttribute("data-state", "idle");
 
   await row.click();
-  await expect(row).toHaveAttribute("aria-selected", "true");
+  await expect(row.getByRole("button").first()).toHaveAttribute("aria-current", "page");
   await expect(page.getByTestId("transcript-new")).toHaveText("新 Session，发送第一条提示词后显示对话");
   await expect(page.getByTestId("header")).toContainText("/Users/dev/Developer/lumen-api/services");
   await pick(page, "connect-button");

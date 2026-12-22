@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Bot, ChevronDown, ChevronRight, Ellipsis, GripVertical, Plus, SquarePen } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
   DropdownMenu,
@@ -47,6 +47,7 @@ import {
 import { NewSessionDialog } from "./NewSessionDialog";
 import { RenameDialog } from "./RenameDialog";
 import { forkingSessions, pendingSessions } from "./pending";
+import { SidebarSessionList } from "./SidebarSessionList";
 import { openWorkerLaunch } from "./workerLaunch";
 
 const NO_PROJECTS: ProjectSummary[] = [];
@@ -224,20 +225,6 @@ export function SidebarColumn({ data, middle }: { data: SidebarData; middle?: (s
   );
 }
 
-/** ↑↓ on a list (not on a button or a menu inside it, whose keys bubble here too) moves the selection in it. */
-function arrowKeys(ids: string[], sel: Selection, onMoved?: (index: number) => void) {
-  return (e: KeyboardEvent) => {
-    if (e.target !== e.currentTarget || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
-    e.preventDefault();
-    const cur = ids.indexOf(sel.sessionId ?? "");
-    const next = Math.max(0, Math.min(ids.length - 1, cur < 0 ? 0 : cur + (e.key === "ArrowDown" ? 1 : -1)));
-    const id = ids[next];
-    if (!id) return;
-    sel.pick(id);
-    onMoved?.(next);
-  };
-}
-
 /** Whether a Session's haa Worker list is open in a list, and opening or closing it. */
 interface WorkersToggle {
   isOpen: (list: WorkerList, id: string) => boolean;
@@ -258,7 +245,6 @@ function LivePanel({
   sel: Selection;
   workers: WorkersToggle;
 }) {
-  const listEl = useRef<HTMLDivElement>(null);
   const ids = items.flatMap((it) => (it.kind === "row" ? [it.s.id] : []));
   return (
     <section
@@ -268,38 +254,33 @@ function LivePanel({
       style={{ height: LIVE_CHROME + rows * ROW_PX }}
     >
       <div className={SECTION}>Live</div>
-      <div
-        tabIndex={0}
-        role="listbox"
-        aria-label="Live Session"
-        onKeyDown={arrowKeys(ids, sel, (i) =>
-          listEl.current
-            ?.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(ids[i]!)}"]`)
-            ?.scrollIntoView({ block: "nearest" }),
-        )}
-        ref={listEl}
+      <SidebarSessionList
+        label="Live Session"
+        sessionIds={ids}
+        sel={sel}
         className="min-h-0 flex-1 overflow-y-auto px-[6px] outline-none"
       >
-        {items.map((it) =>
-          it.kind === "worker" ? (
-            <WorkerRow key={it.key} owner={it.owner} w={it.w} depth={0} />
-          ) : (
-            <Row
-              key={it.key}
-              s={it.s}
-              depth={0}
-              tag={it.s.pending ? null : it.s.projectId ? (names.get(it.s.projectId) ?? null) : null}
-              plainTag
-              time={false}
-              testId="live-row"
-              selected={it.s.id === sel.sessionId}
-              onOpen={sel.pick}
-              workersOpen={workers.isOpen("live", it.s.id)}
-              onToggleWorkers={() => workers.toggle("live", it.s.id)}
-            />
-          ),
-        )}
-      </div>
+        {items.map((it) => (
+          <div key={it.key} role="listitem">
+            {it.kind === "worker" ? (
+              <WorkerRow owner={it.owner} w={it.w} depth={0} />
+            ) : (
+              <Row
+                s={it.s}
+                depth={0}
+                tag={it.s.pending ? null : it.s.projectId ? (names.get(it.s.projectId) ?? null) : null}
+                plainTag
+                time={false}
+                testId="live-row"
+                selected={it.s.id === sel.sessionId}
+                onOpen={sel.pick}
+                workersOpen={workers.isOpen("live", it.s.id)}
+                onToggleWorkers={() => workers.toggle("live", it.s.id)}
+              />
+            )}
+          </div>
+        ))}
+      </SidebarSessionList>
     </section>
   );
 }
@@ -365,15 +346,15 @@ function RecentPanel({
         <Chevron open={open} />
       </button>
       {open && (
-        <div
-          ref={scrollRef}
-          tabIndex={0}
-          role="listbox"
-          aria-label="Recent Session"
-          onKeyDown={arrowKeys(ids, sel, (n) => {
-            const i = items.findIndex((it) => it.kind === "row" && it.s.id === ids[n]);
+        <SidebarSessionList
+          scrollRef={scrollRef}
+          label="Recent Session"
+          sessionIds={ids}
+          sel={sel}
+          onNavigate={(_n, id) => {
+            const i = items.findIndex((it) => it.kind === "row" && it.s.id === id);
             if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
-          })}
+          }}
           className="min-h-0 flex-1 overflow-y-auto px-[6px] pb-[4px] outline-none"
         >
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
@@ -382,6 +363,7 @@ function RecentPanel({
               return (
                 <div
                   key={v.key}
+                  role="listitem"
                   className="absolute top-0 left-0 w-full"
                   style={{ transform: `translateY(${v.start}px)` }}
                 >
@@ -404,7 +386,7 @@ function RecentPanel({
               );
             })}
           </div>
-        </div>
+        </SidebarSessionList>
       )}
     </section>
   );
@@ -532,10 +514,6 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
   }, [items, sessionId, virtualizer, pending]);
 
   const rowIds = items.flatMap((it) => (it.kind === "row" ? [it.s.id] : []));
-  const onKeyDown = arrowKeys(rowIds, sel, (n) => {
-    const i = items.findIndex((it) => it.kind === "row" && it.s.id === rowIds[n]);
-    if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
-  });
 
   const list = entries ?? [];
   const setNest = (g: Group, nest: boolean) => save(list.map((e) => (e.path === g.path ? { ...e, nest } : e)));
@@ -736,16 +714,24 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
           </button>
         )}
       </div>
-      <div
-        ref={scrollRef}
-        tabIndex={0}
-        role="listbox"
-        aria-label="Session 列表"
-        onKeyDown={onKeyDown}
+      <SidebarSessionList
+        scrollRef={scrollRef}
+        label="Session 列表"
+        sessionIds={rowIds}
+        sel={sel}
+        onNavigate={(_n, id) => {
+          const i = items.findIndex((it) => it.kind === "row" && it.s.id === id);
+          if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
+        }}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto px-[6px] pb-[10px] outline-none",
           drag && "cursor-grabbing select-none",
         )}
+        empty={
+          sidebar && sidebar.groups.length === 0 ? (
+            <div className="px-2.5 py-1 text-[12px] text-secondary">点「+」添加 Project，它的 Session 会列在这里。</div>
+          ) : undefined
+        }
       >
         <div
           className="relative w-full"
@@ -759,6 +745,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
             return (
               <div
                 key={v.key}
+                role="listitem"
                 className="absolute top-0 left-0 w-full"
                 style={{ height: HEIGHT[it.kind], transform: `translateY(${v.start + (drag?.pad ?? 0)}px)` }}
               >
@@ -786,10 +773,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
             </div>
           )}
         </div>
-        {sidebar && sidebar.groups.length === 0 && (
-          <div className="px-2.5 py-1 text-[12px] text-secondary">点「+」添加 Project，它的 Session 会列在这里。</div>
-        )}
-      </div>
+      </SidebarSessionList>
     </>
   );
 }
@@ -963,74 +947,83 @@ export function Row({
   const keeping = useAttentionStore((st) => isKeeping(st.keeping, s.id));
   const live = keeping && s.live === "waiting" ? "idle" : s.live;
   const indent = depth === 2 ? "pl-[46px]" : depth === 1 ? "pl-[30px]" : "pl-[10px]";
+  const hasWorkers = s.workers.length > 0 && Boolean(onToggleWorkers);
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
-          role="option"
-          aria-selected={selected}
           data-testid={testId}
           data-session-id={s.id}
           data-pending={s.pending ? "" : undefined}
-          onClick={() => onOpen(s.id)}
-          title={s.pending ? (s.cwd ?? undefined) : undefined}
-          className={cn(ROW, indent, selected ? "bg-selection hover:bg-selection" : MENU_OPEN)}
+          className={cn(
+            "flex h-[28px] w-full items-center gap-[4px] rounded-md pr-[8px] text-[13px] text-text hover:bg-black/[0.04] dark:hover:bg-white/[0.05]",
+            selected ? "bg-selection hover:bg-selection" : MENU_OPEN,
+          )}
         >
-          {done ? (
-            <span
-              data-testid="live-dot"
-              data-state="done"
-              title="已完成"
-              className="size-2 shrink-0 rounded-full bg-accent"
-            />
-          ) : live ? (
-            <LiveDot state={live} title={LIVE_TITLE[live]} testId="live-dot" />
-          ) : (
-            dotSlot && <span className="w-2 shrink-0" aria-hidden />
-          )}
-          <span className="min-w-0 flex-1 truncate">{s.title}</span>
-          {live === "waiting" && (
-            <span
-              data-testid="waiting-tag"
-              className="shrink-0 rounded border border-tag-border bg-tag px-1 text-[11px] leading-[15px] font-semibold text-tag-text"
-            >
-              等待作答
-            </span>
-          )}
-          {done && (
-            <span
-              data-testid="done-tag"
-              className="shrink-0 rounded border border-accent-border bg-selection px-1 text-[11px] leading-[15px] font-semibold text-accent dark:text-text"
-            >
-              已完成
-            </span>
-          )}
-          {s.workers.length > 0 && onToggleWorkers && (
+          <button
+            type="button"
+            data-session-action=""
+            aria-current={selected ? "page" : undefined}
+            onClick={() => onOpen(s.id)}
+            title={s.pending ? (s.cwd ?? undefined) : undefined}
+            className={cn(
+              "flex h-full min-w-0 flex-1 cursor-default items-center gap-[7px] rounded-md text-left outline-none focus-visible:outline-2 focus-visible:outline-accent",
+              indent,
+            )}
+          >
+            {done ? (
+              <span
+                data-testid="live-dot"
+                data-state="done"
+                title="已完成"
+                className="size-2 shrink-0 rounded-full bg-accent"
+              />
+            ) : live ? (
+              <LiveDot state={live} title={LIVE_TITLE[live]} testId="live-dot" />
+            ) : (
+              dotSlot && <span className="w-2 shrink-0" aria-hidden />
+            )}
+            <span className="min-w-0 flex-1 truncate">{s.title}</span>
+            {live === "waiting" && (
+              <span
+                data-testid="waiting-tag"
+                className="shrink-0 rounded border border-tag-border bg-tag px-1 text-[11px] leading-[15px] font-semibold text-tag-text"
+              >
+                等待作答
+              </span>
+            )}
+            {done && (
+              <span
+                data-testid="done-tag"
+                className="shrink-0 rounded border border-accent-border bg-selection px-1 text-[11px] leading-[15px] font-semibold text-accent dark:text-text"
+              >
+                已完成
+              </span>
+            )}
+            {chip && (
+              <span className="max-w-[110px] shrink-0 truncate rounded bg-text/8 px-[5px] text-[11px] text-secondary">
+                {chip}
+              </span>
+            )}
+            {plainTag && !s.pending && tag && (
+              <span className="max-w-[88px] shrink-0 truncate text-[11px] text-secondary">{tag}</span>
+            )}
+            {time && !s.pending && (
+              <span className="shrink-0 text-[11px] text-secondary">{formatRelative(s.timeMs)}</span>
+            )}
+          </button>
+          {hasWorkers && onToggleWorkers && (
             <button
               type="button"
               data-testid="worker-toggle"
               aria-expanded={workersOpen}
               aria-label={workersOpen ? "收起 haa Worker" : `显示 ${s.workers.length} 个 haa Worker`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleWorkers();
-              }}
+              onClick={onToggleWorkers}
               className="flex shrink-0 items-center gap-[3px] rounded px-1 py-0.5 text-[11px] font-medium text-agy tabular-nums outline-none hover:bg-agy-bg focus-visible:outline-2 focus-visible:outline-accent"
             >
               <Bot size={12} strokeWidth={1.8} aria-hidden />
               {s.workers.length}
             </button>
-          )}
-          {chip && (
-            <span className="max-w-[110px] shrink-0 truncate rounded bg-text/8 px-[5px] text-[11px] text-secondary">
-              {chip}
-            </span>
-          )}
-          {plainTag && !s.pending && tag && (
-            <span className="max-w-[88px] shrink-0 truncate text-[11px] text-secondary">{tag}</span>
-          )}
-          {time && !s.pending && (
-            <span className="shrink-0 text-[11px] text-secondary">{formatRelative(s.timeMs)}</span>
           )}
         </div>
       </ContextMenuTrigger>
