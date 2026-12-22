@@ -761,7 +761,8 @@ test("自动补全：Claude 工作中拖动列表滚动条后焦点留在输入�
   await page.mouse.down();
   await page.mouse.move(x, box.y + 120, { steps: 5 });
   await page.mouse.up();
-  expect(await slashListbox.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  // WebKit applies a scrollbar drag a moment after the mouse events.
+  await expect.poll(() => slashListbox.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
 
   await expect(input).toBeFocused();
   await page.keyboard.type("re");
