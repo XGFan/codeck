@@ -53,11 +53,11 @@ final class ConnectStore {
     var sentPrompts: [String: SentPrompt] = [:]
     /// Something to say briefly on a Connect's page, by conn id, until shown.
     var notes: [String: String] = [:]
-    /// The first list claude answered with, per Connect, and the newest one: a change from the first asks for a Reload.
+    /// The first list claude answered with, per Connect, and the newest one: a plugin's change from the first asks for a Reload.
     private var slashBaseline: [String: [SlashCommand]] = [:]
     private var slashLatest: [String: [SlashCommand]] = [:]
-    /// The commands that changed since the baseline (names, and whether a plugin's is among them), per Connect.
-    private(set) var slashChanges: [String: (names: [String], plugins: Bool)] = [:]
+    /// The plugins' commands that changed since the baseline, per Connect.
+    private(set) var slashChanges: [String: [String]] = [:]
     private(set) var reloading: Set<String> = []
     /// The newest list the Host gave for each Connect (claude's answer or not), for the menu.
     private(set) var slashLists: [String: [SlashCommand]] = [:]
@@ -380,7 +380,7 @@ final class ConnectStore {
         guard c.cwd != nil, SlashRules.fromClaude(list) else { return list }
         slashLatest[c.conn] = list
         if let base = slashBaseline[c.conn] {
-            slashChanges[c.conn] = SlashRules.changes(base: base, now: list)
+            slashChanges[c.conn] = SlashRules.pluginChanges(base: base, now: list)
         } else {
             slashBaseline[c.conn] = list
         }
@@ -393,24 +393,21 @@ final class ConnectStore {
         slashChanges[conn] = nil
     }
 
-    /// Has claude read the changed skills (and plugins) again; one at a time per Connect.
+    /// Has claude read the plugins again; one at a time per Connect.
     func reloadCommands(_ c: ConnState) async {
-        guard let change = slashChanges[c.conn], !reloading.contains(c.conn) else { return }
+        guard slashChanges[c.conn] != nil, !reloading.contains(c.conn) else { return }
         let (gen, target) = (generation, slashLatest[c.conn])
         reloading.insert(c.conn)
         defer { if generation == gen { reloading.remove(c.conn) } }
-        for name in change.plugins ? ["reload-skills", "reload-plugins"] : ["reload-skills"] {
-            guard generation == gen else { return }
-            let r = await command(c.conn, ["type": "slash", "command": .string(name)])
-            guard generation == gen else { return }
-            guard r.success else {
-                if let id = c.sessionId { errors[id] = "Reload 失败：\(r.errorText)" }
-                return
-            }
+        let r = await command(c.conn, ["type": "slash", "command": "reload-plugins"])
+        guard generation == gen else { return }
+        guard r.success else {
+            if let id = c.sessionId { errors[id] = "Reload 失败：\(r.errorText)" }
+            return
         }
         // What came meanwhile is still a change from what was reloaded.
         slashBaseline[c.conn] = target
-        slashChanges[c.conn] = target.flatMap { base in slashLatest[c.conn].flatMap { SlashRules.changes(base: base, now: $0) } }
+        slashChanges[c.conn] = target.flatMap { base in slashLatest[c.conn].flatMap { SlashRules.pluginChanges(base: base, now: $0) } }
         notes[c.conn] = "已提交 Reload"
     }
 

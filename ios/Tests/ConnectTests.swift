@@ -717,37 +717,29 @@ final class SlashRulesTests: XCTestCase {
         SlashCommand(name: name, source: source, description: description)
     }
 
-    func testChangesNameWhatWasAddedChangedOrRemoved() {
-        let base = [Self.custom("a", "user", "x"), Self.custom("b"), Self.custom("old")]
-        XCTAssertNil(SlashRules.changes(base: base, now: base))
-        let now = [Self.custom("a", "user", "y"), Self.custom("b"), Self.custom("new")]
-        let r = SlashRules.changes(base: base, now: now)
-        XCTAssertEqual(r?.names, ["a", "new", "old"])
-        XCTAssertEqual(r?.plugins, false)
-        let hint = [SlashCommand(name: "b", source: "user", argumentHint: "<x>")]
-        XCTAssertEqual(SlashRules.changes(base: [Self.custom("b")], now: hint)?.names, ["b"])
+    func testAPluginsCommandAddedChangedOrRemovedIsAChange() {
+        let base = [Self.custom("a"), Self.custom("k:x", "plugin", "x"), Self.custom("k:old", "plugin")]
+        XCTAssertNil(SlashRules.pluginChanges(base: base, now: base))
+        let now = [Self.custom("a"), Self.custom("k:x", "plugin", "y"), Self.custom("k:new", "plugin")]
+        XCTAssertEqual(SlashRules.pluginChanges(base: base, now: now), ["k:x", "k:new", "k:old"])
     }
 
-    func testAPluginsChangeAsksForReloadPlugins() {
-        let r = SlashRules.changes(base: [Self.custom("a")], now: [Self.custom("a"), Self.custom("k:x", "plugin")])
-        XCTAssertEqual(r?.names, ["k:x"])
-        XCTAssertEqual(r?.plugins, true)
-        XCTAssertEqual(SlashRules.changes(base: [Self.custom("k:x", "plugin")], now: [])?.plugins, true)
+    func testOtherSkillsAndCommandsAreNoChange() {
+        let base = [Self.custom("dots-review"), Self.custom("k:x", "plugin")]
+        XCTAssertNil(SlashRules.pluginChanges(base: base, now: [Self.custom("bot-review"), Self.custom("k:x", "plugin")]))
+        XCTAssertNil(SlashRules.pluginChanges(base: [Self.custom("a", "user")], now: [Self.custom("a", "project")]))
     }
 
-    func testASourceChangeCountsAndEitherSideMakesAPlugin() {
-        let r = SlashRules.changes(base: [Self.custom("a", "plugin", "d")], now: [Self.custom("a", "project", "d")])
-        XCTAssertEqual(r?.names, ["a"])
-        XCTAssertEqual(r?.plugins, true)
-        let r2 = SlashRules.changes(base: [Self.custom("a", "project", "d")], now: [Self.custom("a", "plugin", "d")])
-        XCTAssertEqual(r2?.plugins, true)
-        XCTAssertEqual(SlashRules.changes(base: [Self.custom("a", "user")], now: [Self.custom("a", "project")])?.plugins, false)
+    func testAPluginOnEitherSideOfAReplacementCounts() {
+        let (plugin, project) = ([Self.custom("a", "plugin", "d")], [Self.custom("a", "project", "d")])
+        XCTAssertEqual(SlashRules.pluginChanges(base: plugin, now: project), ["a"])
+        XCTAssertEqual(SlashRules.pluginChanges(base: project, now: plugin), ["a"])
     }
 
     func testBuiltInCommandsDoNotCountAsChanges() {
         let base = [Self.custom("a"), SlashCommand(name: "cost", source: "builtin")]
         let now = [Self.custom("a"), SlashCommand(name: "cost", source: "builtin", description: "new"), SlashCommand(name: "vim")]
-        XCTAssertNil(SlashRules.changes(base: base, now: now))
+        XCTAssertNil(SlashRules.pluginChanges(base: base, now: now))
     }
 
     func testOnlyAListWithCompactIsClaudes() {

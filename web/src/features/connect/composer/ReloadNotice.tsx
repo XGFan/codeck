@@ -4,12 +4,12 @@ import type { SlashCommand } from "@/ipc/bindings";
 import type { ConnState } from "../state/conn";
 import { useConnect } from "../state/store";
 import { ErrorNotice, NoticeCard } from "../Notice";
-import { baselines, fromClaude, shownSince, slashChanges } from "./reload";
+import { baselines, fromClaude, pluginChanges, shownSince } from "./reload";
 
 /**
- * Skills or commands changed since this Connection's claude read them (a newer list than the one it started with):
- * offered to Reload (`/reload-skills`, and `/reload-plugins` for a plugin's), while idle. Dismissed, the list as it is
- * becomes the one compared with.
+ * Plugins' commands changed since this Connection's claude read them (a newer list than the one it started with):
+ * offered to Reload (`/reload-plugins`), shown only while that can run (idle). Dismissed, the list as it is becomes the
+ * one compared with.
  */
 export function ReloadNotice({
   c,
@@ -33,34 +33,28 @@ export function ReloadNotice({
     if (claude && !baselines.has(c.conn)) baselines.set(c.conn, claude);
   }, [c.conn, claude]);
   const base = baselines.get(c.conn);
-  const change = base && claude ? slashChanges(base, claude) : null;
+  const names = base && claude ? pluginChanges(base, claude) : null;
   const settle = () => {
     if (claude) baselines.set(c.conn, claude);
     compared((n) => n + 1);
   };
   const reload = async () => {
-    if (!change || reloading) return;
+    if (!names || reloading) return;
     setReloading(true);
     setError(null);
-    for (const name of change.plugins ? ["reload-skills", "reload-plugins"] : ["reload-skills"]) {
-      const r = await command(c.conn, { type: "slash", command: name });
-      if (!r.success) {
-        setReloading(false);
-        return setError(`Reload 失败：${r.error?.message ?? r.error?.code ?? ""}`);
-      }
-    }
+    const r = await command(c.conn, { type: "slash", command: "reload-plugins" });
     setReloading(false);
+    if (!r.success) return setError(`Reload 失败：${r.error?.message ?? r.error?.code ?? ""}`);
     setDone(true);
     settle();
   };
-  const names = change?.names ?? [];
   return (
     <>
-      {change && (
+      {names && (c.state === "idle" || reloading) && (
         <NoticeCard
           testId="slash-changed"
           icon={<RefreshCw size={17} strokeWidth={1.7} />}
-          title="检测到 skill 或命令有改动"
+          title="检测到插件有改动"
           desc={
             names
               .slice(0, 3)
@@ -71,15 +65,15 @@ export function ReloadNotice({
           action={{
             label: reloading ? "Reload 中…" : "Reload",
             primary: true,
-            disabled: reloading || c.state !== "idle",
-            title: c.state === "idle" ? "让这个 Session 重新读取 skill 与命令" : "空闲时可 Reload",
+            disabled: reloading,
+            title: "让这个 Session 重新读取插件",
             testId: "slash-reload",
             onClick: () => void reload(),
           }}
         />
       )}
       {error && <ErrorNotice text={error} onClose={() => setError(null)} />}
-      {done && !change && (
+      {done && !names && (
         <NoticeCard
           testId="slash-reloaded"
           icon={<RefreshCw size={17} strokeWidth={1.7} />}

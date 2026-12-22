@@ -35,8 +35,8 @@ struct ConnectedBar: View {
                     if let error {
                         ErrorLine(text: error) { store.setError(sessionId, nil) }
                     }
-                    if let change = store.slashChanges[c.conn] {
-                        ReloadNotice(c: c, names: change.names)
+                    if let names = store.slashChanges[c.conn], c.state == .idle || store.reloading.contains(c.conn) {
+                        ReloadNotice(c: c, names: names)
                     }
                     if !c.queue.isEmpty { QueueChips(queue: c.queue, c: c, sessionId: sessionId) }
                     Composer(c: c, sessionId: sessionId, text: $text, images: $images, showingTasks: $showingTasks, focused: $focused) {
@@ -105,7 +105,7 @@ struct ConnectedBar: View {
     }
 }
 
-/// Skills or commands changed after the Session began: Reload (idle only) has claude read them again.
+/// Plugins' commands changed after the Session began: Reload has claude read them again. Shown only while it can run (idle).
 private struct ReloadNotice: View {
     let c: ConnState
     let names: [String]
@@ -116,7 +116,7 @@ private struct ReloadNotice: View {
         let shown = names.prefix(3).map { "/\($0)" }.joined(separator: "、")
         HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("检测到 skill 或命令有改动").font(.subheadline)
+                Text("检测到插件有改动").font(.subheadline)
                 Text(names.count > 3 ? "\(shown) 等 \(names.count) 个" : shown)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -125,7 +125,7 @@ private struct ReloadNotice: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("Reload") { Task { await store.reloadCommands(c) } }
                 .font(.subheadline.weight(.semibold))
-                .disabled(c.state != .idle || store.reloading.contains(c.conn))
+                .disabled(store.reloading.contains(c.conn))
             Button("关闭", systemImage: "xmark") { store.dismissSlashChanges(c.conn) }
                 .labelStyle(.iconOnly)
                 .font(.footnote.weight(.semibold))

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SlashCommand } from "@/ipc/bindings";
-import { fromClaude, slashChanges } from "./reload";
+import { fromClaude, pluginChanges } from "./reload";
 
 const cmd = (name: string, source: SlashCommand["source"], description: string | null = null): SlashCommand => ({
   name,
@@ -14,28 +14,20 @@ const cmd = (name: string, source: SlashCommand["source"], description: string |
 });
 const BASE = [cmd("compact", "builtin"), cmd("greet", "project", "Say hi"), cmd("kit:review", "plugin")];
 
-describe("slashChanges", () => {
-  it("nothing changed, or only the built-in commands", () => {
-    expect(slashChanges(BASE, [...BASE])).toBeNull();
-    expect(slashChanges(BASE, [...BASE, cmd("new-builtin", "builtin")])).toBeNull();
+describe("pluginChanges", () => {
+  it("nothing changed, or only what is not a plugin's", () => {
+    expect(pluginChanges(BASE, [...BASE])).toBeNull();
+    expect(pluginChanges(BASE, [...BASE, cmd("new-builtin", "builtin")])).toBeNull();
+    // A skill renamed: claude sees it by itself.
+    expect(pluginChanges(BASE, [BASE[0]!, cmd("welcome", "project", "Say hi"), BASE[2]!])).toBeNull();
   });
 
-  it("a command added, removed or described otherwise", () => {
-    expect(slashChanges(BASE, [...BASE, cmd("tidy", "user")])).toEqual({ names: ["tidy"], plugins: false });
-    expect(slashChanges(BASE, [BASE[0]!, BASE[2]!])).toEqual({ names: ["greet"], plugins: false });
-    expect(slashChanges(BASE, [BASE[0]!, cmd("greet", "project", "Say hello"), BASE[2]!])).toEqual({
-      names: ["greet"],
-      plugins: false,
-    });
-  });
-
-  it("a plugin's change takes a plugin reload too", () => {
-    expect(slashChanges(BASE, [BASE[0]!, BASE[1]!])).toEqual({ names: ["kit:review"], plugins: true });
+  it("a plugin's command added, removed, described otherwise or replaced", () => {
+    expect(pluginChanges(BASE, [...BASE, cmd("tidy", "user"), cmd("kit:fmt", "plugin")])).toEqual(["kit:fmt"]);
+    expect(pluginChanges(BASE, [BASE[0]!, BASE[1]!])).toEqual(["kit:review"]);
+    expect(pluginChanges(BASE, [BASE[0]!, BASE[1]!, cmd("kit:review", "plugin", "Review")])).toEqual(["kit:review"]);
     // Replaced by a Project's command of that name, described the same.
-    expect(slashChanges(BASE, [BASE[0]!, BASE[1]!, cmd("kit:review", "project")])).toEqual({
-      names: ["kit:review"],
-      plugins: true,
-    });
+    expect(pluginChanges(BASE, [BASE[0]!, BASE[1]!, cmd("kit:review", "project")])).toEqual(["kit:review"]);
   });
 });
 

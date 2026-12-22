@@ -15,16 +15,17 @@ const own = (list: SlashCommand[]) =>
   );
 
 /**
- * What changed in the skills and commands since `base` (a command added, removed or described otherwise): their
- * names, and whether a plugin's did (that takes `/reload-plugins` too); `null` when nothing did.
+ * The plugins' commands that changed since `base` (added, removed or described otherwise; one replaced by a Project's
+ * command too); `null` when none did. Others are left out: claude watches the skill directories itself, and the list
+ * does not tell a skill from a `commands/*.md`, which it does not watch.
  */
-export function slashChanges(base: SlashCommand[], now: SlashCommand[]): { names: string[]; plugins: boolean } | null {
+export function pluginChanges(base: SlashCommand[], now: SlashCommand[]): string[] | null {
   const [a, b] = [own(base), own(now)];
-  const names = [...new Set([...a.keys(), ...b.keys()])].filter((n) => a.get(n) !== b.get(n));
-  if (names.length === 0) return null;
-  // A plugin's added or gone (one replaced by a Project's command too).
   const plugin = (list: SlashCommand[], n: string) => list.some((c) => c.name === n && c.source === "plugin");
-  return { names, plugins: names.some((n) => plugin(base, n) || plugin(now, n)) };
+  const names = [...new Set([...a.keys(), ...b.keys()])].filter(
+    (n) => a.get(n) !== b.get(n) && (plugin(base, n) || plugin(now, n)),
+  );
+  return names.length > 0 ? names : null;
 }
 
 /** Each Connection's list as claude first gave it, or as it was last reloaded or the change dismissed. */

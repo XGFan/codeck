@@ -299,9 +299,9 @@ enum SlashRules {
     /// Whether `list` is what claude answered: it has `compact`, which the Host's built-in table lacks.
     static func fromClaude(_ list: [SlashCommand]) -> Bool { list.contains { $0.name == "compact" } }
 
-    /// What differs in the commands that are not built in, `base` to `now`: the names (added, changed, then removed;
-    /// a command's source counts) and whether a plugin's command, on either side, is among them (a Reload then takes `reload-plugins` too); nil without a change.
-    static func changes(base: [SlashCommand], now: [SlashCommand]) -> (names: [String], plugins: Bool)? {
+    /// The plugins' commands that differ, `base` to `now` (added, changed, then removed; one replaced by a command
+    /// from elsewhere too); nil without any. Others are left out: claude watches the skill directories itself.
+    static func pluginChanges(base: [SlashCommand], now: [SlashCommand]) -> [String]? {
         func custom(_ list: [SlashCommand]) -> [SlashCommand] { list.filter { $0.source != "builtin" } }
         let (was, cur) = (custom(base), custom(now))
         func same(_ a: SlashCommand, _ b: SlashCommand) -> Bool {
@@ -309,10 +309,9 @@ enum SlashRules {
         }
         let changed = cur.filter { n in was.first { $0.name == n.name }.map { !same($0, n) } ?? true }
             + was.filter { w in !cur.contains { $0.name == w.name } }
-        guard !changed.isEmpty else { return nil }
         // A plugin's command on either side: it is the one that was replaced, or the one that came.
-        let plugins = changed.contains { c in [was, cur].contains { $0.contains { $0.name == c.name && $0.source == "plugin" } } }
-        return (changed.map(\.name), plugins)
+        let names = changed.map(\.name).filter { n in (was + cur).contains { $0.name == n && $0.source == "plugin" } }
+        return names.isEmpty ? nil : names
     }
 
     /// The short phrase for a command the menu shows greyed (not sent with arguments or without), nil when it can be

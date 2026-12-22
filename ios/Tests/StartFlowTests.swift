@@ -329,9 +329,9 @@ final class ResumeAgainstHostTests: XCTestCase {
         StubHost.answer("list_slash_commands", list(#", {"name": "mine", "source": "project"}"#))
         _ = await store.fetchSlashCommands(c)
         XCTAssertNil(store.slashChanges["c1"], "the first list with a directory is the baseline")
-        StubHost.answer("list_slash_commands", list(#", {"name": "mine", "source": "project"}, {"name": "new", "source": "user"}"#))
+        StubHost.answer("list_slash_commands", list(#", {"name": "mine", "source": "project"}, {"name": "kit:new", "source": "plugin"}"#))
         _ = await store.fetchSlashCommands(c)
-        XCTAssertEqual(store.slashChanges["c1"]?.names, ["new"])
+        XCTAssertEqual(store.slashChanges["c1"], ["kit:new"])
     }
 
     func testASecondTapStartsNothing() async {

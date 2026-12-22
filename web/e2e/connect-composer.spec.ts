@@ -669,7 +669,7 @@ test("斜杠命令：/status、/hooks 是只读视图，/export 复制对话的 
   expect(await lastSent(page, "prompt")).toBeUndefined();
 });
 
-test("斜杠命令：Connect 后新增的命令提示 Reload，Reload 发 /reload-skills", async ({ page }) => {
+test("斜杠命令：Connect 后插件有改动时提示 Reload，忙时不提示，Reload 发 /reload-plugins", async ({ page }) => {
   // A recording whose Session's directory is known (the list is that directory's).
   await page.goto("/");
   await page.locator('[data-testid=session-row][data-session-id="c1a70000-0000-4000-8000-0000000000c1"]').click();
@@ -680,28 +680,40 @@ test("斜杠命令：Connect 后新增的命令提示 Reload，Reload 发 /reloa
   await expect(page.getByTestId("slash-menu")).toBeVisible();
   const changed = page.getByTestId("slash-changed");
   await expect(changed).toHaveCount(0);
-  // A command added meanwhile: the list read again shows it.
-  await page.evaluate(() =>
-    window.__cvMock!.editSlashCommands((l) => [
-      ...l,
-      {
-        name: "tidy",
-        description: "整理",
-        argumentHint: null,
-        aliases: [],
-        source: "user",
-        handling: "text",
-        argsHandling: "text",
-        interactive: false,
-      },
-    ]),
-  );
-  await page.getByTestId("slash-refresh").click();
-  await expect(changed).toContainText("检测到 skill 或命令有改动");
-  await expect(changed).toContainText("/tidy");
+  // Added meanwhile, the list read again: a skill (claude sees it by itself), then a plugin's command.
+  const add = async (name: string, source: "user" | "plugin") => {
+    await page.evaluate(
+      ([name, source]) =>
+        window.__cvMock!.editSlashCommands((l) => [
+          ...l,
+          {
+            name,
+            description: "整理",
+            argumentHint: null,
+            aliases: [],
+            source,
+            handling: "text",
+            argsHandling: "text",
+            interactive: false,
+          },
+        ]),
+      [name, source] as const,
+    );
+    await page.getByTestId("slash-refresh").click();
+    await expect(page.getByTestId("slash-menu")).toContainText(`/${name}`);
+  };
+  await add("tidy", "user");
+  await expect(changed).toHaveCount(0);
+  await add("tidy-kit:run", "plugin");
+  await expect(changed).toContainText("检测到插件有改动");
+  await expect(changed).toContainText("/tidy-kit:run");
+  await expect(changed).not.toContainText("/tidy、");
   await input.fill("");
+  await page.evaluate(() => window.__cvCcrpc!.emit({ type: "state", state: "busy", waiting: null }));
+  await expect(changed).toHaveCount(0);
+  await page.evaluate(() => window.__cvCcrpc!.emit({ type: "state", state: "idle", waiting: null }));
   await changed.getByTestId("slash-reload").click();
-  await expect.poll(() => lastSent(page, "slash")).toMatchObject({ command: "reload-skills" });
+  await expect.poll(() => lastSent(page, "slash")).toMatchObject({ command: "reload-plugins" });
   await expect(changed).toHaveCount(0);
   await expect(page.getByTestId("slash-reloaded")).toBeVisible();
 });
