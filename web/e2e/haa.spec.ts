@@ -440,6 +440,20 @@ test("Worker 的行点开右侧面板看它的对话、再点收起；agy、code
   await agyRow.getByRole("button").focus();
   await page.keyboard.press("Enter");
   await expect(panel).toBeVisible();
+
+  // Hover tooltips on name, task, and token cells are not occluded by the row button.
+  const hitTitles = await agyRow.evaluate((rowEl) => {
+    const titled = Array.from(rowEl.querySelectorAll<HTMLElement>("[title]")).filter(
+      (el) => el.getBoundingClientRect().width > 0,
+    );
+    return titled.map((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + Math.min(r.width / 2, 8), r.top + r.height / 2);
+      return { expected: el.getAttribute("title"), hitTitle: hit?.closest("[title]")?.getAttribute("title") ?? null };
+    });
+  });
+  expect(hitTitles.length).toBeGreaterThanOrEqual(3);
+  for (const h of hitTitles) expect(h.hitTitle).toBe(h.expected);
 });
 
 test("运行中的 Worker：文件一变面板就重读、停在底部，底部写它正在做的一步", async ({ page }) => {

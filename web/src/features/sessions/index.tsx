@@ -135,43 +135,50 @@ function FilteredList({ sel }: { sel: Selection }) {
           {formatCount(rows.length)}
         </span>
       </div>
-      <SidebarSessionList
-        scrollRef={scrollRef}
-        label="Session 列表"
-        sessionIds={rowIds}
-        sel={sel}
-        onNavigate={(next) => virtualizer.scrollToIndex(next, { align: "auto" })}
-        className="min-h-0 flex-1 overflow-y-auto px-[6px] pt-[4px] pb-[10px] outline-none"
-        empty={
-          data && rows.length === 0 ? (
-            <div className="p-6 text-center text-[12px] text-secondary">没有 Session</div>
-          ) : undefined
-        }
-      >
-        <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-          {virtualizer.getVirtualItems().map((v) => {
-            const s = rows[v.index]!;
-            return (
-              <div
-                key={v.key}
-                role="listitem"
-                className="absolute top-0 left-0 w-full"
-                style={{ transform: `translateY(${v.start}px)` }}
-              >
-                <Row
-                  s={s}
-                  depth={0}
-                  tag={tagOf(s)}
-                  dotSlot
-                  testId="session-row"
-                  selected={s.id === sel.sessionId}
-                  onOpen={sel.pick}
-                />
-              </div>
-            );
-          })}
-        </div>
-      </SidebarSessionList>
+      {(() => {
+        const virtualItems = virtualizer.getVirtualItems();
+        const renderedSessionIds = virtualItems.map((v) => rows[v.index]!.id);
+        return (
+          <SidebarSessionList
+            scrollRef={scrollRef}
+            label="Session 列表"
+            sessionIds={rowIds}
+            renderedSessionIds={renderedSessionIds}
+            sel={sel}
+            onNavigate={(next) => virtualizer.scrollToIndex(next, { align: "auto" })}
+            className="min-h-0 flex-1 overflow-y-auto px-[6px] pt-[4px] pb-[10px] outline-none"
+            empty={
+              data && rows.length === 0 ? (
+                <div className="p-6 text-center text-[12px] text-secondary">没有 Session</div>
+              ) : undefined
+            }
+          >
+            <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+              {virtualItems.map((v) => {
+                const s = rows[v.index]!;
+                return (
+                  <div
+                    key={v.key}
+                    role="listitem"
+                    className="absolute top-0 left-0 w-full"
+                    style={{ transform: `translateY(${v.start}px)` }}
+                  >
+                    <Row
+                      s={s}
+                      depth={0}
+                      tag={tagOf(s)}
+                      dotSlot
+                      testId="session-row"
+                      selected={s.id === sel.sessionId}
+                      onOpen={sel.pick}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </SidebarSessionList>
+        );
+      })()}
     </>
   );
 }

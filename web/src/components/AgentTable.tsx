@@ -85,12 +85,12 @@ export function AgentTableRows({ children }: { children: ReactNode }) {
   return <div className="-mx-1.5 max-h-[45vh] overflow-x-hidden overflow-y-auto">{children}</div>;
 }
 
-/** One row; a `NameCell` with `onOpen` toggles the row's conversation in the right panel (`open`: the panel shows it). */
+/** One row; with `onOpen` it toggles the row's conversation in the right panel (`open`: the panel shows it). */
 export function AgentRow({
   testId,
   state,
   open,
-  interactive = false,
+  onOpen,
   attrs,
   className,
   children,
@@ -98,7 +98,7 @@ export function AgentRow({
   testId: string;
   state: string;
   open: boolean;
-  interactive?: boolean;
+  onOpen?: () => void;
   attrs?: Record<`data-${string}`, string | undefined>;
   className?: string;
   children: ReactNode;
@@ -109,10 +109,19 @@ export function AgentRow({
       data-state={state}
       data-open={open || undefined}
       {...attrs}
+      onClick={
+        onOpen
+          ? (e) => {
+              // Clicks on native buttons inside the row (NameCell or StopButton) handle themselves.
+              if ((e.target as HTMLElement).closest("button")) return;
+              onOpen();
+            }
+          : undefined
+      }
       className={cn(
         AGENT_GRID,
         "relative h-[24px] overflow-hidden rounded-[5px] px-1.5",
-        interactive && "cursor-pointer hover:bg-selection/60",
+        onOpen && "cursor-pointer hover:bg-selection/60",
         open && "bg-selection hover:bg-selection",
         className,
       )}
@@ -122,7 +131,7 @@ export function AgentRow({
   );
 }
 
-/** The name cell: a state dot and the name, emphasized while it works; with `onOpen`, a native stretched row button. */
+/** The name cell: a state dot and the name, emphasized while it works; with `onOpen`, a native row action button. */
 export function NameCell({
   dot,
   active,
@@ -156,7 +165,7 @@ export function NameCell({
           type="button"
           aria-pressed={open}
           onClick={onOpen}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-[6px] text-left whitespace-nowrap outline-none after:absolute after:inset-0 after:rounded-[5px] after:content-[''] focus-visible:after:ring-1 focus-visible:after:ring-accent focus-visible:after:ring-inset"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-[6px] text-left whitespace-nowrap outline-none after:pointer-events-none after:absolute after:inset-0 after:rounded-[5px] after:content-[''] focus-visible:after:ring-1 focus-visible:after:ring-accent focus-visible:after:ring-inset"
         >
           {content}
         </button>

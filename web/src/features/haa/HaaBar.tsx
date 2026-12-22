@@ -102,7 +102,7 @@ function WorkerRow({ w, now, onOpen, open }: { w: HaaWorker; now: number; onOpen
   const taskTooltip = formatTaskTooltip(w);
 
   return (
-    <AgentRow testId="haa-worker" state={w.state} open={open} interactive={Boolean(onOpen)}>
+    <AgentRow testId="haa-worker" state={w.state} open={open} onOpen={onOpen}>
       <NameCell
         dot={DOT_CLASS[w.state]}
         active={isActiveState(w.state)}

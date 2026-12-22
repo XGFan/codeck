@@ -47,7 +47,7 @@ import {
 import { NewSessionDialog } from "./NewSessionDialog";
 import { RenameDialog } from "./RenameDialog";
 import { forkingSessions, pendingSessions } from "./pending";
-import { SidebarSessionList } from "./SidebarSessionList";
+import { SidebarSessionList, useSessionListRow } from "./SidebarSessionList";
 import { openWorkerLaunch } from "./workerLaunch";
 
 const NO_PROJECTS: ProjectSummary[] = [];
@@ -345,49 +345,58 @@ function RecentPanel({
         <span className="flex-1" />
         <Chevron open={open} />
       </button>
-      {open && (
-        <SidebarSessionList
-          scrollRef={scrollRef}
-          label="Recent Session"
-          sessionIds={ids}
-          sel={sel}
-          onNavigate={(_n, id) => {
-            const i = items.findIndex((it) => it.kind === "row" && it.s.id === id);
-            if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
-          }}
-          className="min-h-0 flex-1 overflow-y-auto px-[6px] pb-[4px] outline-none"
-        >
-          <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
-            {virtualizer.getVirtualItems().map((v) => {
-              const it = items[v.index]!;
-              return (
-                <div
-                  key={v.key}
-                  role="listitem"
-                  className="absolute top-0 left-0 w-full"
-                  style={{ transform: `translateY(${v.start}px)` }}
-                >
-                  {it.kind === "worker" ? (
-                    <WorkerRow owner={it.owner} w={it.w} depth={0} />
-                  ) : (
-                    <Row
-                      s={it.s}
-                      depth={0}
-                      tag={it.s.projectId ? (names.get(it.s.projectId) ?? null) : null}
-                      plainTag
-                      testId="recent-row"
-                      selected={it.s.id === sel.sessionId}
-                      onOpen={sel.pick}
-                      workersOpen={workers.isOpen("recent", it.s.id)}
-                      onToggleWorkers={() => workers.toggle("recent", it.s.id)}
-                    />
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </SidebarSessionList>
-      )}
+      {open &&
+        (() => {
+          const virtualItems = virtualizer.getVirtualItems();
+          const renderedSessionIds = virtualItems.flatMap((v) => {
+            const it = items[v.index];
+            return it?.kind === "row" ? [it.s.id] : [];
+          });
+          return (
+            <SidebarSessionList
+              scrollRef={scrollRef}
+              label="Recent Session"
+              sessionIds={ids}
+              renderedSessionIds={renderedSessionIds}
+              sel={sel}
+              onNavigate={(_n, id) => {
+                const i = items.findIndex((it) => it.kind === "row" && it.s.id === id);
+                if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
+              }}
+              className="min-h-0 flex-1 overflow-y-auto px-[6px] pb-[4px] outline-none"
+            >
+              <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+                {virtualItems.map((v) => {
+                  const it = items[v.index]!;
+                  return (
+                    <div
+                      key={v.key}
+                      role="listitem"
+                      className="absolute top-0 left-0 w-full"
+                      style={{ transform: `translateY(${v.start}px)` }}
+                    >
+                      {it.kind === "worker" ? (
+                        <WorkerRow owner={it.owner} w={it.w} depth={0} />
+                      ) : (
+                        <Row
+                          s={it.s}
+                          depth={0}
+                          tag={it.s.projectId ? (names.get(it.s.projectId) ?? null) : null}
+                          plainTag
+                          testId="recent-row"
+                          selected={it.s.id === sel.sessionId}
+                          onOpen={sel.pick}
+                          workersOpen={workers.isOpen("recent", it.s.id)}
+                          onToggleWorkers={() => workers.toggle("recent", it.s.id)}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </SidebarSessionList>
+          );
+        })()}
     </section>
   );
 }
@@ -714,66 +723,78 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
           </button>
         )}
       </div>
-      <SidebarSessionList
-        scrollRef={scrollRef}
-        label="Session 列表"
-        sessionIds={rowIds}
-        sel={sel}
-        onNavigate={(_n, id) => {
-          const i = items.findIndex((it) => it.kind === "row" && it.s.id === id);
-          if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
-        }}
-        className={cn(
-          "min-h-0 flex-1 overflow-y-auto px-[6px] pb-[10px] outline-none",
-          drag && "cursor-grabbing select-none",
-        )}
-        empty={
-          sidebar && sidebar.groups.length === 0 ? (
-            <div className="px-2.5 py-1 text-[12px] text-secondary">点「+」添加 Project，它的 Session 会列在这里。</div>
-          ) : undefined
-        }
-      >
-        <div
-          className="relative w-full"
-          // While dragging, room above (`pad`) and below, so the folded list can sit with the pressed header in place.
-          style={{
-            height: virtualizer.getTotalSize() + (drag ? drag.pad + (scrollRef.current?.clientHeight ?? 0) : 0),
-          }}
-        >
-          {virtualizer.getVirtualItems().map((v) => {
-            const it = items[v.index]!;
-            return (
-              <div
-                key={v.key}
-                role="listitem"
-                className="absolute top-0 left-0 w-full"
-                style={{ height: HEIGHT[it.kind], transform: `translateY(${v.start + (drag?.pad ?? 0)}px)` }}
-              >
-                {render(it)}
-              </div>
-            );
-          })}
-          {drag && (
+      {(() => {
+        const virtualItems = virtualizer.getVirtualItems();
+        const renderedSessionIds = virtualItems.flatMap((v) => {
+          const it = items[v.index];
+          return it?.kind === "row" ? [it.s.id] : [];
+        });
+        return (
+          <SidebarSessionList
+            scrollRef={scrollRef}
+            label="Session 列表"
+            sessionIds={rowIds}
+            renderedSessionIds={renderedSessionIds}
+            sel={sel}
+            onNavigate={(_n, id) => {
+              const i = items.findIndex((it) => it.kind === "row" && it.s.id === id);
+              if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
+            }}
+            className={cn(
+              "min-h-0 flex-1 overflow-y-auto px-[6px] pb-[10px] outline-none",
+              drag && "cursor-grabbing select-none",
+            )}
+            empty={
+              sidebar && sidebar.groups.length === 0 ? (
+                <div className="px-2.5 py-1 text-[12px] text-secondary">
+                  点「+」添加 Project，它的 Session 会列在这里。
+                </div>
+              ) : undefined
+            }
+          >
             <div
-              data-testid="drop-line"
-              aria-hidden
-              className="pointer-events-none absolute right-1 left-1 h-0.5 rounded-full bg-accent"
-              style={{ top: Math.max(0, drag.pad + drag.to * ROW_PX - 1) }}
-            />
-          )}
-          {lifted && (
-            <div
-              aria-hidden
-              className="pointer-events-none absolute right-1 left-2 flex h-[30px] -rotate-1 items-center gap-1.5 rounded-[7px] border border-border bg-ground px-2 font-semibold shadow-[0_8px_24px_rgba(0,0,0,0.16),0_1px_3px_rgba(0,0,0,0.08)]"
-              style={{ top: drag.pad + drag.y - 15 }}
+              className="relative w-full"
+              // While dragging, room above (`pad`) and below, so the folded list can sit with the pressed header in place.
+              style={{
+                height: virtualizer.getTotalSize() + (drag ? drag.pad + (scrollRef.current?.clientHeight ?? 0) : 0),
+              }}
             >
-              <GripVertical size={12} strokeWidth={2} className="text-secondary" />
-              {lifted.name}
-              <span className="text-[11px] font-normal text-secondary">{formatCount(lifted.total)}</span>
+              {virtualItems.map((v) => {
+                const it = items[v.index]!;
+                return (
+                  <div
+                    key={v.key}
+                    role="listitem"
+                    className="absolute top-0 left-0 w-full"
+                    style={{ height: HEIGHT[it.kind], transform: `translateY(${v.start + (drag?.pad ?? 0)}px)` }}
+                  >
+                    {render(it)}
+                  </div>
+                );
+              })}
+              {drag && (
+                <div
+                  data-testid="drop-line"
+                  aria-hidden
+                  className="pointer-events-none absolute right-1 left-1 h-0.5 rounded-full bg-accent"
+                  style={{ top: Math.max(0, drag.pad + drag.to * ROW_PX - 1) }}
+                />
+              )}
+              {lifted && (
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute right-1 left-2 flex h-[30px] -rotate-1 items-center gap-1.5 rounded-[7px] border border-border bg-ground px-2 font-semibold shadow-[0_8px_24px_rgba(0,0,0,0.16),0_1px_3px_rgba(0,0,0,0.08)]"
+                  style={{ top: drag.pad + drag.y - 15 }}
+                >
+                  <GripVertical size={12} strokeWidth={2} className="text-secondary" />
+                  {lifted.name}
+                  <span className="text-[11px] font-normal text-secondary">{formatCount(lifted.total)}</span>
+                </div>
+              )}
             </div>
-          )}
-        </div>
-      </SidebarSessionList>
+          </SidebarSessionList>
+        );
+      })()}
     </>
   );
 }
@@ -948,6 +969,7 @@ export function Row({
   const live = keeping && s.live === "waiting" ? "idle" : s.live;
   const indent = depth === 2 ? "pl-[46px]" : depth === 1 ? "pl-[30px]" : "pl-[10px]";
   const hasWorkers = s.workers.length > 0 && Boolean(onToggleWorkers);
+  const { tabIndex, focusList } = useSessionListRow(s.id);
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -955,21 +977,24 @@ export function Row({
           data-testid={testId}
           data-session-id={s.id}
           data-pending={s.pending ? "" : undefined}
-          className={cn(
-            "flex h-[28px] w-full items-center gap-[4px] rounded-md pr-[8px] text-[13px] text-text hover:bg-black/[0.04] dark:hover:bg-white/[0.05]",
-            selected ? "bg-selection hover:bg-selection" : MENU_OPEN,
-          )}
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest("button")) return;
+            focusList?.();
+            onOpen(s.id);
+          }}
+          title={s.pending ? (s.cwd ?? undefined) : undefined}
+          className={cn(ROW, "relative", indent, selected ? "bg-selection hover:bg-selection" : MENU_OPEN)}
         >
           <button
             type="button"
             data-session-action=""
+            tabIndex={tabIndex}
             aria-current={selected ? "page" : undefined}
-            onClick={() => onOpen(s.id)}
-            title={s.pending ? (s.cwd ?? undefined) : undefined}
-            className={cn(
-              "flex h-full min-w-0 flex-1 cursor-default items-center gap-[7px] rounded-md text-left outline-none focus-visible:outline-2 focus-visible:outline-accent",
-              indent,
-            )}
+            onClick={(e) => {
+              if (e.detail > 0) focusList?.();
+              onOpen(s.id);
+            }}
+            className="flex h-full min-w-0 flex-1 cursor-default items-center gap-[7px] text-left outline-none after:pointer-events-none after:absolute after:inset-0 after:rounded-md after:content-[''] focus-visible:after:outline-2 focus-visible:after:outline-accent"
           >
             {done ? (
               <span
@@ -1000,17 +1025,6 @@ export function Row({
                 已完成
               </span>
             )}
-            {chip && (
-              <span className="max-w-[110px] shrink-0 truncate rounded bg-text/8 px-[5px] text-[11px] text-secondary">
-                {chip}
-              </span>
-            )}
-            {plainTag && !s.pending && tag && (
-              <span className="max-w-[88px] shrink-0 truncate text-[11px] text-secondary">{tag}</span>
-            )}
-            {time && !s.pending && (
-              <span className="shrink-0 text-[11px] text-secondary">{formatRelative(s.timeMs)}</span>
-            )}
           </button>
           {hasWorkers && onToggleWorkers && (
             <button
@@ -1024,6 +1038,17 @@ export function Row({
               <Bot size={12} strokeWidth={1.8} aria-hidden />
               {s.workers.length}
             </button>
+          )}
+          {chip && (
+            <span className="max-w-[110px] shrink-0 truncate rounded bg-text/8 px-[5px] text-[11px] text-secondary">
+              {chip}
+            </span>
+          )}
+          {plainTag && !s.pending && tag && (
+            <span className="max-w-[88px] shrink-0 truncate text-[11px] text-secondary">{tag}</span>
+          )}
+          {time && !s.pending && (
+            <span className="shrink-0 text-[11px] text-secondary">{formatRelative(s.timeMs)}</span>
           )}
         </div>
       </ContextMenuTrigger>

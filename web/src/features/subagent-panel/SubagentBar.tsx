@@ -50,7 +50,7 @@ function StopButton({ c, task }: { c: ConnState; task: Task }) {
         const r = await command(c.conn, { type: "stop_task", task_id: task.id });
         if (!r.success) setError(errorKey(c), `停止失败：${r.error?.message ?? ""}`);
       }}
-      className="relative z-10 hidden size-5 items-center justify-center justify-self-end rounded hover:bg-ground group-hover:flex group-focus-within:flex disabled:opacity-40"
+      className="hidden size-5 items-center justify-center justify-self-end rounded hover:bg-ground group-hover:flex group-focus-within:flex disabled:opacity-40"
     >
       <Square size={10} aria-hidden />
     </button>
@@ -83,7 +83,7 @@ function SubagentRow({
       testId="subagent-row"
       state={state}
       open={open}
-      interactive
+      onOpen={onOpen}
       className="group"
       attrs={{ "data-agent-id": run.agentId }}
     >

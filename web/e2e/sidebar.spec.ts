@@ -432,26 +432,54 @@ test.describe(() => {
     await expect(page.getByTestId("session-row").filter({ hasText: "迁移表单校验到 zod" })).toBeVisible();
   });
 
-  test("键盘操作：语义 list 中用 ↑↓ 与 Tab 导航 Session 与 haa Worker 按钮", async ({ page }) => {
+  test("键盘操作：语义 list 中点选后 ↑↓ 切换、单 Tab 停留点与 haa Worker 位置", async ({ page }) => {
     await page.goto("/");
-    await expect(page.getByRole("list", { name: "Live Session" })).toBeVisible();
-    await expect(page.getByRole("list", { name: "Session 列表" })).toBeVisible();
-    await expect(page.getByRole("list", { name: "Recent Session" })).toBeVisible();
+    const liveList = page.getByRole("list", { name: "Live Session" });
+    const projectList = page.getByRole("list", { name: "Session 列表" });
+    const recentList = page.getByRole("list", { name: "Recent Session" });
+    await expect(liveList).toBeVisible();
+    await expect(projectList).toBeVisible();
+    await expect(recentList).toBeVisible();
     await expect(page.getByRole("listbox")).toHaveCount(0);
 
-    const rows = page.getByTestId("session-row");
-    const firstBtn = rows.nth(0).getByRole("button").first();
-    const secondBtn = rows.nth(1).getByRole("button").first();
-    await firstBtn.focus();
-    await page.keyboard.press("Enter");
-    await expect(firstBtn).toHaveAttribute("aria-current", "page");
+    // Roving tabIndex: each list exposes only one tabbable session button.
+    await expect(liveList.locator('[data-session-action][tabindex="0"]')).toHaveCount(1);
+    await expect(projectList.locator('[data-session-action][tabindex="0"]')).toHaveCount(1);
+    await expect(recentList.locator('[data-session-action][tabindex="0"]')).toHaveCount(1);
 
+    // WebKit click (without calling .focus()) keeps ↑↓ switching working in Live, Project, and Recent.
+    for (const [list, rowTestId] of [
+      [liveList, "live-row"],
+      [projectList, "session-row"],
+      [recentList, "recent-row"],
+    ] as const) {
+      const rows = list.getByTestId(rowTestId);
+      const firstBtn = rows.nth(0).locator("[data-session-action]");
+      const secondBtn = rows.nth(1).locator("[data-session-action]");
+      await rows.nth(0).click();
+      await expect(firstBtn).toHaveAttribute("aria-current", "page");
+      await page.keyboard.press("ArrowDown");
+      await expect(secondBtn).toHaveAttribute("aria-current", "page");
+      await page.keyboard.press("ArrowUp");
+      await expect(firstBtn).toHaveAttribute("aria-current", "page");
+    }
+
+    // Keyboard focus on the tabbable session button also moves focus with ↑↓.
+    const projectRows = projectList.getByTestId("session-row");
+    const firstBtn = projectRows.nth(0).locator("[data-session-action]");
+    const secondBtn = projectRows.nth(1).locator("[data-session-action]");
+    await firstBtn.focus();
     await page.keyboard.press("ArrowDown");
     await expect(secondBtn).toHaveAttribute("aria-current", "page");
     await expect(secondBtn).toBeFocused();
-
     await page.keyboard.press("ArrowUp");
     await expect(firstBtn).toHaveAttribute("aria-current", "page");
     await expect(firstBtn).toBeFocused();
+
+    // haa Worker count sits to the left of the trailing relative time.
+    const rowWithWorkers = projectRows.filter({ has: page.getByTestId("worker-toggle") }).first();
+    const toggleBox = (await rowWithWorkers.getByTestId("worker-toggle").boundingBox())!;
+    const timeBox = (await rowWithWorkers.locator("> span").last().boundingBox())!;
+    expect(toggleBox.x + toggleBox.width).toBeLessThanOrEqual(timeBox.x);
   });
 });

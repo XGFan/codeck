@@ -1,14 +1,43 @@
-import { useCallback, useRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { Selection } from "./Sidebar";
+
+interface SessionListContextValue {
+  /** Single session row ID in this list with `tabIndex={0}` (roving tabindex). */
+  tabbableId: string | null;
+  /** Focuses the list container after a pointer click so WebKit keeps ↑↓ arrow navigation working. */
+  focusList: () => void;
+}
+
+const SessionListContext = createContext<SessionListContextValue | null>(null);
+
+/** Returns the roving `tabIndex` and list-focus helper for a Session row inside `SidebarSessionList`. */
+export function useSessionListRow(id: string) {
+  const ctx = useContext(SessionListContext);
+  return {
+    tabIndex: ctx ? (ctx.tabbableId === id ? 0 : -1) : 0,
+    focusList: ctx?.focusList,
+  };
+}
 
 /**
  * Semantic navigation list (`role="list"`) shared by 「Live」, 「Recent」, 「Project」, and 「Filtered」 sidebar views.
- * Preserves Up/Down arrow-key navigation across Session rows without intercepting keys from menus or non-session buttons.
+ * Uses roving `tabIndex` (one Tab stop per list) and preserves Up/Down arrow-key navigation across Session rows
+ * (both after pointer clicks in WebKit and via keyboard focus) without intercepting keys from menus or other buttons.
  */
 export function SidebarSessionList({
   scrollRef,
   label,
   sessionIds,
+  renderedSessionIds,
   sel,
   onNavigate,
   className,
@@ -21,6 +50,8 @@ export function SidebarSessionList({
   label: string;
   /** Session IDs in visual order for Up/Down arrow-key navigation. */
   sessionIds: string[];
+  /** Currently mounted session IDs (for virtualized lists) so the roving Tab stop is always in the DOM. */
+  renderedSessionIds?: string[];
   /** Current selection and pick callback. */
   sel: Selection;
   /** Called after arrow-key navigation selects index `i` in `sessionIds`, to scroll it into view. */
@@ -39,6 +70,14 @@ export function SidebarSessionList({
     },
     [scrollRef],
   );
+
+  const focusList = useCallback(() => {
+    listRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const candidates = renderedSessionIds ?? sessionIds;
+  const tabbableId = sel.sessionId && candidates.includes(sel.sessionId) ? sel.sessionId : (candidates[0] ?? null);
+  const ctxValue = useMemo(() => ({ tabbableId, focusList }), [tabbableId, focusList]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -69,14 +108,17 @@ export function SidebarSessionList({
   };
 
   return (
-    <div
-      ref={setRef}
-      role={empty ? undefined : "list"}
-      aria-label={empty ? undefined : label}
-      onKeyDown={onKeyDown}
-      className={className}
-    >
-      {empty ?? children}
-    </div>
+    <SessionListContext.Provider value={ctxValue}>
+      <div
+        ref={setRef}
+        tabIndex={empty ? undefined : -1}
+        role={empty ? undefined : "list"}
+        aria-label={empty ? undefined : label}
+        onKeyDown={onKeyDown}
+        className={className}
+      >
+        {empty ?? children}
+      </div>
+    </SessionListContext.Provider>
   );
 }
