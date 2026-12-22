@@ -33,5 +33,7 @@ done
 
 list=$(mktemp -t codeck-pre-push)
 echo "$changed" >"$list"
+# From a linked worktree git sets GIT_DIR here, and the tests' own `git init` would hit this repo.
+unset $(git rev-parse --local-env-vars)
 # exec: its parent stays git push, which it watches to stop when the push is gone.
 exec "$root/scripts/check.sh" --hook "$list"
