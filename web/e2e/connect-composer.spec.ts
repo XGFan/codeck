@@ -696,7 +696,7 @@ test("斜杠命令：Connect 后新增的命令提示 Reload，Reload 发 /reloa
       },
     ]),
   );
-  await page.getByTestId("slash-refresh").dispatchEvent("mousedown");
+  await page.getByTestId("slash-refresh").click();
   await expect(changed).toContainText("检测到 skill 或命令有改动");
   await expect(changed).toContainText("/tidy");
   await input.fill("");
@@ -704,6 +704,130 @@ test("斜杠命令：Connect 后新增的命令提示 Reload，Reload 发 /reloa
   await expect.poll(() => lastSent(page, "slash")).toMatchObject({ command: "reload-skills" });
   await expect(changed).toHaveCount(0);
   await expect(page.getByTestId("slash-reloaded")).toBeVisible();
+});
+
+test("输入框自动补全暴露 combobox ARIA 属性，列表支持键盘滚动，刷新按钮支持 Enter 与 Space", async ({ page }) => {
+  await connectTo(page, RICH);
+  await expect(state(page)).toContainText("空闲");
+  const input = page.getByTestId("connect-input");
+
+  // Closed state: combobox semantics present, aria-expanded=false, no controls or activedescendant.
+  await expect(input).toHaveAttribute("role", "combobox");
+  await expect(input).toHaveAttribute("aria-autocomplete", "list");
+  await expect(input).toHaveAttribute("aria-haspopup", "listbox");
+  await expect(input).toHaveAttribute("aria-expanded", "false");
+  await expect(input).not.toHaveAttribute("aria-controls");
+  await expect(input).not.toHaveAttribute("aria-activedescendant");
+
+  // Slash popup open: controls -> slash listbox id, tabIndex=0, activedescendant tracks ArrowDown/ArrowUp skipping greyed options.
+  await input.fill("/re");
+  const slashMenu = page.getByTestId("slash-menu");
+  const slashListbox = slashMenu.getByRole("listbox", { name: "斜杠命令" });
+  const slashOptions = slashMenu.getByTestId("slash-option");
+  await expect(slashListbox).toBeVisible();
+  await expect(slashListbox).toHaveAttribute("tabindex", "0");
+  const slashListboxId = await slashListbox.getAttribute("id");
+  expect(slashListboxId).toBeTruthy();
+  await expect(input).toHaveAttribute("aria-expanded", "true");
+  await expect(input).toHaveAttribute("aria-controls", slashListboxId!);
+
+  const slashOpt0Id = await slashOptions.nth(0).getAttribute("id");
+  const slashOpt1Id = await slashOptions.nth(1).getAttribute("id");
+  const slashOpt3Id = await slashOptions.nth(3).getAttribute("id");
+  expect(slashOpt0Id).toBeTruthy();
+  expect(slashOpt1Id).toBeTruthy();
+  expect(slashOpt3Id).toBeTruthy();
+  await expect(input).toHaveAttribute("aria-activedescendant", slashOpt0Id!);
+  await input.press("ArrowDown");
+  await expect(input).toHaveAttribute("aria-activedescendant", slashOpt1Id!);
+  // Index 2 (/changelog) is greyed out, so ArrowDown skips to index 3 (/release).
+  await input.press("ArrowDown");
+  await expect(input).toHaveAttribute("aria-activedescendant", slashOpt3Id!);
+  await input.press("ArrowUp");
+  await expect(input).toHaveAttribute("aria-activedescendant", slashOpt1Id!);
+
+  // All slash matches greyed out: aria-controls stays bound, aria-activedescendant omitted.
+  await input.fill("/changelog");
+  await expect(slashOptions).toHaveCount(1);
+  await expect(input).toHaveAttribute("aria-expanded", "true");
+  await expect(input).toHaveAttribute("aria-controls", slashListboxId!);
+  await expect(input).not.toHaveAttribute("aria-activedescendant");
+
+  // Keyboard activation of slash-refresh via Enter and Space.
+  await input.fill("/");
+  const refresh = page.getByTestId("slash-refresh");
+  await expect(refresh).toBeVisible();
+  // Pointer click keeps focus in the textarea.
+  await input.focus();
+  await refresh.click();
+  await expect(input).toBeFocused();
+
+  await page.evaluate(() =>
+    window.__cvMock!.editSlashCommands((l) => [
+      ...l,
+      {
+        name: "kb-enter",
+        description: "键盘回车刷新",
+        argumentHint: null,
+        aliases: [],
+        source: "user",
+        handling: "text",
+        argsHandling: "text",
+        interactive: false,
+      },
+    ]),
+  );
+  await refresh.focus();
+  await page.keyboard.press("Enter");
+  await expect(slashMenu).toContainText("/kb-enter");
+
+  await page.evaluate(() =>
+    window.__cvMock!.editSlashCommands((l) => [
+      ...l,
+      {
+        name: "kb-space",
+        description: "键盘空格刷新",
+        argumentHint: null,
+        aliases: [],
+        source: "user",
+        handling: "text",
+        argsHandling: "text",
+        interactive: false,
+      },
+    ]),
+  );
+  await refresh.focus();
+  await page.keyboard.press("Space");
+  await expect(slashMenu).toContainText("/kb-space");
+
+  // Path popup open: controls -> path listbox id, tabIndex=0, activedescendant tracks ArrowDown/ArrowUp.
+  await input.fill("看看 @");
+  const pathMenu = page.getByTestId("path-menu");
+  const pathListbox = pathMenu.getByRole("listbox", { name: "路径" });
+  const pathOptions = pathMenu.getByTestId("path-option");
+  await expect(pathListbox).toBeVisible();
+  await expect(pathListbox).toHaveAttribute("tabindex", "0");
+  const pathListboxId = await pathListbox.getAttribute("id");
+  expect(pathListboxId).toBeTruthy();
+  await expect(input).toHaveAttribute("aria-expanded", "true");
+  await expect(input).toHaveAttribute("aria-controls", pathListboxId!);
+
+  const pathOpt0Id = await pathOptions.nth(0).getAttribute("id");
+  const pathOpt1Id = await pathOptions.nth(1).getAttribute("id");
+  expect(pathOpt0Id).toBeTruthy();
+  expect(pathOpt1Id).toBeTruthy();
+  await expect(input).toHaveAttribute("aria-activedescendant", pathOpt0Id!);
+  await input.press("ArrowDown");
+  await expect(input).toHaveAttribute("aria-activedescendant", pathOpt1Id!);
+  await input.press("ArrowUp");
+  await expect(input).toHaveAttribute("aria-activedescendant", pathOpt0Id!);
+
+  // Escape closes popup and clears aria-expanded, aria-controls, aria-activedescendant.
+  await input.press("Escape");
+  await expect(pathMenu).toHaveCount(0);
+  await expect(input).toHaveAttribute("aria-expanded", "false");
+  await expect(input).not.toHaveAttribute("aria-controls");
+  await expect(input).not.toHaveAttribute("aria-activedescendant");
 });
 
 test("斜杠命令：输入置灰命令的全名回车是拦下，不补全成别的命令", async ({ page }) => {
