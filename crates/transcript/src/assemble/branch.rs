@@ -60,6 +60,9 @@ pub fn branch_points(
     files: &[LoadedFile],
     path: &[usize],
 ) -> Vec<BranchPoint> {
+    if s.multi_head_anchors.is_empty() {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for &v in path {
         if !s.nodes[v].is_head {

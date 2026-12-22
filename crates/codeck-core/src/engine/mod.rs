@@ -13,6 +13,8 @@
 //! Source files are only ever opened with `File::open` (read-only, ADR-0002).
 
 mod changes;
+#[cfg(test)]
+mod incremental_tests;
 mod session_cache;
 mod sync;
 
@@ -23,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use parking_lot::{Mutex, RwLock};
-use transcript::assemble::{self, LoadedFile};
+use transcript::assemble::{self, IncrementalTranscript, LoadedFile, TranscriptViewState};
 use transcript::live;
 use transcript::pricing::PriceTable;
 
@@ -52,6 +54,8 @@ const AGENT_CACHE_CAP: usize = 4;
 /// Transcripts clients may still have, as fingerprints (tens of KB for a long one). A working Session makes about
 /// one a second.
 const SEEN_CAP: usize = 256;
+/// Cached view states kept per assembled session for incremental transcript refreshes.
+const VIEW_CACHE_CAP: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -106,6 +110,17 @@ pub struct Engine {
     ignore_live_cwd: Option<PathBuf>,
     /// Pids of the Host's headless claude probes, which may run in a user's Project directory.
     ignore_live_pids: Option<ProbePids>,
+    #[cfg(test)]
+    last_refresh: Mutex<RefreshStats>,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct RefreshStats {
+    pub(super) incremental_assemble: bool,
+    pub(super) incremental_render: bool,
+    pub(super) rendered_nodes: usize,
+    pub(super) hashed_nodes: usize,
 }
 
 /// The pids of the Host's running headless claude probes: their process files are no Live Sessions.
@@ -113,7 +128,8 @@ pub type ProbePids = Arc<Mutex<std::collections::HashSet<u32>>>;
 
 enum TranscriptRefresh {
     Unchanged(TranscriptChanges),
-    Rendered(Transcript, Arc<()>),
+    Incremental(IncrementalTranscript, Arc<()>),
+    Rendered(Transcript, Arc<()>, bool),
 }
 
 /// Sidecar path → (size, mtime, session id).
@@ -223,6 +239,8 @@ impl Engine {
             full_scan_next: AtomicBool::new(false),
             ignore_live_cwd: None,
             ignore_live_pids: None,
+            #[cfg(test)]
+            last_refresh: Mutex::new(RefreshStats::default()),
         })
     }
 
@@ -532,8 +550,12 @@ impl Engine {
 
     pub fn get_transcript(&self, r: &TranscriptRequest) -> CoreResult<Transcript> {
         let (t, snapshot) =
-            self.with_session_snapshot(&r.session_id, &r.scope, |s, agent, snapshot| {
-                Ok((assemble::transcript(s, r, agent)?, Arc::clone(snapshot)))
+            self.with_session_views(&r.session_id, &r.scope, |s, agent, snapshot, _, views| {
+                let (t, view_state) = assemble::transcript_with_state(s, r, agent)?;
+                if let Some(vs) = view_state {
+                    put_view(views, r, snapshot, vs);
+                }
+                Ok((t, Arc::clone(snapshot)))
             })?;
         Ok(self.remember_transcript(r, t, &snapshot).0)
     }
@@ -554,21 +576,77 @@ impl Engine {
             seen.put(key, Arc::clone(&base));
             base
         };
-        let view = self.with_session_snapshot(&r.session_id, &r.scope, |s, agent, snapshot| {
-            // A Subagent view also depends on its separately loaded file. Use the same
-            // full diff path for it, and for any newly assembled main view.
-            if matches!(r.scope, TranscriptScope::Main)
-                && let Some(unchanged) = base.unchanged(since, snapshot)
-            {
-                return Ok(TranscriptRefresh::Unchanged(unchanged));
-            }
-            let t = assemble::transcript(s, r, agent)?;
-            Ok(TranscriptRefresh::Rendered(t, Arc::clone(snapshot)))
-        })?;
+        let view = self.with_session_views(
+            &r.session_id,
+            &r.scope,
+            |s, agent, snapshot, append_step, views| {
+                // A Subagent view also depends on its separately loaded file. Use the same
+                // full diff path for it, and for any newly assembled main view.
+                if matches!(r.scope, TranscriptScope::Main)
+                    && let Some(unchanged) = base.unchanged(since, snapshot)
+                {
+                    return Ok(TranscriptRefresh::Unchanged(unchanged));
+                }
+                if matches!(r.scope, TranscriptScope::Main)
+                    && let Some(step) = append_step
+                    && Arc::ptr_eq(base.snapshot(), &step.prev_snapshot)
+                    && let Some(idx) = views.iter().position(|(req, snap, _)| {
+                        req == r && Arc::ptr_eq(snap, &step.prev_snapshot)
+                    })
+                {
+                    let (_, _, mut vs) = views.remove(idx);
+                    if let Some(inc) = assemble::transcript_incremental(s, r, &mut vs, &step.delta)
+                        && inc.keep_nodes == base.node_count()
+                    {
+                        put_view(views, r, snapshot, vs);
+                        return Ok(TranscriptRefresh::Incremental(inc, Arc::clone(snapshot)));
+                    }
+                }
+                let (t, view_state) = assemble::transcript_with_state(s, r, agent)?;
+                if let Some(vs) = view_state {
+                    put_view(views, r, snapshot, vs);
+                }
+                Ok(TranscriptRefresh::Rendered(
+                    t,
+                    Arc::clone(snapshot),
+                    append_step.is_some(),
+                ))
+            },
+        )?;
         let delta = match view {
             TranscriptRefresh::Unchanged(delta) => delta,
-            TranscriptRefresh::Rendered(t, snapshot) => {
+            TranscriptRefresh::Incremental(inc, snapshot) => {
+                #[cfg(test)]
+                let rendered_nodes = inc.rendered_count;
+                let (now, delta, hashed_nodes) = Fingerprint::of_incremental(&base, inc, &snapshot);
+                let _ = hashed_nodes;
+                let now = Arc::new(now);
+                (self.seen.lock()).put((r.clone(), delta.revision), now);
+                #[cfg(test)]
+                {
+                    *self.last_refresh.lock() = RefreshStats {
+                        incremental_assemble: true,
+                        incremental_render: true,
+                        rendered_nodes,
+                        hashed_nodes,
+                    };
+                }
+                delta
+            }
+            TranscriptRefresh::Rendered(t, snapshot, incremental_assemble) => {
+                #[cfg(test)]
+                let rendered_nodes = t.nodes.len();
+                let _ = incremental_assemble;
                 let (t, now) = self.remember_transcript(r, t, &snapshot);
+                #[cfg(test)]
+                {
+                    *self.last_refresh.lock() = RefreshStats {
+                        incremental_assemble,
+                        incremental_render: false,
+                        rendered_nodes,
+                        hashed_nodes: rendered_nodes,
+                    };
+                }
                 now.changes_since(&base, t)
             }
         };
@@ -693,6 +771,17 @@ impl Engine {
         };
         p(&snapshot);
     }
+}
+
+fn put_view(
+    views: &mut Vec<(TranscriptRequest, Arc<()>, TranscriptViewState)>,
+    r: &TranscriptRequest,
+    snapshot: &Arc<()>,
+    state: TranscriptViewState,
+) {
+    views.retain(|(req, _, _)| req != r);
+    views.insert(0, (r.clone(), Arc::clone(snapshot), state));
+    views.truncate(VIEW_CACHE_CAP);
 }
 
 fn matches_ignored_cwd(cwd: Option<&str>, ignored: &Path) -> bool {

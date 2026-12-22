@@ -47,9 +47,14 @@ pub fn derive(s: &mut SessionSkeleton) {
         }
     }
     let mut heads_by_anchor: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    let mut multi_head_anchors: HashSet<Option<usize>> = HashSet::new();
     for (i, node) in s.nodes.iter().enumerate() {
         if node.is_head {
-            heads_by_anchor.entry(anchor[i]).or_default().push(i);
+            let group = heads_by_anchor.entry(anchor[i]).or_default();
+            group.push(i);
+            if group.len() == 2 {
+                multi_head_anchors.insert(anchor[i]);
+            }
         }
     }
     s.children = children;
@@ -57,6 +62,7 @@ pub fn derive(s: &mut SessionSkeleton) {
     s.subtree_assistants = subtree_assistants;
     s.anchor = anchor;
     s.heads_by_anchor = heads_by_anchor;
+    s.multi_head_anchors = multi_head_anchors;
 }
 
 /// From `v`, repeatedly move to the child whose subtree holds the newest entry.
@@ -117,6 +123,59 @@ pub fn display_entries(s: &SessionSkeleton, path: &[usize]) -> Vec<usize> {
                     .iter()
                     .rev()
                     .filter(|&&g| !on_path[g] && s.nodes[g].is_satellite_type()),
+            );
+        }
+    }
+    out
+}
+
+/// Display entries appended by extending `s.main_path` from `old_main_path_len` (plus any new
+/// direct satellites of `old_tail` in `old_node_len..`). Assumes no satellite was inserted before
+/// the end of the previous display list.
+pub fn display_entries_suffix(
+    s: &SessionSkeleton,
+    old_tail: Option<usize>,
+    old_main_path_len: usize,
+    old_node_len: usize,
+) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    if let Some(tail) = old_tail {
+        stack.extend(
+            s.children[tail]
+                .iter()
+                .rev()
+                .copied()
+                .filter(|&c| c >= old_node_len && !s.on_main[c] && s.nodes[c].is_satellite_type()),
+        );
+        while let Some(c) = stack.pop() {
+            out.push(c);
+            stack.extend(
+                s.children[c]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .filter(|&g| !s.on_main[g] && s.nodes[g].is_satellite_type()),
+            );
+        }
+    }
+    for &v in &s.main_path[old_main_path_len..] {
+        out.push(v);
+        stack.extend(
+            s.children[v]
+                .iter()
+                .rev()
+                .copied()
+                .filter(|&c| !s.on_main[c] && s.nodes[c].is_satellite_type()),
+        );
+        while let Some(c) = stack.pop() {
+            out.push(c);
+            stack.extend(
+                s.children[c]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .filter(|&g| !s.on_main[g] && s.nodes[g].is_satellite_type()),
             );
         }
     }

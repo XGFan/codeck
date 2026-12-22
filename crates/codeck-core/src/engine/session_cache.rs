@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use transcript::assemble::{
-    self, AssembledSession, LoadedFile, SessionSidecar, SubagentMetaFile, WorkflowFiles,
+    self, AssembledSession, LoadedFile, SessionSidecar, SubagentMetaFile, TranscriptViewState,
+    WorkflowFiles, skeleton::ExtendDelta,
 };
 use transcript::parse::{ParsedChunk, parse_bytes};
 
@@ -17,7 +18,7 @@ use super::Engine;
 use crate::error::{CoreError, CoreResult};
 use crate::index::reader;
 use crate::index::schema::HEAD_LEN;
-use crate::model::{FileRole, TranscriptScope};
+use crate::model::{FileRole, TranscriptRequest, TranscriptScope};
 use crate::scan::{self, FileSource, ScannedFile, SessionDirListing, SidecarKind};
 
 impl Engine {
@@ -30,10 +31,10 @@ impl Engine {
             let (_, files) = load_main(&ctx.main, None)?;
             return Ok(assemble::tree::main_set(&assemble::build_skeleton(&files)));
         };
-        if let Body::Assembled(a, _) = &c.body
-            && a.revision == ctx.revision
+        if let Body::Assembled(ae) = &c.body
+            && ae.session.revision == ctx.revision
         {
-            let set = assemble::tree::main_set(&a.skeleton);
+            let set = assemble::tree::main_set(&ae.session.skeleton);
             self.sessions.lock().put(sid.to_owned(), c);
             return Ok(set);
         }
@@ -158,11 +159,18 @@ impl Engine {
         for f in &main {
             h.file(&f.path, f.size, f.mtime_ns);
         }
+        let mut sh = Fnv::new();
+        sh.bytes(session_dir.as_os_str().as_encoded_bytes());
+        for d in &inherited_dirs {
+            sh.bytes(d.as_os_str().as_encoded_bytes());
+        }
         for f in &listing.agent_files {
             h.file(&f.path, f.size, f.mtime_ns);
+            sh.file(&f.path, f.size, f.mtime_ns);
         }
         for s in &listing.sidecars {
             h.file(&s.path, s.size, s.mtime_ns);
+            sh.file(&s.path, s.size, s.mtime_ns);
         }
         Ok(SessionCtx {
             main,
@@ -170,6 +178,7 @@ impl Engine {
             inherited_dirs,
             listing,
             revision: h.revision(),
+            sidecar_revision: sh.raw(),
         })
     }
 
@@ -277,10 +286,78 @@ impl Engine {
         scope: &TranscriptScope,
         f: impl FnOnce(&AssembledSession, Option<&LoadedFile>, &Arc<()>) -> CoreResult<T>,
     ) -> CoreResult<T> {
+        self.with_session_views(sid, scope, |session, agent, snapshot, _, _| {
+            f(session, agent, snapshot)
+        })
+    }
+
+    /// Like [`with_session_snapshot`], reusing and extending the cached `AssembledSession` in
+    /// place when only Claude main files grew and sidecar listings did not change, and exposing
+    /// the per-session cached view states and optional [`AppendStep`] for incremental rendering.
+    pub(super) fn with_session_views<T>(
+        &self,
+        sid: &str,
+        scope: &TranscriptScope,
+        f: impl FnOnce(
+            &AssembledSession,
+            Option<&LoadedFile>,
+            &Arc<()>,
+            Option<&AppendStep>,
+            &mut Vec<(TranscriptRequest, Arc<()>, TranscriptViewState)>,
+        ) -> CoreResult<T>,
+    ) -> CoreResult<T> {
         let ctx = self.session_ctx(sid)?;
         let cached = self.sessions.lock().take(&sid.to_owned());
-        let entry = match cached {
-            Some(c) if c.assembled_revision() == Some(ctx.revision) => c,
+        let (mut entry, append_step) = match cached {
+            Some(c) if c.assembled_revision() == Some(ctx.revision) => (c, None),
+            Some(CachedSession {
+                mut states,
+                body: Body::Assembled(mut ae),
+            }) if can_extend_in_place(&states, &ae, &ctx) => {
+                let old_lens: Vec<usize> = ae
+                    .session
+                    .main_files
+                    .iter()
+                    .map(|f| f.records.len())
+                    .collect();
+                for (st, lf) in states.iter_mut().zip(&mut ae.session.main_files) {
+                    extend_loaded(st, lf)?;
+                }
+                if let Some(delta) = ae.session.extend_appended(&old_lens) {
+                    ae.session.revision = ctx.revision;
+                    let prev_snapshot = std::mem::replace(&mut ae.snapshot, Arc::new(()));
+                    let step = AppendStep {
+                        prev_snapshot,
+                        delta,
+                    };
+                    (
+                        CachedSession {
+                            states,
+                            body: Body::Assembled(ae),
+                        },
+                        Some(step),
+                    )
+                } else {
+                    // Fallback to full assemble reusing the already-extended main_files.
+                    let files = ae.session.main_files;
+                    let sidecar = self.build_sidecar(sid, &ctx.listing)?;
+                    let mut a = assemble::assemble(sid, &ctx.session_dir, files, sidecar);
+                    a.inherited_dirs = ctx.inherited_dirs.clone();
+                    a.revision = ctx.revision;
+                    (
+                        CachedSession {
+                            states,
+                            body: Body::Assembled(AssembledEntry {
+                                session: Box::new(a),
+                                snapshot: Arc::new(()),
+                                sidecar_revision: ctx.sidecar_revision,
+                                views: Vec::new(),
+                            }),
+                        },
+                        None,
+                    )
+                }
+            }
             other => {
                 let (states, files) = load_main(&ctx.main, other.map(CachedSession::into_parts))?;
                 // Only Claude Code Sessions have a sidecar directory.
@@ -292,18 +369,32 @@ impl Engine {
                 let mut a = assemble::assemble(sid, &ctx.session_dir, files, sidecar);
                 a.inherited_dirs = ctx.inherited_dirs.clone();
                 a.revision = ctx.revision;
-                CachedSession {
-                    states,
-                    body: Body::Assembled(Box::new(a), Arc::new(())),
-                }
+                (
+                    CachedSession {
+                        states,
+                        body: Body::Assembled(AssembledEntry {
+                            session: Box::new(a),
+                            snapshot: Arc::new(()),
+                            sidecar_revision: ctx.sidecar_revision,
+                            views: Vec::new(),
+                        }),
+                    },
+                    None,
+                )
             }
         };
         let agent = match scope {
             TranscriptScope::Main => None,
             TranscriptScope::Subagent { agent_id } => Some(self.load_agent(sid, agent_id, &ctx)?),
         };
-        let out = match &entry.body {
-            Body::Assembled(a, snapshot) => f(a, agent.as_ref().map(|(_, lf)| lf), snapshot),
+        let out = match &mut entry.body {
+            Body::Assembled(ae) => f(
+                &ae.session,
+                agent.as_ref().map(|(_, lf)| lf),
+                &ae.snapshot,
+                append_step.as_ref(),
+                &mut ae.views,
+            ),
             Body::Files(_) => Err(CoreError::Internal("Session 缓存状态异常".into())),
         };
         if let (Some(a), TranscriptScope::Subagent { agent_id }) = (agent, scope) {
@@ -398,9 +489,21 @@ impl FileState {
     }
 }
 
+pub(super) struct AppendStep {
+    pub(super) prev_snapshot: Arc<()>,
+    pub(super) delta: ExtendDelta,
+}
+
+pub(super) struct AssembledEntry {
+    pub(super) session: Box<AssembledSession>,
+    pub(super) snapshot: Arc<()>,
+    pub(super) sidecar_revision: u64,
+    pub(super) views: Vec<(TranscriptRequest, Arc<()>, TranscriptViewState)>,
+}
+
 pub(super) enum Body {
     Files(Vec<LoadedFile>),
-    Assembled(Box<AssembledSession>, Arc<()>),
+    Assembled(AssembledEntry),
 }
 
 /// Parsed main files of a session, optionally assembled.
@@ -413,7 +516,7 @@ pub(super) struct CachedSession {
 impl CachedSession {
     pub(super) fn assembled_revision(&self) -> Option<f64> {
         match &self.body {
-            Body::Assembled(a, _) => Some(a.revision),
+            Body::Assembled(ae) => Some(ae.session.revision),
             Body::Files(_) => None,
         }
     }
@@ -421,10 +524,24 @@ impl CachedSession {
     pub(super) fn into_parts(self) -> (Vec<FileState>, Vec<LoadedFile>) {
         let files = match self.body {
             Body::Files(f) => f,
-            Body::Assembled(mut a, _) => std::mem::take(&mut a.main_files),
+            Body::Assembled(mut ae) => std::mem::take(&mut ae.session.main_files),
         };
         (self.states, files)
     }
+}
+
+fn can_extend_in_place(states: &[FileState], ae: &AssembledEntry, ctx: &SessionCtx) -> bool {
+    ae.sidecar_revision == ctx.sidecar_revision
+        && ae.session.session_dir == ctx.session_dir
+        && ae.session.inherited_dirs == ctx.inherited_dirs
+        && !ctx.main.is_empty()
+        && ctx.main.iter().all(|f| f.source == FileSource::Claude)
+        && states.len() == ctx.main.len()
+        && ae.session.main_files.len() == states.len()
+        && states
+            .iter()
+            .zip(&ctx.main)
+            .all(|(st, f)| st.path == f.path && st.matches(f))
 }
 
 pub(super) struct SessionCtx {
@@ -435,6 +552,7 @@ pub(super) struct SessionCtx {
     pub(super) inherited_dirs: Vec<PathBuf>,
     pub(super) listing: SessionDirListing,
     pub(super) revision: f64,
+    pub(super) sidecar_revision: u64,
 }
 
 /// FNV-1a over (path, size, mtime) of a session's files, as an exact f64 (53 bits).
@@ -460,6 +578,10 @@ impl Fnv {
 
     pub(super) fn revision(&self) -> f64 {
         (self.0 & ((1u64 << 53) - 1)) as f64
+    }
+
+    pub(super) fn raw(&self) -> u64 {
+        self.0
     }
 }
 

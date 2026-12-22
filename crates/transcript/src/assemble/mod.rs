@@ -14,13 +14,13 @@ pub mod summarize;
 pub mod tree;
 pub mod workflow;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::error::{TranscriptError, TranscriptResult};
 use crate::model::{
-    AgentId, FileRole, ForkOrigin, InheritedRange, NodeId, SubagentRun, TitleSource, TokenTotals,
-    Transcript, TranscriptRequest, TranscriptScope, WorkflowRun,
+    AgentId, BranchPoint, FileRole, ForkOrigin, InheritedRange, Node, NodeId, SubagentRun,
+    TitleSource, TokenTotals, Transcript, TranscriptRequest, TranscriptScope, WorkflowRun,
 };
 use crate::parse::EntryRecord;
 use crate::raw::{RawBlock, RawEntry};
@@ -83,6 +83,15 @@ pub struct SessionSkeleton {
     pub fork_origin_id: Option<String>,
     /// `continuedInSessionId` of the last `continued-in` entry (of the largest file that has one).
     pub continued_in_id: Option<String>,
+    // ---- internal incremental bookkeeping ----
+    pub(crate) file_ranks: Vec<usize>,
+    pub(crate) file_facts: Vec<skeleton::FileFacts>,
+    pub(crate) sidechain: Vec<bool>,
+    pub(crate) unresolved_parent_uuids: HashSet<String>,
+    pub(crate) best_timestamp: Option<(f64, usize)>,
+    pub(crate) multi_head_anchors: HashSet<Option<usize>>,
+    pub(crate) has_code_mode: bool,
+    pub(crate) parents_compact: Vec<u32>,
 }
 
 /// `type` of a [`SkeletonNode`]'s entry; `Other` for any other type (the record keeps the string).
@@ -254,6 +263,15 @@ impl SessionSkeleton {
             None => "root".to_owned(),
         }
     }
+
+    /// Incrementally extends the skeleton with newly appended records in `files`.
+    pub fn extend(
+        &mut self,
+        files: &[LoadedFile],
+        old_record_lens: &[usize],
+    ) -> Option<skeleton::ExtendDelta> {
+        skeleton::extend(self, files, old_record_lens)
+    }
 }
 
 /// Derived facts of a Session written to the `sessions` table.
@@ -403,6 +421,16 @@ impl AssembledSession {
             .find(|p| p.exists())
             .or(Some(own))
     }
+
+    /// Incrementally extends this assembled session after records were appended to `main_files`.
+    /// Returns `None` if a full `assemble` rebuild is needed.
+    pub fn extend_appended(&mut self, old_record_lens: &[usize]) -> Option<skeleton::ExtendDelta> {
+        let delta = self.skeleton.extend(&self.main_files, old_record_lens)?;
+        if delta.links_affected {
+            return None;
+        }
+        Some(delta)
+    }
 }
 
 /// Builds the skeleton of the main file(s).
@@ -443,6 +471,26 @@ pub fn assemble(
     }
 }
 
+/// Reusable view state for incremental transcript rendering on the default main path.
+#[derive(Clone, Debug, Default)]
+pub struct TranscriptViewState {
+    pub(crate) path_len: usize,
+    pub(crate) render: nodes::RenderState,
+    pub(crate) had_branches: bool,
+}
+
+/// Output of an incremental transcript render pass.
+pub struct IncrementalTranscript {
+    pub keep_nodes: usize,
+    pub changed: Vec<(usize, Node)>,
+    pub added: Vec<Node>,
+    pub hidden_count: u32,
+    pub inherited: Option<InheritedRange>,
+    /// `None` when branch_points are guaranteed unchanged (no multi-head anchors before or after).
+    pub branch_points: Option<Vec<BranchPoint>>,
+    pub rendered_count: usize,
+}
+
 /// Produces the transcript for the requested scope and branch choices. `agent_file` is the
 /// Subagent Run's file when `r.scope` is `Subagent`.
 pub fn transcript(
@@ -450,46 +498,46 @@ pub fn transcript(
     r: &TranscriptRequest,
     agent_file: Option<&LoadedFile>,
 ) -> TranscriptResult<Transcript> {
+    Ok(transcript_with_state(s, r, agent_file)?.0)
+}
+
+/// Like [`transcript`], also returning a [`TranscriptViewState`] for subsequent incremental
+/// updates when `r.scope` is `Main` and `r.branch_choices` is empty.
+pub fn transcript_with_state(
+    s: &AssembledSession,
+    r: &TranscriptRequest,
+    agent_file: Option<&LoadedFile>,
+) -> TranscriptResult<(Transcript, Option<TranscriptViewState>)> {
     match &r.scope {
         TranscriptScope::Main => {
             let sk = &s.skeleton;
             let path = branch::resolve_path(sk, &r.branch_choices);
             let display = tree::display_entries(sk, &path);
-            // Index fallback: no `forkedFrom` in the file, origin known from the index.
-            let fork_point = if sk.fork_origin_id.is_none() {
-                s.sidecar
-                    .fork_origin
-                    .as_ref()
-                    .and_then(|o| o.fork_point_id.as_ref())
-                    .and_then(|id| sk.by_uuid.get(id).copied())
-            } else {
-                None
-            };
-            let ctx = nodes::RenderCtx {
-                skeleton: sk,
-                files: &s.main_files,
-                include_hidden: r.include_hidden,
-                subagent_by_tool: &s.subagent_by_tool,
-                workflow_by_tool: &s.workflow_by_tool,
-                notification_by_tool: &s.notification_by_tool,
-                unrecorded_calls: &s.unrecorded_calls,
-                fork_point,
-            };
-            let rendered = nodes::render(&ctx, &display);
+            let fork_point = resolve_fork_point(s);
+            let ctx = main_render_ctx(s, r.include_hidden, fork_point);
+            let (rendered, render_state) = nodes::render_with_state(&ctx, &display);
             let branch_points = branch::branch_points(sk, &s.main_files, &path);
             let inherited = inherited_range(sk, &rendered.nodes, &s.sidecar);
-            Ok(Transcript {
-                session_id: s.session_id.clone(),
-                scope: r.scope.clone(),
-                revision: s.revision,
-                nodes: rendered.nodes,
-                branch_points,
-                hidden_count: rendered.hidden_count,
-                inherited,
-                subagents: s.subagents.clone(),
-                workflows: s.workflows.clone(),
-                orphan_subagent_ids: s.orphan_subagent_ids.clone(),
-            })
+            let view_state = r.branch_choices.is_empty().then(|| TranscriptViewState {
+                path_len: path.len(),
+                render: render_state,
+                had_branches: !sk.multi_head_anchors.is_empty(),
+            });
+            Ok((
+                Transcript {
+                    session_id: s.session_id.clone(),
+                    scope: r.scope.clone(),
+                    revision: s.revision,
+                    nodes: rendered.nodes,
+                    branch_points,
+                    hidden_count: rendered.hidden_count,
+                    inherited,
+                    subagents: s.subagents.clone(),
+                    workflows: s.workflows.clone(),
+                    orphan_subagent_ids: s.orphan_subagent_ids.clone(),
+                },
+                view_state,
+            ))
         }
         TranscriptScope::Subagent { agent_id } => {
             let file = agent_file.ok_or_else(|| {
@@ -521,20 +569,132 @@ pub fn transcript(
             };
             let rendered = nodes::render(&ctx, &display);
             let branch_points = branch::branch_points(&sk, files, &path);
-            Ok(Transcript {
-                session_id: s.session_id.clone(),
-                scope: r.scope.clone(),
-                revision: s.revision,
-                nodes: rendered.nodes,
-                branch_points,
-                hidden_count: rendered.hidden_count,
-                inherited: None,
-                subagents: nested,
-                workflows: Vec::new(),
-                orphan_subagent_ids: Vec::new(),
-            })
+            Ok((
+                Transcript {
+                    session_id: s.session_id.clone(),
+                    scope: r.scope.clone(),
+                    revision: s.revision,
+                    nodes: rendered.nodes,
+                    branch_points,
+                    hidden_count: rendered.hidden_count,
+                    inherited: None,
+                    subagents: nested,
+                    workflows: Vec::new(),
+                    orphan_subagent_ids: Vec::new(),
+                },
+                None,
+            ))
         }
     }
+}
+
+/// Incrementally renders only dirty earlier nodes and newly appended display entries on top of
+/// `state`. Returns `None` when a full [`transcript_with_state`] render is needed.
+pub fn transcript_incremental(
+    s: &AssembledSession,
+    r: &TranscriptRequest,
+    state: &mut TranscriptViewState,
+    delta: &skeleton::ExtendDelta,
+) -> Option<IncrementalTranscript> {
+    if !matches!(r.scope, TranscriptScope::Main) || !r.branch_choices.is_empty() {
+        return None;
+    }
+    if delta.main_path_common_prefix != delta.old_main_path_len
+        || state.path_len != delta.old_main_path_len
+        || delta.absorbed_earlier_tool_result
+        || delta.satellite_inserted_before_tail
+    {
+        return None;
+    }
+    let sk = &s.skeleton;
+    let new_display_suffix = tree::display_entries_suffix(
+        sk,
+        delta.old_main_tail,
+        delta.old_main_path_len,
+        delta.old_node_len,
+    );
+    let fork_point = resolve_fork_point(s);
+    let ctx = main_render_ctx(s, r.include_hidden, fork_point);
+    let rendered = nodes::render_incremental(
+        &ctx,
+        &mut state.render,
+        &new_display_suffix,
+        &delta.dirty_nodes,
+        delta.old_node_len,
+    )?;
+    state.path_len = sk.main_path.len();
+
+    let branch_points = if !state.had_branches && sk.multi_head_anchors.is_empty() {
+        None
+    } else {
+        state.had_branches = !sk.multi_head_anchors.is_empty();
+        Some(branch::branch_points(sk, &s.main_files, &sk.main_path))
+    };
+    let inherited = inherited_range_from_state(sk, &state.render, &s.sidecar);
+
+    Some(IncrementalTranscript {
+        keep_nodes: rendered.keep_nodes,
+        changed: rendered.changed,
+        added: rendered.added,
+        hidden_count: rendered.hidden_count,
+        inherited,
+        branch_points,
+        rendered_count: rendered.rendered_count,
+    })
+}
+
+fn resolve_fork_point(s: &AssembledSession) -> Option<usize> {
+    let sk = &s.skeleton;
+    // Index fallback: no `forkedFrom` in the file, origin known from the index.
+    if sk.fork_origin_id.is_none() {
+        s.sidecar
+            .fork_origin
+            .as_ref()
+            .and_then(|o| o.fork_point_id.as_ref())
+            .and_then(|id| sk.by_uuid.get(id).copied())
+    } else {
+        None
+    }
+}
+
+fn main_render_ctx<'a>(
+    s: &'a AssembledSession,
+    include_hidden: bool,
+    fork_point: Option<usize>,
+) -> nodes::RenderCtx<'a> {
+    nodes::RenderCtx {
+        skeleton: &s.skeleton,
+        files: &s.main_files,
+        include_hidden,
+        subagent_by_tool: &s.subagent_by_tool,
+        workflow_by_tool: &s.workflow_by_tool,
+        notification_by_tool: &s.notification_by_tool,
+        unrecorded_calls: &s.unrecorded_calls,
+        fork_point,
+    }
+}
+
+fn inherited_range_from_state(
+    sk: &SessionSkeleton,
+    state: &nodes::RenderState,
+    sidecar: &SessionSidecar,
+) -> Option<InheritedRange> {
+    let origin_id = sk
+        .fork_origin_id
+        .clone()
+        .or_else(|| sidecar.fork_origin.as_ref().map(|o| o.session_id.clone()))?;
+    let origin_title = sidecar
+        .fork_origin
+        .as_ref()
+        .filter(|o| o.session_id == origin_id)
+        .and_then(|o| o.title.clone());
+    let last_inherited_id = state.last_inherited.clone()?;
+    Some(InheritedRange {
+        origin_session_id: origin_id,
+        origin_title,
+        last_inherited_id,
+        count: state.inherited_count,
+    })
 }
 
 /// The fork-inherited prefix. Nodes carrying `forkedFrom` are inherited; without

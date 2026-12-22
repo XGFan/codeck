@@ -366,7 +366,7 @@ fn unescape(s: &str) -> String {
 }
 
 /// Code runs along a path: which virtual entries belong to which `REPL` call, and their outcomes.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CodeRuns {
     /// Virtual assistant entry (index into the skeleton) → the `REPL` tool_use id it belongs to.
     pub owner: HashMap<usize, String>,

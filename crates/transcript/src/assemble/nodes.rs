@@ -48,8 +48,39 @@ pub struct Rendered {
     pub hidden_count: u32,
 }
 
+/// Reusable render state for incremental appends on a single view.
+#[derive(Clone, Debug, Default)]
+pub struct RenderState {
+    pub(crate) display: Vec<usize>,
+    pub(crate) shown: Vec<bool>,
+    /// Parallel to `skeleton.nodes`: index in `Rendered::nodes`, or `u32::MAX` if not emitted.
+    pub(crate) node_pos_by_skeleton: Vec<u32>,
+    /// Parallel to `Rendered::nodes`: position in `display` where the node was emitted.
+    pub(crate) node_display_pos: Vec<u32>,
+    pub(crate) node_count: usize,
+    pub(crate) hidden_count: u32,
+    pub(crate) inherited_count: u32,
+    pub(crate) last_inherited: Option<NodeId>,
+    pub(crate) fork_pos: Option<usize>,
+    pub(crate) code_runs: CodeRuns,
+}
+
+/// Output of an incremental render pass over newly appended display entries and dirty earlier nodes.
+pub struct IncrementalRendered {
+    pub keep_nodes: usize,
+    pub changed: Vec<(usize, Node)>,
+    pub added: Vec<Node>,
+    pub hidden_count: u32,
+    pub rendered_count: usize,
+}
+
 /// Renders the display entries (see [`super::tree::display_entries`]) into nodes.
 pub fn render(ctx: &RenderCtx<'_>, display: &[usize]) -> Rendered {
+    render_with_state(ctx, display).0
+}
+
+/// Full render that also returns a [`RenderState`] for subsequent incremental updates.
+pub fn render_with_state(ctx: &RenderCtx<'_>, display: &[usize]) -> (Rendered, RenderState) {
     let s = ctx.skeleton;
     let mut shown = vec![false; s.nodes.len()];
     for &i in display {
@@ -60,22 +91,23 @@ pub fn render(ctx: &RenderCtx<'_>, display: &[usize]) -> Rendered {
         .and_then(|f| display.iter().position(|&x| x == f));
     let mut emitted_messages: HashSet<&str> = HashSet::new();
     let mut nodes = Vec::with_capacity(display.len());
+    let mut node_pos_by_skeleton = vec![u32::MAX; s.nodes.len()];
+    let mut node_display_pos = Vec::with_capacity(display.len());
     let mut hidden_count = 0u32;
-    let runs = code_mode::collect(s, ctx.files, display);
+    let mut inherited_count = 0u32;
+    let mut last_inherited = None;
+    let runs = if s.has_code_mode {
+        code_mode::collect(s, ctx.files, display)
+    } else {
+        CodeRuns::default()
+    };
 
     for (pos, &i) in display.iter().enumerate() {
         let n = &s.nodes[i];
         if runs.owner.contains_key(&i) {
             continue; // a call Claude's code made: shown in its `REPL` call
         }
-        if n.entry_type == EntryKind::User
-            && n.is_tool_result
-            && !n.is_compact_summary
-            && !n.tool_results.is_empty()
-            && n.tool_results
-                .iter()
-                .all(|id| s.tool_use_at.contains_key(id))
-        {
+        if is_absorbed_tool_result(s, n) {
             continue; // absorbed into its ToolCall
         }
         // Decided before building the body: hidden entries are mostly skipped, and some bodies
@@ -87,116 +119,353 @@ pub fn render(ctx: &RenderCtx<'_>, display: &[usize]) -> Rendered {
                 continue;
             }
         }
-        let e = s.entry(ctx.files, i);
-        let mut id_idx = i;
-        let body = match n.entry_type {
-            EntryKind::Assistant => {
-                let frags: &[usize] = match n.message_id.as_deref() {
-                    Some(m) => {
-                        if !emitted_messages.insert(m) {
-                            continue;
-                        }
-                        &s.fragments[m]
+        let id_idx = match n.entry_type {
+            EntryKind::Assistant => match n.message_id.as_deref() {
+                Some(m) => {
+                    if !emitted_messages.insert(m) {
+                        continue;
                     }
-                    None => std::slice::from_ref(&display[pos]),
-                };
-                id_idx = frags[0];
-                match assistant_body(ctx, frags, &shown, &runs) {
-                    Some(body) => body,
-                    None => continue,
+                    s.fragments[m][0]
                 }
-            }
-            EntryKind::User if n.is_compact_summary => NodeBody::CompactSummary {
-                text: prompt::user_text(e),
+                None => i,
             },
-            EntryKind::User if n.is_tool_result => {
-                let text = n
-                    .tool_results
-                    .iter()
-                    .find_map(|id| {
-                        e.blocks()
-                            .iter()
-                            .find(|b| b.tool_use_id.as_ref() == Some(id))
-                    })
-                    .map(|b| result_content(b.content.as_deref()).0)
-                    .unwrap_or_default();
-                NodeBody::ToolResult {
-                    text: cap_text(&text, PREVIEW_BYTES, RESULT_LINES).0,
-                }
+            _ => i,
+        };
+        let Some(node) = render_node(ctx, i, id_idx, pos, hidden, &shown, &runs, fork_pos) else {
+            continue;
+        };
+        if node.inherited {
+            inherited_count += 1;
+            last_inherited = Some(node.id.clone());
+        }
+        let node_idx = nodes.len();
+        node_pos_by_skeleton[id_idx] = node_idx as u32;
+        node_display_pos.push(pos as u32);
+        nodes.push(node);
+    }
+    let state = RenderState {
+        display: display.to_vec(),
+        shown,
+        node_pos_by_skeleton,
+        node_display_pos,
+        node_count: nodes.len(),
+        hidden_count,
+        inherited_count,
+        last_inherited,
+        fork_pos,
+        code_runs: runs,
+    };
+    (
+        Rendered {
+            nodes,
+            hidden_count,
+        },
+        state,
+    )
+}
+
+/// Incrementally renders only dirty earlier nodes and newly appended display entries.
+///
+/// Returns `None` when a structural change requires a full re-render (e.g. a `Poll`-only message
+/// changed visibility, an earlier unemitted fragment became emitted, or `fork_point` appeared in
+/// the appended suffix).
+pub fn render_incremental(
+    ctx: &RenderCtx<'_>,
+    state: &mut RenderState,
+    new_display_suffix: &[usize],
+    dirty_skeleton_nodes: &[usize],
+    old_node_len: usize,
+) -> Option<IncrementalRendered> {
+    let s = ctx.skeleton;
+    if state.shown.len() != old_node_len || state.node_pos_by_skeleton.len() != old_node_len {
+        return None;
+    }
+
+    let old_display_len = state.display.len();
+    let keep_nodes = state.node_count;
+
+    state.shown.resize(s.nodes.len(), false);
+    state.node_pos_by_skeleton.resize(s.nodes.len(), u32::MAX);
+    state.display.extend_from_slice(new_display_suffix);
+    for &i in new_display_suffix {
+        state.shown[i] = true;
+    }
+
+    // If a fork_point fallback wasn't on the old display and now appears in the suffix, every
+    // prefix node would flip `inherited` to `true`, requiring a full render.
+    if state.fork_pos.is_none()
+        && let Some(fp) = ctx.fork_point
+        && new_display_suffix.contains(&fp)
+    {
+        return None;
+    }
+
+    let mut dirty_set: HashSet<usize> = dirty_skeleton_nodes.iter().copied().collect();
+
+    if s.has_code_mode {
+        let new_runs = code_mode::collect(s, ctx.files, &state.display);
+        if new_runs.quiet_polls != state.code_runs.quiet_polls {
+            return None;
+        }
+        for (&v, owner) in &new_runs.owner {
+            if v < old_node_len && state.code_runs.owner.get(&v) != Some(owner) {
+                return None;
             }
-            EntryKind::User => {
-                let mut text = prompt::user_text(e);
-                let origin = prompt::classify(e, &text);
-                if origin == PromptOrigin::Coordinator {
-                    text = prompt::coordinator_body(&text);
+        }
+        // Mark any REPL call whose calls, outcome, or media changed.
+        for repl_id in new_runs
+            .calls
+            .keys()
+            .chain(new_runs.outcome.keys())
+            .chain(new_runs.media.keys())
+            .chain(state.code_runs.calls.keys())
+            .chain(state.code_runs.outcome.keys())
+            .chain(state.code_runs.media.keys())
+        {
+            let changed_run = new_runs.calls.get(repl_id) != state.code_runs.calls.get(repl_id)
+                || new_runs.outcome.get(repl_id) != state.code_runs.outcome.get(repl_id)
+                || new_runs.media.get(repl_id) != state.code_runs.media.get(repl_id);
+            if changed_run
+                && let Some(&tu) = s.tool_use_at.get(repl_id)
+                && tu < old_node_len
+            {
+                dirty_set.insert(s.display_index(tu));
+            }
+        }
+        // If a dirty node is a virtual call, its owning REPL call must be re-rendered.
+        for &d in dirty_skeleton_nodes {
+            if let Some(repl_id) = new_runs.owner.get(&d)
+                && let Some(&tu) = s.tool_use_at.get(repl_id)
+                && tu < old_node_len
+            {
+                dirty_set.insert(s.display_index(tu));
+            }
+        }
+        state.code_runs = new_runs;
+    }
+
+    // Collect dirty earlier nodes that are currently emitted in `0..keep_nodes`.
+    let mut dirty_targets: Vec<(usize, usize)> = Vec::new();
+    for d in dirty_set {
+        if d >= old_node_len {
+            continue;
+        }
+        let pos = state.node_pos_by_skeleton[d];
+        if pos != u32::MAX {
+            dirty_targets.push((pos as usize, d));
+        } else if s.nodes[d].is_assistant()
+            && let Some(m) = s.nodes[d].message_id.as_deref()
+            && s.fragments[m]
+                .iter()
+                .any(|&f| f < old_node_len && state.shown[f])
+        {
+            // An earlier assistant message on display was previously suppressed (e.g. Poll-only)
+            // and now gained a new fragment: fall back to full render so ordering stays exact.
+            return None;
+        }
+    }
+    dirty_targets.sort_unstable_by_key(|&(pos, _)| pos);
+    dirty_targets.dedup_by_key(|&mut (pos, _)| pos);
+
+    let mut changed = Vec::with_capacity(dirty_targets.len());
+    for (node_pos, id_idx) in dirty_targets {
+        let disp_pos = state.node_display_pos[node_pos] as usize;
+        let hidden = s.nodes[id_idx].hidden_by_default();
+        let node = render_node(
+            ctx,
+            id_idx,
+            id_idx,
+            disp_pos,
+            hidden,
+            &state.shown,
+            &state.code_runs,
+            state.fork_pos,
+        )?;
+        changed.push((node_pos, node));
+    }
+
+    // Render newly appended display entries.
+    let mut added = Vec::with_capacity(new_display_suffix.len());
+    for pos in old_display_len..state.display.len() {
+        let i = state.display[pos];
+        let n = &s.nodes[i];
+        if state.code_runs.owner.contains_key(&i) {
+            continue;
+        }
+        if is_absorbed_tool_result(s, n) {
+            continue;
+        }
+        let hidden = n.hidden_by_default();
+        if hidden {
+            state.hidden_count += 1;
+            if !ctx.include_hidden {
+                continue;
+            }
+        }
+        let id_idx = match n.entry_type {
+            EntryKind::Assistant => match n.message_id.as_deref() {
+                Some(m) => {
+                    let first = s.fragments[m][0];
+                    if state.node_pos_by_skeleton[first] != u32::MAX {
+                        continue;
+                    }
+                    first
                 }
-                let mut images = prompt_images(e, &n.uuid);
-                if !n.is_meta {
-                    // A slash command's pasted images arrive in the meta entry after it (with the
-                    // skill text), which is hidden: show them on the command.
-                    for &c in &s.children[i] {
-                        let child = &s.nodes[c];
-                        if child.entry_type == EntryKind::User && child.is_meta {
-                            images.extend(prompt_images(s.entry(ctx.files, c), &child.uuid));
-                        }
+                None => i,
+            },
+            _ => i,
+        };
+        let Some(node) = render_node(
+            ctx,
+            i,
+            id_idx,
+            pos,
+            hidden,
+            &state.shown,
+            &state.code_runs,
+            state.fork_pos,
+        ) else {
+            continue;
+        };
+        if node.inherited {
+            state.inherited_count += 1;
+            state.last_inherited = Some(node.id.clone());
+        }
+        let node_idx = state.node_count;
+        state.node_pos_by_skeleton[id_idx] = node_idx as u32;
+        state.node_display_pos.push(pos as u32);
+        state.node_count += 1;
+        added.push(node);
+    }
+
+    let rendered_count = changed.len() + added.len();
+    Some(IncrementalRendered {
+        keep_nodes,
+        changed,
+        added,
+        hidden_count: state.hidden_count,
+        rendered_count,
+    })
+}
+
+fn is_absorbed_tool_result(s: &SessionSkeleton, n: &super::SkeletonNode) -> bool {
+    n.entry_type == EntryKind::User
+        && n.is_tool_result
+        && !n.is_compact_summary
+        && !n.tool_results.is_empty()
+        && n.tool_results
+            .iter()
+            .all(|id| s.tool_use_at.contains_key(id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_node(
+    ctx: &RenderCtx<'_>,
+    i: usize,
+    id_idx: usize,
+    pos: usize,
+    hidden: bool,
+    shown: &[bool],
+    runs: &CodeRuns,
+    fork_pos: Option<usize>,
+) -> Option<Node> {
+    let s = ctx.skeleton;
+    let n = &s.nodes[i];
+    let e = s.entry(ctx.files, i);
+    let body = match n.entry_type {
+        EntryKind::Assistant => {
+            let frags: &[usize] = match n.message_id.as_deref() {
+                Some(m) => &s.fragments[m],
+                None => std::slice::from_ref(&i),
+            };
+            assistant_body(ctx, frags, shown, runs)?
+        }
+        EntryKind::User if n.is_compact_summary => NodeBody::CompactSummary {
+            text: prompt::user_text(e),
+        },
+        EntryKind::User if n.is_tool_result => {
+            let text = n
+                .tool_results
+                .iter()
+                .find_map(|id| {
+                    e.blocks()
+                        .iter()
+                        .find(|b| b.tool_use_id.as_ref() == Some(id))
+                })
+                .map(|b| result_content(b.content.as_deref()).0)
+                .unwrap_or_default();
+            NodeBody::ToolResult {
+                text: cap_text(&text, PREVIEW_BYTES, RESULT_LINES).0,
+            }
+        }
+        EntryKind::User => {
+            let mut text = prompt::user_text(e);
+            let origin = prompt::classify(e, &text);
+            if origin == PromptOrigin::Coordinator {
+                text = prompt::coordinator_body(&text);
+            }
+            let mut images = prompt_images(e, &n.uuid);
+            if !n.is_meta {
+                // A slash command's pasted images arrive in the meta entry after it (with the
+                // skill text), which is hidden: show them on the command.
+                for &c in &s.children[i] {
+                    let child = &s.nodes[c];
+                    if child.entry_type == EntryKind::User && child.is_meta {
+                        images.extend(prompt_images(s.entry(ctx.files, c), &child.uuid));
                     }
                 }
-                NodeBody::UserPrompt {
-                    relayed: prompt::relayed_messages(&origin, &text),
-                    images,
-                    text,
-                    origin,
-                }
             }
-            EntryKind::System if n.is_compact_boundary() => {
-                let meta = e.compact_metadata.as_ref();
-                NodeBody::CompactBoundary {
-                    trigger: meta.and_then(|m| m.trigger.clone()),
-                    pre_tokens: meta.and_then(|m| m.pre_tokens),
-                }
+            NodeBody::UserPrompt {
+                relayed: prompt::relayed_messages(&origin, &text),
+                images,
+                text,
+                origin,
             }
-            EntryKind::System => {
-                let subtype = n.subtype.clone().unwrap_or_default();
-                let mut text = system_text(ctx, i, e);
-                if text.trim().is_empty() {
-                    text.clear();
-                }
-                NodeBody::System {
-                    subtype,
-                    level: e.level.clone(),
-                    text,
-                }
+        }
+        EntryKind::System if n.is_compact_boundary() => {
+            let meta = e.compact_metadata.as_ref();
+            NodeBody::CompactBoundary {
+                trigger: meta.and_then(|m| m.trigger.clone()),
+                pre_tokens: meta.and_then(|m| m.pre_tokens),
             }
-            EntryKind::Attachment => {
-                let (attachment_type, text) = attachment_preview(e.attachment.as_deref());
-                NodeBody::Attachment {
-                    attachment_type,
-                    text,
-                }
+        }
+        EntryKind::System => {
+            let subtype = n.subtype.clone().unwrap_or_default();
+            let mut text = system_text(ctx, i, e);
+            if text.trim().is_empty() {
+                text.clear();
             }
-            EntryKind::Other => {
-                let (path, offset) = s.location(ctx.files, i);
-                NodeBody::Unknown {
-                    entry_type: e.entry_type().to_owned(),
-                    raw_json: raw_line(path, offset)
-                        .map(|l| cap_json(&l, PREVIEW_BYTES).0)
-                        .unwrap_or_else(|| "{}".to_owned()),
-                }
+            NodeBody::System {
+                subtype,
+                level: e.level.clone(),
+                text,
             }
-        };
-        let head = &s.nodes[id_idx];
-        nodes.push(Node {
-            id: head.uuid.clone(),
-            timestamp_ms: head.timestamp_ms,
-            hidden,
-            inherited: head.forked || fork_pos.is_some_and(|fp| pos <= fp),
-            body,
-        });
-    }
-    Rendered {
-        nodes,
-        hidden_count,
-    }
+        }
+        EntryKind::Attachment => {
+            let (attachment_type, text) = attachment_preview(e.attachment.as_deref());
+            NodeBody::Attachment {
+                attachment_type,
+                text,
+            }
+        }
+        EntryKind::Other => {
+            let (path, offset) = s.location(ctx.files, i);
+            NodeBody::Unknown {
+                entry_type: e.entry_type().to_owned(),
+                raw_json: raw_line(path, offset)
+                    .map(|l| cap_json(&l, PREVIEW_BYTES).0)
+                    .unwrap_or_else(|| "{}".to_owned()),
+            }
+        }
+    };
+    let head = &s.nodes[id_idx];
+    Some(Node {
+        id: head.uuid.clone(),
+        timestamp_ms: head.timestamp_ms,
+        hidden,
+        inherited: head.forked || fork_pos.is_some_and(|fp| pos <= fp),
+        body,
+    })
 }
 
 /// `None` when the message held only `Poll` calls that are not shown
