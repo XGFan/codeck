@@ -73,10 +73,6 @@ describe("mock get_stats 统一逐小时种子与守恒", () => {
   it("同一完整自然日在短范围（含 hourly）与长范围（上月 / 最近 90 天）里数值完全一致，且 hourly 与 daily 守恒", async () => {
     const DAY = 86_400_000;
     const anchor = Date.now();
-    // Pick a complete calendar day 5 days ago (strictly inside a 7-day, 30-day, and 90-day range).
-    const targetDate = new Date(anchor - 5 * DAY);
-    const targetDay = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, "0")}-${String(targetDate.getDate()).padStart(2, "0")}`;
-
     const shortRange = { fromMs: anchor - 7 * DAY, toMs: anchor - 1 };
     const monthRange = { fromMs: anchor - 30 * DAY, toMs: anchor - 1 };
     const ninetyRange = { fromMs: anchor - 90 * DAY, toMs: anchor - 1 };
@@ -87,6 +83,11 @@ describe("mock get_stats 统一逐小时种子与守恒", () => {
       api.getStats({ timeRange: ninetyRange }),
     ]);
 
+    // A complete calendar day with usage (some days have none), strictly inside all three ranges.
+    const localDay = (ms: number) => new Date(ms).toLocaleDateString("sv-SE");
+    const targetDay = sShort.daily
+      .map((d) => d.day)
+      .find((day) => day > localDay(shortRange.fromMs) && day < localDay(anchor));
     const pick = (daily: typeof sShort.daily) => daily.filter((d) => d.day === targetDay);
     expect(pick(sShort.daily).length).toBeGreaterThan(0);
     expect(pick(sShort.daily)).toEqual(pick(sMonth.daily));
