@@ -58,7 +58,7 @@ export function DaySessionsPanel({
               data-testid="day-session-row"
               data-session-id={row.sessionId}
               onClick={() => onOpenSession(row.sessionId)}
-              className={`-mx-1.5 rounded px-1.5 py-0.5 text-left outline-none hover:bg-code focus-visible:ring-2 focus-visible:ring-accent ${LANE_GRID}`}
+              className={`-mx-1.5 rounded px-1.5 py-0.5 text-left hover:bg-code focus-ring ${LANE_GRID}`}
             >
               <span title={row.title} className="truncate">
                 {row.title}

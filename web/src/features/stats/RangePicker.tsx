@@ -11,7 +11,7 @@ import type { CycleRule } from "@/lib/cycle";
 import { pageable, RANGE_MENU, resolveRange, sameRange, type RangeSel } from "./range";
 
 const ARROW =
-  "flex size-7 items-center justify-center rounded-md border border-border bg-ground text-text outline-none hover:bg-selection focus-visible:outline-2 focus-visible:outline-accent disabled:text-secondary/50 disabled:hover:bg-ground";
+  "flex size-7 items-center justify-center rounded-md border border-border bg-ground text-text hover:bg-selection focus-ring disabled:text-secondary/50 disabled:hover:bg-ground";
 
 /**
  * The time range: a dropdown of cycles, months, the last N days and everything, then ‹ › stepping a cycle or
@@ -37,7 +37,7 @@ export function RangePicker({
       <DropdownMenu>
         <DropdownMenuTrigger
           data-testid="range-trigger"
-          className="flex h-7 w-[156px] items-center justify-between gap-1 rounded-md border border-border bg-ground px-2.5 text-[13px] font-semibold outline-none hover:bg-selection focus-visible:outline-2 focus-visible:outline-accent"
+          className="flex h-7 w-[156px] items-center justify-between gap-1 rounded-md border border-border bg-ground px-2.5 text-[13px] font-semibold hover:bg-selection focus-ring"
         >
           <span className="min-w-0 truncate">{r.label}</span>
           <ChevronDown size={13} strokeWidth={1.8} className="shrink-0" aria-hidden />

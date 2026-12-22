@@ -278,7 +278,7 @@ function LivePanel({
             ?.scrollIntoView({ block: "nearest" }),
         )}
         ref={listEl}
-        className="min-h-0 flex-1 overflow-y-auto px-[6px] outline-none"
+        className="min-h-0 flex-1 overflow-y-auto px-[6px] focus-ring-inset"
       >
         {items.map((it) =>
           it.kind === "worker" ? (
@@ -357,7 +357,7 @@ function RecentPanel({
         className={cn(
           SECTION,
           // The chevron at the right end, where the Project list has its 「+」: the headings all start at 16px.
-          "h-[32px] w-full cursor-default pr-[14px] text-left outline-none focus-visible:outline-2 focus-visible:outline-accent",
+          "h-[32px] w-full cursor-default pr-[14px] text-left focus-ring-inset",
         )}
       >
         Recent<span className="font-normal tabular-nums">{formatCount(sessions.length)}</span>
@@ -374,7 +374,7 @@ function RecentPanel({
             const i = items.findIndex((it) => it.kind === "row" && it.s.id === ids[n]);
             if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
           })}
-          className="min-h-0 flex-1 overflow-y-auto px-[6px] pb-[4px] outline-none"
+          className="min-h-0 flex-1 overflow-y-auto px-[6px] pb-[4px] focus-ring-inset"
         >
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((v) => {
@@ -453,7 +453,7 @@ function RowsHandle({ rows, room, onResize }: { rows: number; room: number; onRe
       data-testid="recent-resize"
       onPointerDown={drag}
       onKeyDown={keys}
-      className="group/h absolute inset-x-0 -top-px z-10 h-[6px] cursor-row-resize outline-none"
+      className="group/h absolute inset-x-0 -top-px z-10 h-[6px] cursor-row-resize focus-ring-inset"
     >
       <span className="absolute inset-x-0 top-0 h-px bg-transparent transition-colors group-hover/h:bg-accent group-focus-visible/h:bg-accent" />
     </div>
@@ -743,7 +743,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
         aria-label="Session 列表"
         onKeyDown={onKeyDown}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto px-[6px] pb-[10px] outline-none",
+          "min-h-0 flex-1 overflow-y-auto px-[6px] pb-[10px] focus-ring-inset",
           drag && "cursor-grabbing select-none",
         )}
       >
@@ -795,11 +795,11 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
 }
 
 export const ROW =
-  "flex h-[28px] w-full cursor-default items-center gap-[7px] rounded-md pr-[8px] text-left text-[13px] text-text outline-none hover:bg-black/[0.04] focus-visible:outline-2 focus-visible:outline-accent dark:hover:bg-white/[0.05]";
+  "flex h-[28px] w-full cursor-default items-center gap-[7px] rounded-md pr-[8px] text-left text-[13px] text-text hover:bg-black/[0.04] focus-ring-inset dark:hover:bg-white/[0.05]";
 /** A row whose context menu is open stays lit, as under the pointer. */
 const MENU_OPEN = "data-[state=open]:bg-black/[0.04] dark:data-[state=open]:bg-white/[0.05]";
 const ICON =
-  "flex size-[24px] shrink-0 items-center justify-center rounded-[5px] text-secondary outline-none hover:bg-text/8 focus-visible:outline-2 focus-visible:outline-accent";
+  "flex size-[24px] shrink-0 items-center justify-center rounded-[5px] text-secondary hover:bg-text/8 focus-ring";
 export const SECTION =
   "flex h-[28px] shrink-0 items-center gap-[6px] pr-[6px] pl-[16px] text-[11px] font-semibold text-secondary";
 
@@ -856,7 +856,7 @@ function GroupHeader({
             onPointerDown={onPointerDown}
             onClick={onToggle}
             title={g.path}
-            className="flex h-full min-w-0 flex-1 cursor-default items-center gap-[6px] rounded-md pr-[4px] pl-[10px] text-left font-semibold outline-none focus-visible:outline-2 focus-visible:outline-accent"
+            className="flex h-full min-w-0 flex-1 cursor-default items-center gap-[6px] rounded-md pr-[4px] pl-[10px] text-left font-semibold focus-ring-inset"
           >
             <span className="flex w-[12px] shrink-0 justify-center">
               <span className="group-hover/g:hidden">
@@ -1015,7 +1015,7 @@ export function Row({
                 e.stopPropagation();
                 onToggleWorkers();
               }}
-              className="flex shrink-0 items-center gap-[3px] rounded px-1 py-0.5 text-[11px] font-medium text-agy tabular-nums outline-none hover:bg-agy-bg focus-visible:outline-2 focus-visible:outline-accent"
+              className="flex shrink-0 items-center gap-[3px] rounded px-1 py-0.5 text-[11px] font-medium text-agy tabular-nums hover:bg-agy-bg focus-ring"
             >
               <Bot size={12} strokeWidth={1.8} aria-hidden />
               {s.workers.length}

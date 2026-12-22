@@ -49,8 +49,7 @@ function WeeklyResetField() {
   const reset = useUi((s) => s.weeklyReset);
   const setReset = useUi((s) => s.setWeeklyReset);
   const { anchorMs } = useCycleRule();
-  const field =
-    "h-8 rounded-md border border-border bg-ground px-2 text-[14px] text-text outline-none focus-visible:ring-2 focus-visible:ring-accent";
+  const field = "h-8 rounded-md border border-border bg-ground px-2 text-[14px] text-text focus-ring";
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-2">
@@ -689,7 +688,7 @@ export function SettingsDialog() {
               <Tabs.Trigger
                 key={t.id}
                 value={t.id}
-                className="h-9 min-w-[84px] rounded-lg px-4 text-[14px] text-text/80 data-[state=active]:bg-selection data-[state=active]:font-semibold data-[state=active]:text-text focus-visible:outline-2 focus-visible:outline-accent"
+                className="h-9 min-w-[84px] rounded-lg px-4 text-[14px] text-text/80 data-[state=active]:bg-selection data-[state=active]:font-semibold data-[state=active]:text-text focus-ring"
               >
                 {t.label}
               </Tabs.Trigger>

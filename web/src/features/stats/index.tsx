@@ -187,7 +187,7 @@ function StatsPanel() {
           </span>
           <DialogPrimitive.Close
             aria-label="关闭统计"
-            className="-mr-2 flex size-7 items-center justify-center rounded-md text-secondary outline-none hover:bg-text/8 focus-visible:outline-2 focus-visible:outline-accent"
+            className="-mr-2 flex size-7 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring"
           >
             <X size={16} strokeWidth={1.6} aria-hidden />
           </DialogPrimitive.Close>

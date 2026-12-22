@@ -73,6 +73,41 @@
   --color-quota-ahead-full: #d43f35;
 }
 
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+  }
+}
+
+@utility focus-ring {
+  &:focus:not(:focus-visible) {
+    outline: none;
+  }
+  &:focus-visible {
+    outline-style: solid;
+    outline-width: 2px;
+    outline-color: var(--color-accent);
+    outline-offset: 1px;
+  }
+  &:is(.bg-accent, [aria-pressed="true"], [aria-selected="true"], [data-state="active"]):focus-visible {
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px var(--color-ground);
+  }
+}
+
+@utility focus-ring-inset {
+  &:focus:not(:focus-visible) {
+    outline: none;
+  }
+  &:focus-visible {
+    outline-style: solid;
+    outline-width: 2px;
+    outline-color: var(--color-accent);
+    outline-offset: -2px;
+  }
+}
+
 .shk {
   color: var(--shiki-light);
 }

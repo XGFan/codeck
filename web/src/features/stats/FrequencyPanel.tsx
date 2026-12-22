@@ -152,7 +152,7 @@ function MonthBlockCard({
               onMouseLeave={onLeave}
               onClick={() => onSelectDay(c.day)}
               className={cn(
-                "block outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                "block focus-ring",
                 style.cell,
                 LEVEL_BG[c.level],
                 c.isToday && "ring-[1.5px] ring-inset ring-text",

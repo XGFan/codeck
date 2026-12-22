@@ -58,7 +58,7 @@ function QuotaPopoverBody({
           title="刷新额度"
           disabled={isFetching}
           onClick={onRefresh}
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-secondary outline-none hover:bg-text/8 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring disabled:opacity-50"
         >
           <RefreshCw size={14} strokeWidth={1.8} className={cn(isFetching && "animate-spin")} aria-hidden />
         </button>
@@ -75,7 +75,7 @@ function QuotaPopoverBody({
         type="button"
         data-testid="quota-open-stats"
         onClick={onOpenStats}
-        className="flex h-[30px] items-center justify-center gap-1.5 rounded-md border border-border bg-ground text-[12px] text-text outline-none hover:bg-selection focus-visible:outline-2 focus-visible:outline-accent"
+        className="flex h-[30px] items-center justify-center gap-1.5 rounded-md border border-border bg-ground text-[12px] text-text hover:bg-selection focus-ring"
       >
         <ChartColumn size={15} strokeWidth={1.7} aria-hidden />
         打开统计

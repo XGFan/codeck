@@ -59,7 +59,7 @@ export function useLeadingInset(): string | undefined {
 }
 
 export const TOOL_CLASS =
-  "flex size-7 items-center justify-center rounded-md text-secondary outline-none hover:bg-text/8 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-selection aria-pressed:text-accent";
+  "flex size-7 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-selection aria-pressed:text-accent";
 
 function Toggle({
   pane,
@@ -179,7 +179,7 @@ export function SidebarResizer() {
       onPointerDown={drag}
       onDoubleClick={() => setWidth(SIDEBAR_WIDTH.default)}
       onKeyDown={keys}
-      className="group/s absolute inset-y-0 right-0 z-10 w-[5px] cursor-col-resize outline-none"
+      className="group/s absolute inset-y-0 right-0 z-10 w-[5px] cursor-col-resize focus-ring-inset"
     >
       <span className="absolute inset-y-0 right-0 w-px bg-transparent transition-colors group-hover/s:bg-accent group-focus-visible/s:bg-accent" />
     </div>

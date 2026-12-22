@@ -149,7 +149,7 @@ function FilteredList({ sel }: { sel: Selection }) {
         role="listbox"
         aria-label="Session 列表"
         onKeyDown={onKeyDown}
-        className="min-h-0 flex-1 overflow-y-auto px-[6px] pt-[4px] pb-[10px] outline-none"
+        className="min-h-0 flex-1 overflow-y-auto px-[6px] pt-[4px] pb-[10px] focus-ring-inset"
       >
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((v) => {

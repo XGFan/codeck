@@ -55,7 +55,7 @@ export function QuotaStrip({ now }: { now: Date }) {
             data-testid="quota-retry"
             disabled={isFetching}
             onClick={refresh}
-            className="rounded text-[12px] text-accent outline-none hover:underline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+            className="rounded text-[12px] text-accent hover:underline focus-ring disabled:opacity-50"
           >
             重试
           </button>
@@ -104,7 +104,7 @@ export function QuotaStrip({ now }: { now: Date }) {
           title="刷新订阅额度"
           disabled={isFetching}
           onClick={refresh}
-          className="flex size-6 items-center justify-center rounded-md text-secondary outline-none hover:bg-text/8 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
+          className="flex size-6 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring disabled:opacity-50"
         >
           <RefreshCw size={14} strokeWidth={1.8} className={cn(isFetching && "animate-spin")} aria-hidden />
         </button>
