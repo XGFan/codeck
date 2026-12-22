@@ -117,7 +117,7 @@ export function SessionHeader() {
           <button
             type="button"
             aria-label="更多统计"
-            className="flex items-center rounded text-secondary outline-none hover:text-text focus-visible:outline-2 focus-visible:outline-accent"
+            className="flex items-center rounded text-secondary hover:text-text focus-ring"
           >
             <Info size={13} strokeWidth={1.7} aria-hidden />
           </button>

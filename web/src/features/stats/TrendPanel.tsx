@@ -139,7 +139,7 @@ export function TrendPanel({
                   aria-pressed={active}
                   onClick={() => onDayCompareChange(opt.key)}
                   className={cn(
-                    "h-6 px-2 text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
+                    "h-6 px-2 text-[11px] focus-ring-inset",
                     idx > 0 && "border-l border-border",
                     active ? "bg-accent/15 text-accent" : "text-secondary hover:bg-text/5",
                   )}

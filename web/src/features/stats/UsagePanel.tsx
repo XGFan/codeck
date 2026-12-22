@@ -133,7 +133,7 @@ export function UsagePanel({
             type="button"
             data-testid="day-drill"
             onClick={() => onDrill({ kind: "day", day: dayStr })}
-            className="rounded text-[12px] text-accent outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+            className="rounded text-[12px] text-accent hover:underline focus-ring"
           >
             查看这天的 Session
           </button>
@@ -151,7 +151,7 @@ export function UsagePanel({
               aria-pressed={active}
               onClick={() => setMetric(f.key)}
               className={cn(
-                "flex flex-col gap-0.5 border-b-2 pb-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                "flex flex-col gap-0.5 border-b-2 pb-2 text-left focus-ring",
                 active ? "border-accent" : "border-transparent hover:border-border",
               )}
             >
@@ -176,7 +176,7 @@ export function UsagePanel({
           onMouseLeave={() => setHitTip(false)}
           onFocus={() => setHitTip(true)}
           onBlur={() => setHitTip(false)}
-          className="relative flex cursor-default flex-col items-end gap-0.5 pb-2 text-right outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="relative flex cursor-default flex-col items-end gap-0.5 pb-2 text-right focus-ring"
         >
           <span className="text-[12px] text-secondary">缓存命中率</span>
           <span className="text-[24px] leading-[1.25] font-semibold tracking-tight tabular-nums">{hitRate}</span>
@@ -242,7 +242,7 @@ export function UsagePanel({
                 data-family={r.family}
                 title={`查看 ${FAMILY_LABEL[r.family]} 的 Session`}
                 onClick={() => onDrill({ kind: "model", models: r.models })}
-                className="-mx-1.5 flex items-center gap-2 rounded px-1.5 py-0.5 text-left text-[12px] outline-none hover:bg-code focus-visible:ring-2 focus-visible:ring-accent"
+                className="-mx-1.5 flex items-center gap-2 rounded px-1.5 py-0.5 text-left text-[12px] hover:bg-code focus-ring"
               >
                 <span className="size-[9px] shrink-0 rounded-[2px]" style={{ background: theme.series[r.family] }} />
                 <span className="min-w-0 flex-1 truncate">{FAMILY_LABEL[r.family]}</span>

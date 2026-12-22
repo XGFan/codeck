@@ -9,7 +9,7 @@ import { useAllSessions, useProjects, useSessionList } from "@/queries";
 import { useUi } from "@/state/ui";
 import { buildSidebar, ROW_PX, type SideSession } from "./groups";
 import { forkingSessions, pendingSessions } from "./pending";
-import { Row, SidebarColumn, SidebarDialogs, useSidebar, type Selection } from "./Sidebar";
+import { LIST_FOCUS, Row, SidebarColumn, SidebarDialogs, useSidebar, type Selection } from "./Sidebar";
 
 /** Stable while the list loads, so the rows are not rebuilt on every render. */
 const NO_SESSIONS: SessionSummary[] = [];
@@ -149,7 +149,7 @@ function FilteredList({ sel }: { sel: Selection }) {
         role="listbox"
         aria-label="Session 列表"
         onKeyDown={onKeyDown}
-        className="min-h-0 flex-1 overflow-y-auto px-[6px] pt-[4px] pb-[10px] outline-none"
+        className={`min-h-0 flex-1 overflow-y-auto px-[6px] pt-[4px] pb-[10px] ${LIST_FOCUS}`}
       >
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((v) => {
