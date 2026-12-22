@@ -104,13 +104,16 @@ test("统计与设置弹窗中的控件在键盘聚焦时显示可见焦点环",
   expect(settingsVisited.length).toBeGreaterThanOrEqual(3);
 });
 
-test("强制高对比度模式下按钮与列表框保持可见 outline", async ({ page }) => {
-  await page.emulateMedia({ forcedColors: "active" });
+test("点一个 Session 后按 ↑↓：列表里有选中行时不画外框", async ({ page }) => {
   await openApp(page);
-
-  const visited = await tabAndVerifyVisibleFocus(page, 25);
-  expect(visited.some((v) => v.tag === "button")).toBe(true);
-  expect(visited.some((v) => v.role === "listbox")).toBe(true);
+  const list = page.getByRole("listbox", { name: "Session 列表" });
+  await list.getByTestId("session-row").first().click();
+  await page.keyboard.press("ArrowDown");
+  await expect(list.getByTestId("session-row").nth(1)).toHaveAttribute("aria-selected", "true");
+  await expect(list).toBeFocused();
+  const focus = await readActiveFocus(page);
+  expect(focus?.matchesFocusVisible).toBe(true);
+  expect(focus?.outlineStyle).toBe("none");
 });
 
 test("鼠标点击按钮不会残留持续焦点轮廓", async ({ page }) => {

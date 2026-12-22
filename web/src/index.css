@@ -80,6 +80,7 @@
   }
 }
 
+/* Not `outline-none focus-visible:outline-2`: in Tailwind v4 `outline-none` also turns off the style of that outline. */
 @utility focus-ring {
   &:focus:not(:focus-visible) {
     outline: none;

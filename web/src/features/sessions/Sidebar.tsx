@@ -278,7 +278,7 @@ function LivePanel({
             ?.scrollIntoView({ block: "nearest" }),
         )}
         ref={listEl}
-        className="min-h-0 flex-1 overflow-y-auto px-[6px] focus-ring-inset"
+        className={`min-h-0 flex-1 overflow-y-auto px-[6px] ${LIST_FOCUS}`}
       >
         {items.map((it) =>
           it.kind === "worker" ? (
@@ -374,7 +374,7 @@ function RecentPanel({
             const i = items.findIndex((it) => it.kind === "row" && it.s.id === ids[n]);
             if (i >= 0) virtualizer.scrollToIndex(i, { align: "auto" });
           })}
-          className="min-h-0 flex-1 overflow-y-auto px-[6px] pb-[4px] focus-ring-inset"
+          className={`min-h-0 flex-1 overflow-y-auto px-[6px] pb-[4px] ${LIST_FOCUS}`}
         >
           <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
             {virtualizer.getVirtualItems().map((v) => {
@@ -743,7 +743,8 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
         aria-label="Session 列表"
         onKeyDown={onKeyDown}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto px-[6px] pb-[10px] focus-ring-inset",
+          "min-h-0 flex-1 overflow-y-auto px-[6px] pb-[10px]",
+          LIST_FOCUS,
           drag && "cursor-grabbing select-none",
         )}
       >
@@ -799,7 +800,9 @@ export const ROW =
 /** A row whose context menu is open stays lit, as under the pointer. */
 const MENU_OPEN = "data-[state=open]:bg-black/[0.04] dark:data-[state=open]:bg-white/[0.05]";
 const ICON =
-  "flex size-[24px] shrink-0 items-center justify-center rounded-[5px] text-secondary hover:bg-text/8 focus-ring";
+  "flex size-[24px] shrink-0 items-center justify-center rounded-[5px] text-secondary hover:bg-text/8 focus-ring-inset";
+/** A focused list is framed only while none of its rows is selected: the selected row already shows where ↑↓ start. */
+export const LIST_FOCUS = "outline-none not-has-[[aria-selected=true]]:focus-ring-inset";
 export const SECTION =
   "flex h-[28px] shrink-0 items-center gap-[6px] pr-[6px] pl-[16px] text-[11px] font-semibold text-secondary";
 
