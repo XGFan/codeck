@@ -272,20 +272,12 @@ export function Composer({ c }: { c: ConnState }) {
   const baseId = useId();
   const slashListboxId = `${baseId}-slash-listbox`;
   const pathListboxId = `${baseId}-path-listbox`;
-  const activePopup = pathMatches.length > 0 ? "path" : matches.length > 0 ? "slash" : null;
-  const activeListboxId = activePopup === "path" ? pathListboxId : activePopup === "slash" ? slashListboxId : undefined;
-  const pickedSlashIdx = picked ? matches.indexOf(picked) : -1;
-  const pickedPathIdx = pickedPath ? pathMatches.indexOf(pickedPath) : -1;
-  const activeDescendantId =
-    activePopup === "path"
-      ? pickedPathIdx >= 0
-        ? `${baseId}-path-option-${pickedPathIdx}`
-        : undefined
-      : activePopup === "slash"
-        ? pickedSlashIdx >= 0
-          ? `${baseId}-slash-option-${pickedSlashIdx}`
-          : undefined
-        : undefined;
+  const activeListboxId = pathMatches.length > 0 ? pathListboxId : matches.length > 0 ? slashListboxId : undefined;
+  const activeDescendantId = pickedPath
+    ? `${baseId}-path-option-${pathMatches.indexOf(pickedPath)}`
+    : picked
+      ? `${baseId}-slash-option-${matches.indexOf(picked)}`
+      : undefined;
   /** ↑↓ moved the pick since the last edit: Enter takes it (otherwise Enter sends what is typed). */
   const [navigated, setNavigated] = useState(false);
   /** Where the caret goes once a completion is in the box. */
@@ -735,13 +727,7 @@ export function Composer({ c }: { c: ConnState }) {
             data-testid="slash-menu"
             className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-lg border border-border bg-ground shadow-lg"
           >
-            <ul
-              id={slashListboxId}
-              role="listbox"
-              aria-label="斜杠命令"
-              tabIndex={0}
-              className="max-h-72 overflow-y-auto py-1"
-            >
+            <ul id={slashListboxId} role="listbox" aria-label="斜杠命令" className="max-h-72 overflow-y-auto py-1">
               {matches.map((m, idx) => {
                 const { greyed, argsOnly } = menuState(m, NATIVE_HERE);
                 return (
@@ -809,13 +795,7 @@ export function Composer({ c }: { c: ConnState }) {
             data-testid="path-menu"
             className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-lg border border-border bg-ground shadow-lg"
           >
-            <ul
-              id={pathListboxId}
-              role="listbox"
-              aria-label="路径"
-              tabIndex={0}
-              className="max-h-72 overflow-y-auto py-1"
-            >
+            <ul id={pathListboxId} role="listbox" aria-label="路径" className="max-h-72 overflow-y-auto py-1">
               {pathMatches.map((d, idx) => (
                 <li
                   key={d}
@@ -874,10 +854,7 @@ export function Composer({ c }: { c: ConnState }) {
           )}
           <textarea
             ref={input}
-            role="combobox"
             aria-autocomplete="list"
-            aria-haspopup="listbox"
-            aria-expanded={activePopup !== null}
             aria-controls={activeListboxId}
             aria-activedescendant={activeDescendantId}
             value={text}
