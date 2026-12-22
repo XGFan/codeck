@@ -274,3 +274,220 @@ fn a_sync_stopped_before_billing_is_rebilled_by_the_next_one() {
         .unwrap();
     assert_eq!(pending, 0);
 }
+
+type BilledSnapshot = (
+    Vec<(String, String, String, i64)>,
+    Vec<(String, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)>,
+);
+
+/// Snapshots every assistant message's `billed` flag and every session's billed token/cost totals
+/// (cost rounded to 1e-12 USD for exact comparison).
+fn billing_snapshot(conn: &rusqlite::Connection) -> BilledSnapshot {
+    let mut st = conn
+        .prepare(
+            "SELECT session_id, agent_id, key, billed FROM messages
+             WHERE role = 1 ORDER BY session_id, agent_id, key",
+        )
+        .unwrap();
+    let msgs = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+    let mut st = conn
+        .prepare(
+            "SELECT id, in_tok, out_tok, cr_tok, cc_tok, main_in_tok, main_out_tok, main_cr_tok,
+                main_cc_tok, CAST(round(cost * 1e12) AS INTEGER), unpriced
+             FROM sessions ORDER BY id",
+        )
+        .unwrap();
+    let sessions = st
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    (msgs, sessions)
+}
+
+/// Asserts that the index's incremental billing state matches a fresh full `writer::rebill(None)`.
+fn assert_matches_full_rebill(cache_dir: &Path) {
+    let db = codeck_core::paths::index_db_path(cache_dir);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let before = billing_snapshot(&conn);
+    codeck_core::index::writer::rebill(&conn, None).unwrap();
+    let after = billing_snapshot(&conn);
+    assert_eq!(
+        before, after,
+        "key-scoped billing diverged from full rebill"
+    );
+}
+
+#[test]
+fn unique_append_with_copy_neighbors_only_changes_active_session_and_matches_full_rebill() {
+    let root = fixture_root("fork");
+    let cache = tempfile::tempdir().unwrap();
+    let engine = open_engine(root.path(), cache.path());
+    engine.scan_all(&|_| {}).unwrap();
+
+    let dir = root.path().join("projects").join(ids::FORK_DIR);
+    let origin_file = dir.join(format!("{}.jsonl", ids::FORK_ORIGIN));
+    let child_file = dir.join(format!("{}.jsonl", ids::FORK_CHILD));
+
+    let origin_before = engine.get_session(ids::FORK_ORIGIN).unwrap().summary;
+    let child_before = engine.get_session(ids::FORK_CHILD).unwrap().summary;
+
+    // Appending a unique assistant message to the fork child must only emit FORK_CHILD.
+    let child_line = format!(
+        r#"{{"type":"assistant","uuid":"u-child-new","parentUuid":null,"timestamp":"2026-10-08T10:00:01.000Z","sessionId":"{sid}","message":{{"id":"msg-child-unique-1","role":"assistant","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"hi"}}],"usage":{{"input_tokens":100,"output_tokens":250}}}}}}"#,
+        sid = ids::FORK_CHILD
+    ) + "\n";
+    OpenOptions::new()
+        .append(true)
+        .open(&child_file)
+        .unwrap()
+        .write_all(child_line.as_bytes())
+        .unwrap();
+    let cs = engine.apply_changes(&[child_file]).unwrap();
+    assert_eq!(
+        cs.changed,
+        vec![ids::FORK_CHILD.to_owned()],
+        "unchanged copy neighbor must not be in cs.changed"
+    );
+    let origin_after = engine.get_session(ids::FORK_ORIGIN).unwrap().summary;
+    let child_after = engine.get_session(ids::FORK_CHILD).unwrap().summary;
+    assert_eq!(origin_after.tokens, origin_before.tokens);
+    assert!(close(origin_after.cost, origin_before.cost));
+    assert_eq!(
+        child_after.tokens.output,
+        child_before.tokens.output + 250.0
+    );
+
+    // Appending a unique assistant message to the fork origin must only emit FORK_ORIGIN.
+    let origin_line = format!(
+        r#"{{"type":"assistant","uuid":"u-origin-new","parentUuid":null,"timestamp":"2026-10-08T10:00:02.000Z","sessionId":"{sid}","message":{{"id":"msg-origin-unique-1","role":"assistant","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"hi"}}],"usage":{{"input_tokens":50,"output_tokens":75}}}}}}"#,
+        sid = ids::FORK_ORIGIN
+    ) + "\n";
+    OpenOptions::new()
+        .append(true)
+        .open(&origin_file)
+        .unwrap()
+        .write_all(origin_line.as_bytes())
+        .unwrap();
+    let cs = engine.apply_changes(&[origin_file]).unwrap();
+    assert_eq!(
+        cs.changed,
+        vec![ids::FORK_ORIGIN.to_owned()],
+        "unchanged fork child must not be in cs.changed"
+    );
+    assert_eq!(
+        engine
+            .get_session(ids::FORK_ORIGIN)
+            .unwrap()
+            .summary
+            .tokens
+            .output,
+        origin_before.tokens.output + 75.0
+    );
+    drop(engine);
+    assert_matches_full_rebill(cache.path());
+}
+
+#[test]
+fn delete_reparse_and_superseded_flip_transfer_billing_to_neighbor() {
+    // 1. Deleting a fork origin transfers billed=1 to the fork child and includes it in cs.changed.
+    {
+        let root = fixture_root("fork");
+        let cache = tempfile::tempdir().unwrap();
+        let engine = open_engine(root.path(), cache.path());
+        engine.scan_all(&|_| {}).unwrap();
+        let dir = root.path().join("projects").join(ids::FORK_DIR);
+        let origin_file = dir.join(format!("{}.jsonl", ids::FORK_ORIGIN));
+        let child_before = engine.get_session(ids::FORK_CHILD).unwrap().summary;
+
+        std::fs::remove_file(&origin_file).unwrap();
+        let cs = engine.apply_changes(&[origin_file]).unwrap();
+        assert!(cs.changed.contains(&ids::FORK_CHILD.to_owned()), "{cs:?}");
+        let child_after = engine.get_session(ids::FORK_CHILD).unwrap().summary;
+        assert!(child_after.tokens.output > child_before.tokens.output);
+        assert!(child_after.cost > child_before.cost);
+        drop(engine);
+        assert_matches_full_rebill(cache.path());
+    }
+
+    // 2. Reparsing (rewriting) a fork origin without the shared assistant messages transfers
+    //    billed=1 to the fork child and includes it in cs.changed.
+    {
+        let root = fixture_root("fork");
+        let cache = tempfile::tempdir().unwrap();
+        let engine = open_engine(root.path(), cache.path());
+        engine.scan_all(&|_| {}).unwrap();
+        let dir = root.path().join("projects").join(ids::FORK_DIR);
+        let origin_file = dir.join(format!("{}.jsonl", ids::FORK_ORIGIN));
+        let child_before = engine.get_session(ids::FORK_CHILD).unwrap().summary;
+
+        let rewritten = format!(
+            r#"{{"type":"user","uuid":"u-rewritten","parentUuid":null,"timestamp":"2026-10-07T09:00:00.000Z","sessionId":"{sid}","message":{{"role":"user","content":"rewritten"}}}}"#,
+            sid = ids::FORK_ORIGIN
+        ) + "\n";
+        std::fs::write(&origin_file, rewritten).unwrap();
+        let cs = engine.apply_changes(&[origin_file]).unwrap();
+        assert!(cs.changed.contains(&ids::FORK_CHILD.to_owned()), "{cs:?}");
+        let child_after = engine.get_session(ids::FORK_CHILD).unwrap().summary;
+        assert!(child_after.tokens.output > child_before.tokens.output);
+        assert!(child_after.cost > child_before.cost);
+        drop(engine);
+        assert_matches_full_rebill(cache.path());
+    }
+
+    // 3. Flipping `superseded` (by appending a unique prompt to the superseded session) transfers
+    //    billed=1 from the continuation successor back to the original session and emits both.
+    {
+        let root = fixture_root("continued");
+        let cache = tempfile::tempdir().unwrap();
+        let engine = open_engine(root.path(), cache.path());
+        engine.scan_all(&|_| {}).unwrap();
+        let dir = root.path().join("projects").join(ids::CONTINUED_DIR);
+        let old_file = dir.join(format!("{}.jsonl", ids::CONTINUED_OLD));
+
+        let new_before = engine.get_session(ids::CONTINUED_NEW).unwrap().summary;
+        assert!(new_before.tokens.output > 0.0);
+
+        let prompt = format!(
+            r#"{{"type":"user","uuid":"u-old-diverged","parentUuid":null,"timestamp":"2026-10-08T12:00:00.000Z","sessionId":"{sid}","message":{{"role":"user","content":"diverged"}}}}"#,
+            sid = ids::CONTINUED_OLD
+        ) + "\n";
+        OpenOptions::new()
+            .append(true)
+            .open(&old_file)
+            .unwrap()
+            .write_all(prompt.as_bytes())
+            .unwrap();
+        let cs = engine.apply_changes(&[old_file]).unwrap();
+        assert!(
+            cs.changed.contains(&ids::CONTINUED_OLD.to_owned())
+                && cs.changed.contains(&ids::CONTINUED_NEW.to_owned()),
+            "both sessions must be in cs.changed when superseded flips: {cs:?}"
+        );
+        let old_after = engine.get_session(ids::CONTINUED_OLD).unwrap().summary;
+        let new_after = engine.get_session(ids::CONTINUED_NEW).unwrap().summary;
+        assert!(old_after.tokens.output > 0.0);
+        assert!(new_after.tokens.output < new_before.tokens.output);
+        drop(engine);
+        assert_matches_full_rebill(cache.path());
+    }
+}

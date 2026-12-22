@@ -7,17 +7,34 @@ use rusqlite::{Connection, OptionalExtension};
 use super::compute::SessionWork;
 use crate::engine::ChangeSet;
 use crate::error::CoreResult;
+use crate::index::schema::MSG_ASSISTANT;
 use crate::index::writer::{self, FileWrite, ProjectRow, SessionRow};
 use crate::project;
 
 // -------------------------------------------------------------------- write
 
-/// `(is_empty, project_id)` of an existing session row.
-pub(super) fn session_exists(conn: &Connection, sid: &str) -> CoreResult<Option<(bool, String)>> {
+/// Existing session metadata needed to detect project changes and billing sort-key changes.
+pub(super) struct ExistingSession {
+    pub(super) is_empty: bool,
+    pub(super) project_id: String,
+    pub(super) superseded: bool,
+    pub(super) sort_ts: i64,
+}
+
+/// Existing metadata of a session row, if present.
+pub(super) fn session_exists(conn: &Connection, sid: &str) -> CoreResult<Option<ExistingSession>> {
     Ok(conn
-        .prepare_cached("SELECT is_empty, project_id FROM sessions WHERE id=?1")?
+        .prepare_cached(
+            "SELECT is_empty, project_id, superseded, coalesce(created_ms, last_active_ms)
+             FROM sessions WHERE id=?1",
+        )?
         .query_row([sid], |r| {
-            Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?))
+            Ok(ExistingSession {
+                is_empty: r.get(0)?,
+                project_id: r.get(1)?,
+                superseded: r.get(2)?,
+                sort_ts: r.get(3)?,
+            })
         })
         .optional()?)
 }
@@ -48,38 +65,46 @@ pub(super) fn update_superseded(
     Ok(flipped)
 }
 
-/// Re-bills the changed sessions and every session sharing a message with them; those whose
-/// totals may have moved are reported as changed too.
+/// Re-bills only the modified assistant message keys (`dirty_keys`, plus all assistant keys of
+/// sessions whose `superseded` flag flipped) and re-sums `sessions` totals for `cs.changed` and
+/// any copy neighbor whose `billed` flag actually flipped; only those flipped neighbors are added
+/// to `cs.changed`.
 pub(super) fn rebill_changed(
     conn: &Connection,
     cs: &mut ChangeSet,
-    mut neighbors: HashSet<String>,
+    dirty_keys: &mut HashSet<String>,
+    superseded_flipped: &[String],
 ) -> CoreResult<()> {
-    if cs.changed.is_empty() && neighbors.is_empty() {
+    if cs.changed.is_empty() && dirty_keys.is_empty() && superseded_flipped.is_empty() {
         return Ok(());
     }
     if cs.changed.len() > REBILL_ALL_ABOVE {
         return writer::rebill(conn, None);
     }
-    for sid in &cs.changed {
-        neighbors.extend(writer::copy_neighbors(conn, sid)?);
+    for sid in superseded_flipped {
+        dirty_keys.extend(writer::session_assistant_keys(conn, sid)?);
     }
-    let removed: HashSet<&String> = cs.removed.iter().collect();
-    neighbors.retain(|s| !removed.contains(s));
-    let mut scope: HashSet<String> = cs.changed.iter().cloned().collect();
-    for n in neighbors {
-        if scope.insert(n.clone()) {
-            cs.changed.push(n);
+    let removed: HashSet<&str> = cs.removed.iter().map(String::as_str).collect();
+    let mut changed_set: HashSet<String> = cs
+        .changed
+        .iter()
+        .filter(|s| !removed.contains(s.as_str()))
+        .cloned()
+        .collect();
+    let flipped = writer::rebill_keys(conn, dirty_keys, &changed_set)?;
+    for sid in flipped {
+        if !removed.contains(sid.as_str()) && changed_set.insert(sid.clone()) {
+            cs.changed.push(sid);
         }
     }
-    writer::rebill(conn, Some(&scope))
+    Ok(())
 }
 
 pub(super) fn write_work(
     conn: &Connection,
     w: &SessionWork,
     cs: &mut ChangeSet,
-    neighbors: &mut HashSet<String>,
+    dirty_keys: &mut HashSet<String>,
     resolver: &mut project::Resolver,
 ) -> CoreResult<()> {
     for (id, size, mtime) in &w.stat_only {
@@ -90,7 +115,7 @@ pub(super) fn write_work(
     }
     let before = session_exists(conn, &w.sid)?;
     if w.reparse {
-        neighbors.extend(writer::copy_neighbors(conn, &w.sid)?);
+        dirty_keys.extend(writer::session_assistant_keys(conn, &w.sid)?);
         writer::delete_session(conn, &w.sid)?;
     }
     for f in &w.files {
@@ -114,6 +139,11 @@ pub(super) fn write_work(
                 first_error: f.first_error.as_deref(),
             },
         )?;
+        for m in &f.rows.messages {
+            if m.role == MSG_ASSISTANT {
+                dirty_keys.insert(m.key.clone());
+            }
+        }
         // Phase 2: text docs for `[text_offset, parsed_offset)` are extracted by
         // `index::text::index_pending`.
         writer::write_rows(
@@ -126,6 +156,9 @@ pub(super) fn write_work(
     }
     let Some(s) = &w.summary else {
         if before.is_some() {
+            if !w.reparse {
+                dirty_keys.extend(writer::session_assistant_keys(conn, &w.sid)?);
+            }
             conn.execute("DELETE FROM sessions WHERE id=?1", [&w.sid])?;
             writer::write_session_projects(conn, &w.sid, &[])?;
             cs.removed.push(w.sid.clone());
@@ -168,9 +201,21 @@ pub(super) fn write_work(
         is_empty: a.is_empty,
         dup_uuids: a.duplicate_uuids,
     };
+    let new_sort_ts = row
+        .created_ms
+        .map(|v| v as i64)
+        .unwrap_or(row.last_active_ms as i64);
+    let sort_key_changed = before
+        .as_ref()
+        .is_none_or(|b| (b.superseded, b.sort_ts) != (false, new_sort_ts));
     writer::write_session(conn, &row)?;
+    if sort_key_changed && !w.reparse {
+        dirty_keys.extend(writer::session_assistant_keys(conn, &w.sid)?);
+    }
     if writer::write_project(conn, &s.project)?
-        || before != Some((a.is_empty, s.project.id.clone()))
+        || before.as_ref().is_none_or(|b| {
+            (b.is_empty, b.project_id.as_str()) != (a.is_empty, s.project.id.as_str())
+        })
     {
         cs.projects_changed = true;
     }

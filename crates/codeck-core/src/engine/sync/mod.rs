@@ -159,8 +159,9 @@ impl Engine {
         );
 
         let mut cs = ChangeSet::default();
-        // Sessions sharing a message with a removed or rewritten one (billing may move to them).
-        let mut neighbors: HashSet<String> = HashSet::new();
+        // Assistant message keys added, modified, removed, or belonging to sort-key-changed
+        // sessions (re-billed via `writer::rebill_keys`).
+        let mut dirty_keys: HashSet<String> = HashSet::new();
         let mut resolver = project::Resolver::for_data_root(&self.cfg.data_root);
         // Session rows are committed batch by batch, billing only at the end: a sync that stops in
         // between leaves the flag set, and the next one re-bills everything.
@@ -182,7 +183,7 @@ impl Engine {
                         cs.removed.push(sid.clone());
                         cs.projects_changed = true;
                     }
-                    neighbors.extend(writer::copy_neighbors(&tx, sid)?);
+                    dirty_keys.extend(writer::session_assistant_keys(&tx, sid)?);
                     writer::delete_session(&tx, sid)?;
                 }
                 tx.commit()?;
@@ -218,7 +219,7 @@ impl Engine {
                 self.index.write(|conn| {
                     let tx = conn.transaction()?;
                     for w in &works {
-                        write_work(&tx, w, &mut cs, &mut neighbors, &mut resolver)?;
+                        write_work(&tx, w, &mut cs, &mut dirty_keys, &mut resolver)?;
                     }
                     tx.commit()?;
                     Ok(())
@@ -247,7 +248,7 @@ impl Engine {
                 if rebill_all {
                     writer::rebill(&tx, None)?;
                 } else {
-                    rebill_changed(&tx, &mut cs, neighbors)?;
+                    rebill_changed(&tx, &mut cs, &mut dirty_keys, &flipped)?;
                 }
                 writer::set_rebill_pending(&tx, false)?;
                 if writer::prune_projects(&tx)? > 0 {

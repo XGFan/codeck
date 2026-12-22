@@ -293,6 +293,15 @@ pub fn copy_neighbors(conn: &Connection, session_id: &str) -> CoreResult<Vec<Str
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Distinct assistant message keys belonging to `session_id` (main and subagents).
+pub fn session_assistant_keys(conn: &Connection, session_id: &str) -> CoreResult<Vec<String>> {
+    let mut st = conn.prepare_cached(&format!(
+        "SELECT DISTINCT key FROM messages WHERE session_id = ?1 AND role = {MSG_ASSISTANT}"
+    ))?;
+    let rows = st.query_map([session_id], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Re-derives `sessions.superseded` for the sessions `scope` and those continued in one of them
 /// (`None` = every session); returns the sessions whose flag changed.
 ///
@@ -344,6 +353,35 @@ pub fn update_superseded(
     Ok(out)
 }
 
+/// Re-sums `sessions` token, cost, and `unpriced` columns from billed assistant messages.
+/// When `scoped` is true, updates only sessions in `temp_rebill`.
+fn resum_sessions(conn: &Connection, scoped: bool) -> CoreResult<()> {
+    let session_scope = if scoped {
+        " WHERE id IN (SELECT id FROM temp_rebill)"
+    } else {
+        ""
+    };
+    conn.execute(
+        &format!(
+            "UPDATE sessions SET (in_tok, out_tok, cr_tok, cc_tok, main_in_tok, main_out_tok, main_cr_tok,
+                main_cc_tok, cost, unpriced) = (
+                SELECT coalesce(sum(in_tok), 0), coalesce(sum(out_tok), 0), coalesce(sum(cr_tok), 0),
+                    coalesce(sum(cc_tok), 0),
+                    coalesce(sum(in_tok) FILTER (WHERE agent_id = ''), 0),
+                    coalesce(sum(out_tok) FILTER (WHERE agent_id = ''), 0),
+                    coalesce(sum(cr_tok) FILTER (WHERE agent_id = ''), 0),
+                    coalesce(sum(cc_tok) FILTER (WHERE agent_id = ''), 0),
+                    coalesce(sum(cost), 0),
+                    count(*) FILTER (WHERE cost IS NULL AND {billed})
+                FROM messages m WHERE m.session_id = sessions.id AND m.role = {MSG_ASSISTANT}
+                    AND m.billed = 1){session_scope}",
+            billed = crate::stats::billed_tokens_sql()
+        ),
+        [],
+    )?;
+    Ok(())
+}
+
 /// Billing (ccusage's dedupe): every assistant message is billed once, in the copy whose session
 /// started first (then by session id, main before Subagents); `billed` marks that copy. Superseded
 /// sessions come last, so the session carrying the conversation on bills what it copied (as when
@@ -365,12 +403,9 @@ pub fn rebill(conn: &Connection, sessions: Option<&HashSet<String>>) -> CoreResu
         }
         None => None,
     };
-    let (msg_scope, session_scope) = match scope {
-        Some(()) => (
-            " AND session_id IN (SELECT id FROM temp_rebill)",
-            " WHERE id IN (SELECT id FROM temp_rebill)",
-        ),
-        None => ("", ""),
+    let msg_scope = match scope {
+        Some(()) => " AND session_id IN (SELECT id FROM temp_rebill)",
+        None => "",
     };
     conn.execute(
         &format!(
@@ -386,28 +421,89 @@ pub fn rebill(conn: &Connection, sessions: Option<&HashSet<String>>) -> CoreResu
         ),
         [],
     )?;
-    conn.execute(
-        &format!(
-            "UPDATE sessions SET (in_tok, out_tok, cr_tok, cc_tok, main_in_tok, main_out_tok, main_cr_tok,
-                main_cc_tok, cost, unpriced) = (
-                SELECT coalesce(sum(in_tok), 0), coalesce(sum(out_tok), 0), coalesce(sum(cr_tok), 0),
-                    coalesce(sum(cc_tok), 0),
-                    coalesce(sum(in_tok) FILTER (WHERE agent_id = ''), 0),
-                    coalesce(sum(out_tok) FILTER (WHERE agent_id = ''), 0),
-                    coalesce(sum(cr_tok) FILTER (WHERE agent_id = ''), 0),
-                    coalesce(sum(cc_tok) FILTER (WHERE agent_id = ''), 0),
-                    coalesce(sum(cost), 0),
-                    count(*) FILTER (WHERE cost IS NULL AND {billed})
-                FROM messages m WHERE m.session_id = sessions.id AND m.role = {MSG_ASSISTANT}
-                    AND m.billed = 1){session_scope}",
-            billed = crate::stats::billed_tokens_sql()
-        ),
-        [],
-    )?;
+    resum_sessions(conn, scope.is_some())?;
     if scope.is_some() {
         conn.execute("DELETE FROM temp_rebill", [])?;
     }
     Ok(())
+}
+
+/// Key-scoped billing: re-evaluates `messages.billed` only for assistant rows matching
+/// `dirty_keys` (via `messages_key`) using the exact same precedence rule as [`rebill`], updates
+/// only rows whose `billed` flag actually flips, and re-sums `sessions` totals for the union of
+/// `changed_sessions` and the flipped sessions. Returns the distinct session ids whose `billed`
+/// flag flipped.
+pub fn rebill_keys(
+    conn: &Connection,
+    dirty_keys: &HashSet<String>,
+    changed_sessions: &HashSet<String>,
+) -> CoreResult<Vec<String>> {
+    let mut flipped_sessions: HashSet<String> = HashSet::new();
+    if !dirty_keys.is_empty() {
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS temp_dirty_keys(key TEXT PRIMARY KEY) WITHOUT ROWID;
+             DELETE FROM temp_dirty_keys;",
+        )?;
+        {
+            let mut ins =
+                conn.prepare_cached("INSERT OR IGNORE INTO temp_dirty_keys(key) VALUES (?1)")?;
+            for key in dirty_keys {
+                ins.execute([key])?;
+            }
+        }
+        {
+            let mut upd = conn.prepare_cached(&format!(
+                "WITH ranked AS (
+                    SELECT
+                        m.session_id,
+                        m.agent_id,
+                        m.key,
+                        CASE
+                            WHEN row_number() OVER (
+                                PARTITION BY m.key
+                                ORDER BY s.superseded, coalesce(s.created_ms, s.last_active_ms),
+                                    m.session_id, m.agent_id
+                            ) = 1 THEN 1
+                            ELSE 0
+                        END AS new_billed
+                    FROM temp_dirty_keys d
+                    CROSS JOIN messages m ON m.key = d.key AND m.role = {MSG_ASSISTANT}
+                    JOIN sessions s ON s.id = m.session_id
+                )
+                UPDATE messages
+                SET billed = ranked.new_billed
+                FROM ranked
+                WHERE messages.key IN (SELECT key FROM temp_dirty_keys)
+                  AND messages.session_id = ranked.session_id
+                  AND messages.agent_id = ranked.agent_id
+                  AND messages.key = ranked.key
+                  AND messages.billed != ranked.new_billed
+                RETURNING messages.session_id"
+            ))?;
+            for r in upd.query_map([], |r| r.get::<_, String>(0))? {
+                flipped_sessions.insert(r?);
+            }
+        }
+        conn.execute("DELETE FROM temp_dirty_keys", [])?;
+    }
+
+    let mut to_resum: HashSet<&str> = changed_sessions.iter().map(String::as_str).collect();
+    to_resum.extend(flipped_sessions.iter().map(String::as_str));
+    if !to_resum.is_empty() {
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS temp_rebill(id TEXT PRIMARY KEY); DELETE FROM temp_rebill;",
+        )?;
+        {
+            let mut ins =
+                conn.prepare_cached("INSERT OR IGNORE INTO temp_rebill(id) VALUES (?1)")?;
+            for id in &to_resum {
+                ins.execute([id])?;
+            }
+        }
+        resum_sessions(conn, true)?;
+        conn.execute("DELETE FROM temp_rebill", [])?;
+    }
+    Ok(flipped_sessions.into_iter().collect())
 }
 
 /// Whether a sync committed session rows but stopped before re-billing them (their token and cost
