@@ -1,6 +1,6 @@
 import { ArrowUp, Clock, File, Folder, Info, MessageSquareText, Square, SquareTerminal, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "@/ipc";
 import type { SlashCommand, SlashSource } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
@@ -269,6 +269,15 @@ export function Composer({ c }: { c: ConnState }) {
         })
       : [];
   const pickedPath = pathMatches[Math.min(pick, pathMatches.length - 1)];
+  const baseId = useId();
+  const slashListboxId = `${baseId}-slash-listbox`;
+  const pathListboxId = `${baseId}-path-listbox`;
+  const activeListboxId = pathMatches.length > 0 ? pathListboxId : matches.length > 0 ? slashListboxId : undefined;
+  const activeDescendantId = pickedPath
+    ? `${baseId}-path-option-${pathMatches.indexOf(pickedPath)}`
+    : picked
+      ? `${baseId}-slash-option-${matches.indexOf(picked)}`
+      : undefined;
   /** ↑↓ moved the pick since the last edit: Enter takes it (otherwise Enter sends what is typed). */
   const [navigated, setNavigated] = useState(false);
   /** Where the caret goes once a completion is in the box. */
@@ -718,12 +727,13 @@ export function Composer({ c }: { c: ConnState }) {
             data-testid="slash-menu"
             className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-lg border border-border bg-ground shadow-lg"
           >
-            <ul role="listbox" aria-label="斜杠命令" className="max-h-72 overflow-y-auto py-1">
-              {matches.map((m) => {
+            <ul id={slashListboxId} role="listbox" aria-label="斜杠命令" className="max-h-72 overflow-y-auto py-1">
+              {matches.map((m, idx) => {
                 const { greyed, argsOnly } = menuState(m, NATIVE_HERE);
                 return (
                   <li
                     key={m.name}
+                    id={`${baseId}-slash-option-${idx}`}
                     role="option"
                     aria-selected={m === picked}
                     aria-disabled={greyed ? true : undefined}
@@ -771,10 +781,8 @@ export function Composer({ c }: { c: ConnState }) {
                 type="button"
                 data-testid="slash-refresh"
                 title="重新读取这个 Session 的命令与 skill"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  refreshList();
-                }}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => refreshList()}
                 className="hover:text-text"
               >
                 刷新
@@ -787,10 +795,11 @@ export function Composer({ c }: { c: ConnState }) {
             data-testid="path-menu"
             className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-lg border border-border bg-ground shadow-lg"
           >
-            <ul role="listbox" aria-label="路径" className="max-h-72 overflow-y-auto py-1">
-              {pathMatches.map((d) => (
+            <ul id={pathListboxId} role="listbox" aria-label="路径" className="max-h-72 overflow-y-auto py-1">
+              {pathMatches.map((d, idx) => (
                 <li
                   key={d}
+                  id={`${baseId}-path-option-${idx}`}
                   role="option"
                   aria-selected={d === pickedPath}
                   data-testid="path-option"
@@ -845,6 +854,9 @@ export function Composer({ c }: { c: ConnState }) {
           )}
           <textarea
             ref={input}
+            aria-autocomplete="list"
+            aria-controls={activeListboxId}
+            aria-activedescendant={activeDescendantId}
             value={text}
             onSelect={(e) => {
               const el = e.currentTarget;

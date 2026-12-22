@@ -696,7 +696,7 @@ test("斜杠命令：Connect 后新增的命令提示 Reload，Reload 发 /reloa
       },
     ]),
   );
-  await page.getByTestId("slash-refresh").dispatchEvent("mousedown");
+  await page.getByTestId("slash-refresh").click();
   await expect(changed).toContainText("检测到 skill 或命令有改动");
   await expect(changed).toContainText("/tidy");
   await input.fill("");
@@ -704,6 +704,72 @@ test("斜杠命令：Connect 后新增的命令提示 Reload，Reload 发 /reloa
   await expect.poll(() => lastSent(page, "slash")).toMatchObject({ command: "reload-skills" });
   await expect(changed).toHaveCount(0);
   await expect(page.getByTestId("slash-reloaded")).toBeVisible();
+});
+
+test("自动补全：↑↓ 移动时 aria-activedescendant 指向当前项并跳过置灰项，收起后消失", async ({ page }) => {
+  await connectTo(page, RICH);
+  await expect(state(page)).toContainText("空闲");
+  const input = page.getByTestId("connect-input");
+  await expect(input).not.toHaveAttribute("aria-controls");
+  await expect(input).not.toHaveAttribute("aria-activedescendant");
+
+  await input.fill("/re");
+  const slashMenu = page.getByTestId("slash-menu");
+  const slashListbox = slashMenu.getByRole("listbox", { name: "斜杠命令" });
+  const slashOptions = slashMenu.getByTestId("slash-option");
+  const slashListboxId = await slashListbox.getAttribute("id");
+  expect(slashListboxId).toBeTruthy();
+  await expect(input).toHaveAttribute("aria-controls", slashListboxId!);
+
+  const opt0 = (await slashOptions.nth(0).getAttribute("id"))!;
+  const opt1 = (await slashOptions.nth(1).getAttribute("id"))!;
+  const opt3 = (await slashOptions.nth(3).getAttribute("id"))!;
+  await expect(input).toHaveAttribute("aria-activedescendant", opt0);
+  await input.press("ArrowDown");
+  await expect(input).toHaveAttribute("aria-activedescendant", opt1);
+  // Index 2 (/changelog) is greyed out, so ArrowDown skips to index 3 (/release).
+  await input.press("ArrowDown");
+  await expect(input).toHaveAttribute("aria-activedescendant", opt3);
+  await input.press("ArrowUp");
+  await expect(input).toHaveAttribute("aria-activedescendant", opt1);
+
+  await input.press("Escape");
+  await expect(slashMenu).toHaveCount(0);
+  await expect(input).not.toHaveAttribute("aria-controls");
+  await expect(input).not.toHaveAttribute("aria-activedescendant");
+});
+
+test("自动补全：Claude 工作中拖动列表滚动条后焦点留在输入框，接着键入不丢字，Esc 只收起列表不发 abort", async ({
+  page,
+}) => {
+  await connectTo(page, RICH);
+  await expect(state(page)).toContainText("空闲");
+  await page.evaluate(() => window.__cvCcrpc!.emit({ type: "state", state: "busy", waiting: null }));
+  await expect(state(page)).toContainText("工作中");
+
+  const input = page.getByTestId("connect-input");
+  await input.click();
+  await page.keyboard.type("/");
+  const slashMenu = page.getByTestId("slash-menu");
+  const slashListbox = slashMenu.getByRole("listbox", { name: "斜杠命令" });
+  await expect(slashListbox).toBeVisible();
+  expect(await slashListbox.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+
+  const box = (await slashListbox.boundingBox())!;
+  const x = box.x + box.width - 3;
+  await page.mouse.move(x, box.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + 120, { steps: 5 });
+  await page.mouse.up();
+  // WebKit applies a scrollbar drag a moment after the mouse events.
+  await expect.poll(() => slashListbox.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+
+  await expect(input).toBeFocused();
+  await page.keyboard.type("re");
+  await expect(input).toHaveValue("/re");
+  await page.keyboard.press("Escape");
+  await expect(slashMenu).toHaveCount(0);
+  expect(await lastSent(page, "abort")).toBeUndefined();
 });
 
 test("斜杠命令：输入置灰命令的全名回车是拦下，不补全成别的命令", async ({ page }) => {
