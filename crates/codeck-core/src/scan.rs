@@ -209,6 +209,16 @@ fn scan_project_dir(dir: &Path, seen: &mut HashSet<(u64, u64)>, out: &mut ScanRe
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static LIST_SESSION_DIR_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn list_session_dir_calls() -> usize {
+    LIST_SESSION_DIR_CALLS.with(|c| c.get())
+}
+
 /// Lists the agent transcripts and sidecars of `<project dir>/<session_id>/`, deduplicating
 /// files through `seen` (dev, ino).
 pub fn list_session_dir(
@@ -216,6 +226,8 @@ pub fn list_session_dir(
     session_id: &str,
     seen: &mut HashSet<(u64, u64)>,
 ) -> SessionDirListing {
+    #[cfg(test)]
+    LIST_SESSION_DIR_CALLS.with(|c| c.set(c.get() + 1));
     let mut out = SessionDirListing::default();
     collect_agents(
         &layout::subagents_dir(session_dir),

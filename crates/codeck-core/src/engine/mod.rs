@@ -276,15 +276,19 @@ impl Engine {
         p: &dyn Fn(&IndexStatus),
         cancel: &AtomicBool,
     ) -> CoreResult<()> {
-        let _g = self.sync_lock.lock();
-        let mut main_set = |sid: &str| match self.main_set_of(sid) {
-            Ok(set) => Some(set),
-            Err(e) => {
-                tracing::warn!(
-                    session = sid,
-                    "构建 Main Line 失败，暂不索引该 Session 的全文：{e}"
-                );
-                None
+        let main_set = |sid: &str, loaded: Option<LoadedFile>| {
+            if let Some(file) = loaded {
+                return Some(assemble::tree::main_set(&assemble::build_skeleton(&[file])));
+            }
+            match self.main_set_of(sid) {
+                Ok(set) => Some(set),
+                Err(e) => {
+                    tracing::warn!(
+                        session = sid,
+                        "构建 Main Line 失败，暂不索引该 Session 的全文：{e}"
+                    );
+                    None
+                }
             }
         };
         // files/bytes done/total describe the text backlog while the phase is IndexingText.
@@ -300,9 +304,17 @@ impl Engine {
                 p,
             );
         };
-        let res = self.index.write(|conn| {
-            text::index_pending(conn, &mut main_set, &progress, cancel, text::BATCH_BYTES)
-        });
+        let res = text::index_pending(
+            &self.index,
+            |f| {
+                let _g = self.sync_lock.lock();
+                self.index.write(|conn| f(conn))
+            },
+            &main_set,
+            &progress,
+            cancel,
+            text::BATCH_BYTES,
+        );
         let ready = self.index.read(reader::text_ready).unwrap_or(false);
         self.set_status(
             |s| {
@@ -799,15 +811,14 @@ mod tests {
 
         // Asked to yield before starting, with one file per transaction: exactly one commits.
         let seen = Mutex::new(Vec::new());
-        let res = engine.index.write(|conn| {
-            text::index_pending(
-                conn,
-                &mut |_| Some(HashSet::new()),
-                &|c| seen.lock().push(c),
-                &AtomicBool::new(true),
-                1,
-            )
-        });
+        let res = text::index_pending(
+            &engine.index,
+            |f| engine.index.write(|conn| f(conn)),
+            &|_, _| Some(HashSet::new()),
+            &|c| seen.lock().push(c),
+            &AtomicBool::new(true),
+            1,
+        );
         assert!(matches!(res, Err(CoreError::Cancelled)));
         let (rows, done, _) = counts(&engine);
         assert!(rows > 0, "the first transaction committed");
@@ -854,18 +865,15 @@ mod tests {
         .unwrap();
         engine.scan_all(&|_| {}).unwrap();
         let seen = Mutex::new(Vec::new());
-        engine
-            .index
-            .write(|conn| {
-                text::index_pending(
-                    conn,
-                    &mut |_| None,
-                    &|c| seen.lock().push(c),
-                    &AtomicBool::new(false),
-                    text::BATCH_BYTES,
-                )
-            })
-            .unwrap();
+        text::index_pending(
+            &engine.index,
+            |f| engine.index.write(|conn| f(conn)),
+            &|_, _| None,
+            &|c| seen.lock().push(c),
+            &AtomicBool::new(false),
+            text::BATCH_BYTES,
+        )
+        .unwrap();
         let (rows, ready) = engine
             .index
             .read(|c| {
@@ -970,5 +978,386 @@ mod tests {
         assert!(!engine.is_live("other-sdk-session"));
         pids.lock().remove(&pid);
         assert!(engine.is_live("other-sdk-session"));
+    }
+
+    #[test]
+    fn main_line_calculation_skips_list_session_dir_and_matches_tree_main_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_root = tmp.path().join("root");
+        let proj_a = data_root.join("projects/-proj-a");
+        let proj_b = data_root.join("projects/-proj-b");
+        std::fs::create_dir_all(&proj_a).unwrap();
+        std::fs::create_dir_all(&proj_b).unwrap();
+
+        // Single-file session with an abandoned branch, merged assistant fragments, absorbed tool
+        // result, and a subagent directory on disk that must not be walked.
+        let sid_single = "11111111-1111-4111-8111-111111111111";
+        let single_path = proj_a.join(format!("{sid_single}.jsonl"));
+        let single_lines = concat!(
+            r#"{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/proj/a","timestamp":"2026-12-01T00:00:01Z","message":{"role":"user","content":"root prompt"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a-old","parentUuid":"u1","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/proj/a","timestamp":"2026-12-01T00:00:02Z","message":{"id":"m-old","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"abandoned reply"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a1-f1","parentUuid":"u1","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/proj/a","timestamp":"2026-12-01T00:00:03Z","message":{"id":"m-main","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"main part one"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a1-f2","parentUuid":"a1-f1","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/proj/a","timestamp":"2026-12-01T00:00:04Z","message":{"id":"m-main","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"echo hi"}}]}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"tr1","parentUuid":"a1-f2","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/proj/a","timestamp":"2026-12-01T00:00:05Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"hi"}]}}"#,
+            "\n",
+        );
+        std::fs::write(&single_path, single_lines).unwrap();
+        let sub_dir = proj_a.join(sid_single).join("subagents");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::write(
+            sub_dir.join("agent-sub1.jsonl"),
+            r#"{"type":"user","uuid":"su1","parentUuid":null,"sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/proj/a","timestamp":"2026-12-01T00:00:06Z","message":{"role":"user","content":"subagent prompt"}}"#,
+        )
+        .unwrap();
+
+        // Multi-file session (copied into two project dirs, one copy has an extra turn).
+        let sid_multi = "22222222-2222-4222-8222-222222222222";
+        let multi_base = concat!(
+            r#"{"type":"user","uuid":"mu1","parentUuid":null,"sessionId":"22222222-2222-4222-8222-222222222222","cwd":"/proj/a","timestamp":"2026-12-01T00:01:01Z","message":{"role":"user","content":"multi root"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"ma-old","parentUuid":"mu1","sessionId":"22222222-2222-4222-8222-222222222222","cwd":"/proj/a","timestamp":"2026-12-01T00:01:02Z","message":{"id":"mm-old","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"multi abandoned"}]}}"#,
+            "\n",
+        );
+        let multi_ext = format!(
+            "{multi_base}{}\n",
+            r#"{"type":"assistant","uuid":"ma-new","parentUuid":"mu1","sessionId":"22222222-2222-4222-8222-222222222222","cwd":"/proj/b","timestamp":"2026-12-01T00:01:03Z","message":{"id":"mm-new","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"multi main"}]}}"#,
+        );
+        std::fs::write(proj_a.join(format!("{sid_multi}.jsonl")), multi_base).unwrap();
+        std::fs::write(proj_b.join(format!("{sid_multi}.jsonl")), &multi_ext).unwrap();
+
+        let engine = Engine::open(EngineConfig {
+            data_root,
+            data_root_source: DataRootSource::Settings,
+            agy_root: tmp.path().join("__agy"),
+            codex_root: tmp.path().join("__haa").join("__codex"),
+            pi_root: tmp.path().join("__haa").join("__pi"),
+            haa_home: tmp.path().join("__haa"),
+            cache_dir: tmp.path().join("cache"),
+        })
+        .unwrap();
+        engine.scan_all(&|_| {}).unwrap();
+
+        // Direct main_set_of must never call scan::list_session_dir for single- or multi-file sessions.
+        let before = crate::scan::list_session_dir_calls();
+        let single_direct = engine.main_set_of(sid_single).unwrap();
+        let multi_direct = engine.main_set_of(sid_multi).unwrap();
+        assert_eq!(
+            crate::scan::list_session_dir_calls(),
+            before,
+            "main_set_of must not call scan::list_session_dir"
+        );
+
+        // Reference main sets from assemble::tree::main_set.
+        let load_ref = |paths: &[PathBuf]| {
+            let files: Vec<LoadedFile> = paths
+                .iter()
+                .map(|p| {
+                    let bytes = std::fs::read(p).unwrap();
+                    LoadedFile {
+                        path: p.clone(),
+                        role: FileRole::Main,
+                        agent_id: None,
+                        records: transcript::parse::parse_bytes(&bytes, 0).records,
+                    }
+                })
+                .collect();
+            assemble::tree::main_set(&assemble::build_skeleton(&files))
+        };
+        let expected_single = load_ref(std::slice::from_ref(&single_path));
+        let expected_multi = load_ref(&[
+            proj_a.join(format!("{sid_multi}.jsonl")),
+            proj_b.join(format!("{sid_multi}.jsonl")),
+        ]);
+        assert_eq!(single_direct, expected_single);
+        assert_eq!(multi_direct, expected_multi);
+        assert!(expected_single.contains("u1"));
+        assert!(expected_single.contains("a1-f1"));
+        assert!(expected_single.contains("a1-f2"));
+        assert!(expected_single.contains("tr1"));
+        assert!(!expected_single.contains("a-old"));
+        assert!(expected_multi.contains("ma-new"));
+        assert!(!expected_multi.contains("ma-old"));
+
+        // Cold-start index_pending uses inline LoadedFile for single-file sessions and fallback for multi-file.
+        let inline_calls = Mutex::new(Vec::<(String, bool)>::new());
+        text::index_pending(
+            &engine.index,
+            |f| {
+                let _g = engine.sync_lock.lock();
+                engine.index.write(|c| f(c))
+            },
+            &|sid, loaded| {
+                inline_calls.lock().push((sid.to_owned(), loaded.is_some()));
+                if let Some(file) = loaded {
+                    Some(assemble::tree::main_set(&assemble::build_skeleton(&[file])))
+                } else {
+                    engine.main_set_of(sid).ok()
+                }
+            },
+            &|_| {},
+            &AtomicBool::new(false),
+            text::BATCH_BYTES,
+        )
+        .unwrap();
+        let calls = inline_calls.into_inner();
+        assert!(calls.contains(&(sid_single.to_owned(), true)));
+        assert!(calls.contains(&(sid_multi.to_owned(), false)));
+
+        let msg_flags = |sid: &str| -> HashMap<String, bool> {
+            engine
+                .index
+                .read(|c| {
+                    let mut st = c.prepare(
+                        "SELECT node_uuid, on_main_line FROM msg_text
+                         WHERE session_id=?1 AND agent_id IS NULL",
+                    )?;
+                    let rows = st.query_map([sid], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? != 0))
+                    })?;
+                    Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+                })
+                .unwrap()
+        };
+        let single_flags = msg_flags(sid_single);
+        for (uuid, on_main) in &single_flags {
+            assert_eq!(*on_main, expected_single.contains(uuid), "single {uuid}");
+        }
+        let multi_flags = msg_flags(sid_multi);
+        for (uuid, on_main) in &multi_flags {
+            assert_eq!(*on_main, expected_multi.contains(uuid), "multi {uuid}");
+        }
+
+        // Incremental append (from > 0) uses main_set_of without walking session dirs and matches tree::main_set.
+        let appended = concat!(
+            r#"{"type":"user","uuid":"u2","parentUuid":"tr1","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/proj/a","timestamp":"2026-12-01T00:00:10Z","message":{"role":"user","content":"follow up"}}"#,
+            "\n",
+            r#"{"type":"assistant","uuid":"a2","parentUuid":"u2","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/proj/a","timestamp":"2026-12-01T00:00:11Z","message":{"id":"m-2","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"follow up reply"}]}}"#,
+            "\n",
+        );
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&single_path)
+                .unwrap();
+            f.write_all(appended.as_bytes()).unwrap();
+        }
+        engine
+            .apply_changes(std::slice::from_ref(&single_path))
+            .unwrap();
+        let before_inc = crate::scan::list_session_dir_calls();
+        let inc_direct = engine.main_set_of(sid_single).unwrap();
+        assert_eq!(crate::scan::list_session_dir_calls(), before_inc);
+        engine
+            .index_text_backlog(&|_| {}, &AtomicBool::new(false))
+            .unwrap();
+        let expected_inc = load_ref(&[single_path]);
+        assert_eq!(inc_direct, expected_inc);
+        let inc_flags = msg_flags(sid_single);
+        assert_eq!(inc_flags.get("u2"), Some(&true));
+        assert_eq!(inc_flags.get("a2"), Some(&true));
+        for (uuid, on_main) in &inc_flags {
+            assert_eq!(*on_main, expected_inc.contains(uuid), "inc {uuid}");
+        }
+    }
+
+    #[test]
+    fn apply_changes_runs_during_parallel_parse_and_skips_stale_rewritten_or_deleted_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_root = tmp.path().join("root");
+        let proj = data_root.join("projects/-proj-conc");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let make_line = |sid: &str, uuid: &str, parent: Option<&str>, ts: &str, text: &str| {
+            serde_json::json!({
+                "type": "user",
+                "uuid": uuid,
+                "parentUuid": parent,
+                "sessionId": sid,
+                "cwd": "/proj/conc",
+                "timestamp": ts,
+                "message": {"role": "user", "content": text},
+            })
+            .to_string()
+        };
+
+        let s1 = "aaaaaaaa-0001-4000-8000-000000000001";
+        let s2 = "aaaaaaaa-0002-4000-8000-000000000002";
+        let s3 = "aaaaaaaa-0003-4000-8000-000000000003";
+        let s4 = "aaaaaaaa-0004-4000-8000-000000000004";
+        let p1 = proj.join(format!("{s1}.jsonl"));
+        let p2 = proj.join(format!("{s2}.jsonl"));
+        let p3 = proj.join(format!("{s3}.jsonl"));
+        let p4 = proj.join(format!("{s4}.jsonl"));
+
+        // s1 is newest so it runs in batch 0 (first batch with batch_bytes = 1).
+        std::fs::write(
+            &p1,
+            format!(
+                "{}\n",
+                make_line(s1, "u1", None, "2026-12-01T00:04:00Z", "s1 original")
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &p2,
+            format!(
+                "{}\n",
+                make_line(s2, "u2", None, "2026-12-01T00:03:00Z", "s2 stale original")
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &p3,
+            format!(
+                "{}\n",
+                make_line(
+                    s3,
+                    "u3",
+                    None,
+                    "2026-12-01T00:02:00Z",
+                    "s3 deleted original"
+                )
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &p4,
+            format!(
+                "{}\n",
+                make_line(s4, "u4", None, "2026-12-01T00:01:00Z", "s4 original")
+            ),
+        )
+        .unwrap();
+
+        let engine = Arc::new(
+            Engine::open(EngineConfig {
+                data_root,
+                data_root_source: DataRootSource::Settings,
+                agy_root: tmp.path().join("__agy"),
+                codex_root: tmp.path().join("__haa").join("__codex"),
+                pi_root: tmp.path().join("__haa").join("__pi"),
+                haa_home: tmp.path().join("__haa"),
+                cache_dir: tmp.path().join("cache"),
+            })
+            .unwrap(),
+        );
+        engine.scan_all(&|_| {}).unwrap();
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let gated = AtomicBool::new(false);
+
+        let bg_engine = Arc::clone(&engine);
+        let handle = std::thread::spawn(move || {
+            text::index_pending(
+                &bg_engine.index,
+                |f| {
+                    let _g = bg_engine.sync_lock.lock();
+                    bg_engine.index.write(|c| f(c))
+                },
+                &|sid, loaded| {
+                    // Pause inside batch 0's parallel parse to prove apply_changes does not block.
+                    if sid == s1 && !gated.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        let _ = entered_tx.send(());
+                        let _ = release_rx
+                            .lock()
+                            .recv_timeout(std::time::Duration::from_secs(5));
+                    }
+                    if let Some(file) = loaded {
+                        Some(assemble::tree::main_set(&assemble::build_skeleton(&[file])))
+                    } else {
+                        bg_engine.main_set_of(sid).ok()
+                    }
+                },
+                &|_| {},
+                &AtomicBool::new(false),
+                1,
+            )
+        });
+
+        // Wait until batch 0 is inside parallel parsing.
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("background parse started");
+
+        // 1. Live append on s4 must complete immediately without waiting for batch 0 parse.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&p4).unwrap();
+            writeln!(
+                f,
+                "{}",
+                make_line(
+                    s4,
+                    "u4b",
+                    Some("u4"),
+                    "2026-12-01T00:05:00Z",
+                    "s4 live append"
+                )
+            )
+            .unwrap();
+        }
+        let cs4 = engine.apply_changes(std::slice::from_ref(&p4)).unwrap();
+        assert!(cs4.changed.contains(&s4.to_owned()));
+
+        // 2. Rewrite s2 and delete s3 while index_pending still has them queued in later batches.
+        std::fs::write(
+            &p2,
+            format!(
+                "{}\n",
+                make_line(
+                    s2,
+                    "u2-new",
+                    None,
+                    "2026-12-01T00:06:00Z",
+                    "s2 fresh rewritten"
+                )
+            ),
+        )
+        .unwrap();
+        std::fs::remove_file(&p3).unwrap();
+        let cs23 = engine.apply_changes(&[p2.clone(), p3.clone()]).unwrap();
+        assert!(cs23.changed.contains(&s2.to_owned()));
+        assert!(cs23.removed.contains(&s3.to_owned()));
+
+        // Release batch 0 so index_pending finishes all remaining batches.
+        let _ = release_tx.send(());
+        handle.join().unwrap().unwrap();
+
+        // Verify no stale rows were inserted for rewritten s2 or deleted s3.
+        let bodies = |sid: &str| -> Vec<String> {
+            engine
+                .index
+                .read(|c| {
+                    let mut st =
+                        c.prepare("SELECT body FROM msg_text WHERE session_id=?1 ORDER BY id")?;
+                    let rows = st.query_map([sid], |r| r.get::<_, String>(0))?;
+                    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+                })
+                .unwrap()
+        };
+        assert_eq!(bodies(s1), vec!["s1 original"]);
+        assert!(
+            bodies(s2).is_empty(),
+            "stale pre-rewrite rows must not be inserted for rewritten s2"
+        );
+        assert!(
+            bodies(s3).is_empty(),
+            "deleted s3 must have no msg_text rows"
+        );
+
+        // Running index_text_backlog again indexes the freshly rewritten s2 and appended s4.
+        engine
+            .index_text_backlog(&|_| {}, &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(bodies(s2), vec!["s2 fresh rewritten"]);
+        assert!(bodies(s3).is_empty());
+        assert_eq!(bodies(s4), vec!["s4 original", "s4 live append"]);
     }
 }

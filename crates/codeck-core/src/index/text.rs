@@ -8,14 +8,16 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::error::{CoreError, CoreResult};
-use transcript::assemble::prompt;
+use crate::model::FileRole;
+use transcript::assemble::{LoadedFile, prompt};
 use transcript::parse::{EntryRecord, parse_bytes};
 use transcript::raw::RawEntry;
 
@@ -242,9 +244,13 @@ fn cap(mut s: String, max: usize) -> String {
 struct Pending {
     id: i64,
     path: String,
+    dev: u64,
+    ino: u64,
+    head: Vec<u8>,
     session_id: String,
     agent_id: Option<String>,
     is_main: bool,
+    single_main_file: bool,
     from: u64,
     to: u64,
 }
@@ -259,45 +265,34 @@ pub struct TextProgress {
     pub bytes_total: u64,
 }
 
+/// Callback returning the Main Line uuid set for a session (or `None` on failure).
+/// Single-file main sessions starting at byte offset 0 pass their already-parsed `LoadedFile`.
+pub type MainSetFn<'a> = &'a (dyn Fn(&str, Option<LoadedFile>) -> Option<HashSet<String>> + Sync);
+
+type ParsedPending = (Vec<TextDoc>, Option<Option<HashSet<String>>>);
+
 /// Indexes `[text_offset, parsed_offset)` of every file with a backlog. `main_set` returns the
 /// Main Line uuid set of a session so `on_main_line` is set at insert time, or `None` when it
 /// cannot be built: that session's files in the batch are then skipped and stay pending.
+/// For a single-file main session starting at byte offset 0, `main_set` receives the already-parsed
+/// `LoadedFile` so it can build the skeleton directly without re-reading disk.
 /// `progress` receives the coverage after every transaction.
 ///
-/// Files are parsed in parallel and written in transactions of about `batch_bytes` source bytes
-/// ([`BATCH_BYTES`] in the app). `cancel` is checked only after a transaction has committed, so
-/// every call makes forward progress even when it is asked to yield right away; `Err(Cancelled)`
-/// leaves the rest pending. Rows use `ON CONFLICT DO NOTHING`, so copies of a Session index
-/// each uuid once.
+/// Pending rows and initial coverage are read through `index.read` without holding write locks.
+/// File reads, JSONL parsing, `extract_docs`, and `main_set` run in parallel on Rayon before
+/// `commit` acquires the write locks for each batch's SQLite transaction. `cancel` is checked
+/// after each batch commits and before starting the next batch parse, so the first batch always
+/// makes forward progress even when `cancel` starts as `true`; `Err(Cancelled)` leaves the rest
+/// pending. Rows use `ON CONFLICT DO NOTHING`, so copies of a Session index each uuid once.
 pub fn index_pending(
-    conn: &mut Connection,
-    main_set: &mut dyn FnMut(&str) -> Option<HashSet<String>>,
+    index: &super::Index,
+    mut commit: impl FnMut(&mut dyn FnMut(&mut Connection) -> CoreResult<()>) -> CoreResult<()>,
+    main_set: MainSetFn<'_>,
     progress: &dyn Fn(TextProgress),
     cancel: &AtomicBool,
     batch_bytes: u64,
 ) -> CoreResult<()> {
-    let pending = {
-        let mut st = conn.prepare(&format!(
-            "SELECT f.id, f.path, f.session_id, f.agent_id, f.role, f.text_offset, f.parsed_offset
-             FROM files f LEFT JOIN sessions s ON s.id = f.session_id
-             WHERE f.source = '{}' AND f.text_offset < f.parsed_offset
-             ORDER BY s.last_active_ms DESC, f.session_id, f.role, f.id",
-            super::schema::SOURCE_CLAUDE
-        ))?;
-        let rows = st.query_map([], |r| {
-            Ok(Pending {
-                id: r.get(0)?,
-                path: r.get(1)?,
-                session_id: r.get(2)?,
-                agent_id: r.get(3)?,
-                is_main: r.get::<_, i64>(4)? == super::schema::ROLE_MAIN,
-                from: r.get::<_, i64>(5)? as u64,
-                to: r.get::<_, i64>(6)? as u64,
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    let mut cov = coverage(conn)?;
+    let (pending, mut cov) = index.read(|conn| Ok((pending_files(conn)?, coverage(conn)?)))?;
     progress(cov);
     let mut rest = pending.as_slice();
     let mut first = cov.bytes_done == 0;
@@ -321,57 +316,143 @@ pub fn index_pending(
         first = false;
         let (batch, tail) = rest.split_at(n);
         rest = tail;
-        let docs: Vec<Vec<TextDoc>> = batch.par_iter().map(file_docs).collect();
+
+        let parsed: Vec<ParsedPending> = batch
+            .par_iter()
+            .map(|p| parse_and_maybe_main_set(p, main_set))
+            .collect();
+
         let mut sets: HashMap<&str, Option<HashSet<String>>> = HashMap::new();
-        for (p, d) in batch.iter().zip(&docs) {
-            if p.is_main && !d.is_empty() && !sets.contains_key(p.session_id.as_str()) {
-                sets.insert(&p.session_id, main_set(&p.session_id));
+        let mut need_fallback: Vec<&str> = Vec::new();
+        for (p, (docs, inline_set)) in batch.iter().zip(&parsed) {
+            if let Some(set) = inline_set {
+                sets.insert(p.session_id.as_str(), set.clone());
+            } else if p.is_main
+                && !docs.is_empty()
+                && !sets.contains_key(p.session_id.as_str())
+                && !need_fallback.contains(&p.session_id.as_str())
+            {
+                need_fallback.push(p.session_id.as_str());
             }
         }
-        let tx = conn.transaction()?;
-        {
-            let mut ins = tx.prepare_cached(
-                "INSERT INTO msg_text(file_id, session_id, agent_id, node_uuid, block_idx, role,
-                    ts_ms, on_main_line, body, tool_use_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT DO NOTHING",
-            )?;
-            let mut upd = tx.prepare_cached("UPDATE files SET text_offset=?2 WHERE id=?1")?;
-            for (p, file_docs) in batch.iter().zip(&docs) {
-                let set = sets.get(p.session_id.as_str());
-                if matches!(set, Some(None)) {
-                    // Stays pending and out of the coverage.
-                    n -= 1;
-                    bytes -= p.to - p.from;
-                    continue;
-                }
-                let set = set.and_then(Option::as_ref);
-                for d in file_docs {
-                    let on_main = !p.is_main || set.is_some_and(|s| s.contains(&d.node_uuid));
-                    ins.execute(params![
-                        p.id,
-                        p.session_id,
-                        d.agent_id,
-                        d.node_uuid,
-                        d.block_idx,
-                        d.role as u8,
-                        d.ts_ms.map(|t| t as i64),
-                        on_main,
-                        d.body,
-                        d.tool_use_id,
-                    ])?;
-                }
-                upd.execute(params![p.id, p.to as i64])?;
+        if !need_fallback.is_empty() {
+            let fallback: Vec<(&str, Option<HashSet<String>>)> = need_fallback
+                .into_par_iter()
+                .map(|sid| (sid, main_set(sid, None)))
+                .collect();
+            for (sid, set) in fallback {
+                sets.insert(sid, set);
             }
         }
-        tx.commit()?;
-        cov.files_done += n as u32;
-        cov.bytes_done += bytes;
+
+        commit(&mut |conn| {
+            let tx = conn.transaction()?;
+            {
+                let mut check = tx.prepare_cached(
+                    "SELECT path, session_id, dev, ino, head, text_offset, parsed_offset
+                     FROM files WHERE id=?1",
+                )?;
+                let mut ins = tx.prepare_cached(
+                    "INSERT INTO msg_text(file_id, session_id, agent_id, node_uuid, block_idx, role,
+                        ts_ms, on_main_line, body, tool_use_id)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT DO NOTHING",
+                )?;
+                let mut upd = tx.prepare_cached("UPDATE files SET text_offset=?2 WHERE id=?1")?;
+                for (p, (file_docs, _)) in batch.iter().zip(&parsed) {
+                    let set = sets.get(p.session_id.as_str());
+                    if matches!(set, Some(None)) {
+                        // Stays pending and out of the coverage.
+                        continue;
+                    }
+                    let row = check
+                        .query_row([p.id], |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, i64>(2)? as u64,
+                                r.get::<_, i64>(3)? as u64,
+                                r.get::<_, Vec<u8>>(4)?,
+                                r.get::<_, i64>(5)? as u64,
+                                r.get::<_, i64>(6)? as u64,
+                            ))
+                        })
+                        .optional()?;
+                    let Some((path, sid, dev, ino, head, text_offset, parsed_offset)) = row else {
+                        continue;
+                    };
+                    if path != p.path
+                        || sid != p.session_id
+                        || dev != p.dev
+                        || ino != p.ino
+                        || !head.starts_with(&p.head)
+                        || text_offset != p.from
+                        || parsed_offset < p.to
+                    {
+                        continue;
+                    }
+                    let set = set.and_then(Option::as_ref);
+                    for d in file_docs {
+                        let on_main = !p.is_main || set.is_some_and(|s| s.contains(&d.node_uuid));
+                        ins.execute(params![
+                            p.id,
+                            p.session_id,
+                            d.agent_id,
+                            d.node_uuid,
+                            d.block_idx,
+                            d.role as u8,
+                            d.ts_ms.map(|t| t as i64),
+                            on_main,
+                            d.body,
+                            d.tool_use_id,
+                        ])?;
+                    }
+                    upd.execute(params![p.id, p.to as i64])?;
+                }
+            }
+            cov = coverage(&tx)?;
+            tx.commit()?;
+            Ok(())
+        })?;
         progress(cov);
         if !rest.is_empty() && cancel.load(Ordering::Relaxed) {
             return Err(CoreError::Cancelled);
         }
     }
     Ok(())
+}
+
+fn pending_files(conn: &Connection) -> CoreResult<Vec<Pending>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT f.id, f.path, f.dev, f.ino, f.head, f.session_id, f.agent_id, f.role,
+                f.text_offset, f.parsed_offset,
+                (SELECT count(*) FROM files m
+                 WHERE m.session_id = f.session_id
+                   AND m.source = '{src}'
+                   AND m.role = {main})
+         FROM files f LEFT JOIN sessions s ON s.id = f.session_id
+         WHERE f.source = '{src}' AND f.text_offset < f.parsed_offset
+         ORDER BY s.last_active_ms DESC, f.session_id, f.role, f.id",
+        src = super::schema::SOURCE_CLAUDE,
+        main = super::schema::ROLE_MAIN,
+    ))?;
+    let rows = st.query_map([], |r| {
+        let is_main = r.get::<_, i64>(7)? == super::schema::ROLE_MAIN;
+        let main_count = r.get::<_, i64>(10)?;
+        Ok(Pending {
+            id: r.get(0)?,
+            path: r.get(1)?,
+            dev: r.get::<_, i64>(2)? as u64,
+            ino: r.get::<_, i64>(3)? as u64,
+            head: r.get(4)?,
+            session_id: r.get(5)?,
+            agent_id: r.get(6)?,
+            is_main,
+            single_main_file: is_main && main_count == 1,
+            from: r.get::<_, i64>(8)? as u64,
+            to: r.get::<_, i64>(9)? as u64,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 fn coverage(conn: &Connection) -> CoreResult<TextProgress> {
@@ -391,9 +472,10 @@ fn coverage(conn: &Connection) -> CoreResult<TextProgress> {
     )?)
 }
 
-/// Reads `[from, to)` of a pending file and extracts its documents. An unreadable file yields
-/// none (its offset still advances; a later rewrite triggers a session reparse).
-fn file_docs(p: &Pending) -> Vec<TextDoc> {
+/// Reads `[from, to)` of a pending file, extracts its documents, and — for a single-file main
+/// session starting at byte offset 0 — derives its Main Line set directly from the parsed records.
+/// An unreadable file yields none (its offset still advances; a later rewrite triggers a session reparse).
+fn parse_and_maybe_main_set(p: &Pending, main_set: MainSetFn<'_>) -> ParsedPending {
     let read = || -> std::io::Result<Vec<u8>> {
         let mut f = File::open(&p.path)?;
         f.seek(SeekFrom::Start(p.from))?;
@@ -403,14 +485,26 @@ fn file_docs(p: &Pending) -> Vec<TextDoc> {
     };
     let Ok(buf) = read() else {
         tracing::warn!(path = %p.path, "读取会话文件失败，跳过全文索引");
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let chunk = parse_bytes(&buf, p.from);
-    chunk
+    let docs: Vec<TextDoc> = chunk
         .records
         .iter()
         .flat_map(|r| extract_docs(r, p.agent_id.as_deref()))
-        .collect()
+        .collect();
+    let inline_set = if p.is_main && !docs.is_empty() && p.from == 0 && p.single_main_file {
+        let loaded = LoadedFile {
+            path: PathBuf::from(&p.path),
+            role: FileRole::Main,
+            agent_id: None,
+            records: chunk.records,
+        };
+        Some(main_set(&p.session_id, Some(loaded)))
+    } else {
+        None
+    };
+    (docs, inline_set)
 }
 
 #[cfg(test)]

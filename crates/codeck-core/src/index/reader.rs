@@ -95,6 +95,16 @@ pub fn session_files(conn: &Connection, session_id: &str) -> CoreResult<Vec<File
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Main files of a session, largest first, then by path.
+pub fn session_main_files(conn: &Connection, session_id: &str) -> CoreResult<Vec<FileRecord>> {
+    let mut st = conn.prepare_cached(&format!(
+        "SELECT {FILE_COLS} FROM files WHERE session_id=?1 AND role={} ORDER BY size DESC, path",
+        super::schema::ROLE_MAIN
+    ))?;
+    let rows = st.query_map([session_id], file_from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Projects with at least one listed session (non-empty, not superseded) started in or editing
 /// them, most recently active first.
 pub fn list_projects(conn: &Connection) -> CoreResult<Vec<ProjectSummary>> {

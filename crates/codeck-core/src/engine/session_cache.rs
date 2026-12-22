@@ -23,21 +23,22 @@ use crate::scan::{self, FileSource, ScannedFile, SessionDirListing, SidecarKind}
 impl Engine {
     /// The Main Line set of a session, from its main files.
     /// Reuses (and extends) a cached parse of the session, so live appends stay cheap.
+    /// Loads only `ROLE_MAIN` rows without walking session or superseded directories.
     pub(super) fn main_set_of(&self, sid: &str) -> CoreResult<HashSet<String>> {
-        let ctx = self.session_ctx(sid)?;
+        let main = self.main_files_of(sid)?;
         let cached = self.sessions.lock().take(&sid.to_owned());
         let Some(c) = cached else {
-            let (_, files) = load_main(&ctx.main, None)?;
+            let (_, files) = load_main(&main, None)?;
             return Ok(assemble::tree::main_set(&assemble::build_skeleton(&files)));
         };
         if let Body::Assembled(a, _) = &c.body
-            && a.revision == ctx.revision
+            && main_states_unchanged(&c.states, &main)
         {
             let set = assemble::tree::main_set(&a.skeleton);
             self.sessions.lock().put(sid.to_owned(), c);
             return Ok(set);
         }
-        let (states, files) = load_main(&ctx.main, Some(c.into_parts()))?;
+        let (states, files) = load_main(&main, Some(c.into_parts()))?;
         let set = assemble::tree::main_set(&assemble::build_skeleton(&files));
         self.sessions.lock().put(
             sid.to_owned(),
@@ -47,6 +48,35 @@ impl Engine {
             },
         );
         Ok(set)
+    }
+
+    /// Current on-disk main files of a session (stat now, sorted largest first).
+    /// Queries only `ROLE_MAIN` rows and never calls `scan::list_session_dir`.
+    pub(super) fn main_files_of(&self, sid: &str) -> CoreResult<Vec<ScannedFile>> {
+        let rows = self.index.read(|c| reader::session_main_files(c, sid))?;
+        let mut main: Vec<ScannedFile> = rows
+            .iter()
+            .filter_map(|f| {
+                let md = std::fs::metadata(&f.path).ok()?;
+                Some(ScannedFile {
+                    path: PathBuf::from(&f.path),
+                    dev: md.dev(),
+                    ino: md.ino(),
+                    size: md.size(),
+                    mtime_ns: scan::mtime_ns(&md),
+                    source: f.source,
+                    role: FileRole::Main,
+                    session_id: sid.to_owned(),
+                    agent_id: None,
+                    workflow_run_id: None,
+                })
+            })
+            .collect();
+        if main.is_empty() {
+            return Err(CoreError::NotFound("该 Session".into()));
+        }
+        sort_main(&mut main);
+        Ok(main)
     }
 
     // ---------------------------------------------------------------- display
@@ -396,6 +426,15 @@ impl FileState {
             && f.size >= self.consumed
             && read_head(&f.path, self.head.len()).is_ok_and(|h| h == self.head)
     }
+}
+
+/// True when the cached main-file states match `main` exactly with no unread bytes.
+fn main_states_unchanged(states: &[FileState], main: &[ScannedFile]) -> bool {
+    states.len() == main.len()
+        && states
+            .iter()
+            .zip(main)
+            .all(|(st, f)| st.path == f.path && st.consumed == f.size && st.matches(f))
 }
 
 pub(super) enum Body {
