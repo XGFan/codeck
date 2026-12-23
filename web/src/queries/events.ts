@@ -1,10 +1,11 @@
-import type { IndexStatus, SessionSummary } from "@/ipc/bindings";
+import type { IndexStatus, LiveState, SessionDetail, SessionSummary } from "@/ipc/bindings";
+import type { Api } from "@/ipc/api";
 import { hashKey, type QueryClient, type QueryFilters, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { api } from "@/ipc";
 import { useUi } from "@/state/ui";
 import { ALL_SESSIONS, queryKeys } from "./hooks";
-import { patchSessionList } from "./sessionList";
+import { patchSessionDetailLive, patchSessionList, patchSessionListLive } from "./sessionList";
 
 const FOLLOW_THROTTLE_MS = 200;
 const LIST_THROTTLE_MS = 1000;
@@ -82,6 +83,14 @@ export function createFollower(qc: QueryClient) {
 export function createListPatcher(qc: QueryClient, fetch: (ids: string[]) => Promise<SessionSummary[]>) {
   const key = queryKeys.sessions(ALL_SESSIONS);
   let chain: Promise<void> = Promise.resolve();
+  let pending = 0;
+  const enqueue = (fn: () => Promise<void> | void): Promise<void> => {
+    pending++;
+    chain = chain.then(fn).finally(() => {
+      pending--;
+    });
+    return chain;
+  };
   const run = async (changed: string[], removed: string[]) => {
     if (qc.isFetching({ queryKey: key, exact: true }) > 0) {
       readAgain(qc, { queryKey: key, exact: true });
@@ -97,10 +106,26 @@ export function createListPatcher(qc: QueryClient, fetch: (ids: string[]) => Pro
       void qc.invalidateQueries({ queryKey: key, exact: true });
     }
   };
+  const runLive = (liveById: ReadonlyMap<string, LiveState>) => {
+    if (qc.isFetching({ queryKey: key, exact: true }) > 0) {
+      readAgain(qc, { queryKey: key, exact: true });
+      return;
+    }
+    const old = qc.getQueryData<SessionSummary[]>(key);
+    if (old === undefined) return;
+    const next = patchSessionListLive(old, liveById);
+    if (next !== old) qc.setQueryData<SessionSummary[]>(key, next);
+  };
   return {
     patch(changed: string[], removed: string[]): Promise<void> {
-      chain = chain.then(() => run(changed, removed));
-      return chain;
+      return enqueue(() => run(changed, removed));
+    },
+    patchLive(liveById: ReadonlyMap<string, LiveState>): Promise<void> {
+      if (pending === 0) {
+        runLive(liveById);
+        return chain;
+      }
+      return enqueue(() => runLive(liveById));
     },
   };
 }
@@ -138,99 +163,138 @@ export function createSearchRefresh(qc: QueryClient) {
   };
 }
 
+export type BackendEventsApi = Pick<
+  Api,
+  | "getSessionSummaries"
+  | "onSessionsChanged"
+  | "onWorkerFilesChanged"
+  | "onLiveChanged"
+  | "onPricesChanged"
+  | "onIndexStatus"
+>;
+
+/** Subscribes `qc` to backend events; returns a cleanup function. */
+export function subscribeBackendEvents(qc: QueryClient, backend: BackendEventsApi = api): () => void {
+  const follower = createFollower(qc);
+  const searchRefresh = createSearchRefresh(qc);
+  // Stats aggregate every Session; live appends would recompute them about once per second otherwise. The Session
+  // counts and last activity of the Projects move with every append too: they are read at the same pace.
+  const stats = createThrottle(() => {
+    void qc.invalidateQueries({ queryKey: ["stats"] });
+    readAgain(qc, { queryKey: queryKeys.projects });
+  }, STATS_THROTTLE_MS);
+  // While Claude writes, changes arrive a few times a second. The unfiltered list (about 1 MB at a few thousand
+  // Sessions) gets only the Sessions that changed; a filtered one, the Projects and a Session's details (Cost,
+  // tokens) are read again, at the list's pace.
+  let pending = { changed: new Set<string>(), removed: new Set<string>(), full: false };
+  const patcher = createListPatcher(qc, (ids) => backend.getSessionSummaries(ids));
+  const allHash = hashKey(queryKeys.sessions(ALL_SESSIONS));
+  const details = new Set<string>();
+  const lists = createThrottle(() => {
+    const { changed, removed, full } = pending;
+    pending = { changed: new Set(), removed: new Set(), full: false };
+    for (const id of details) readAgain(qc, { queryKey: queryKeys.session(id) });
+    details.clear();
+    if (full || changed.size + removed.size > PATCH_MAX) {
+      readAgain(qc, { queryKey: queryKeys.sessions() });
+      readAgain(qc, { queryKey: queryKeys.projects });
+      return;
+    }
+    readAgain(qc, { queryKey: queryKeys.sessions(), predicate: (q) => q.queryHash !== allHash });
+    void patcher.patch([...changed], [...removed]);
+  }, LIST_THROTTLE_MS);
+  const unlisten: Array<() => void> = [];
+  let disposed = false;
+  const keep = (p: Promise<() => void>) => void p.then((fn) => (disposed ? fn() : unlisten.push(fn)));
+
+  keep(
+    backend.onSessionsChanged((p) => {
+      for (const id of p.changed) {
+        details.add(id);
+        pending.changed.add(id);
+        follower.follow(id);
+      }
+      for (const id of p.removed) {
+        pending.changed.delete(id);
+        pending.removed.add(id);
+      }
+      // A Project added, emptied or changed (its folder came or went): the whole list and the Projects are read.
+      if (p.projectsChanged) pending.full = true;
+      lists.run();
+      stats.run();
+      for (const id of p.removed) {
+        details.delete(id);
+        qc.removeQueries({ queryKey: queryKeys.session(id) });
+        qc.removeQueries({ queryKey: ["transcript", id] });
+      }
+      const open = useUi.getState().sessionId;
+      if (open && p.removed.includes(open)) useUi.getState().selectSession(null);
+    }),
+  );
+  // A Worker conversation is not in the index: its file changing is the only sign (agy rewrites a step once it
+  // finishes, so an expanded tool's detail is read again too).
+  keep(
+    backend.onWorkerFilesChanged((ids) => {
+      for (const id of ids) {
+        follower.follow(id);
+        void qc.invalidateQueries({ queryKey: ["toolDetail", id] });
+      }
+    }),
+  );
+  // LiveChanged already carries the full Live snapshot: patch cached Session lists and details in place instead
+  // of refetching lists/details/Projects. Queries currently fetching are read again once their in-flight read lands.
+  keep(
+    backend.onLiveChanged((payload) => {
+      const liveById = new Map<string, LiveState>();
+      for (const entry of payload.live) liveById.set(entry.sessionId, entry.state);
+
+      void patcher.patchLive(liveById);
+
+      for (const query of qc.getQueryCache().findAll({ queryKey: queryKeys.sessions() })) {
+        if (query.queryHash === allHash) continue;
+        if (query.state.fetchStatus === "fetching") {
+          readAgain(qc, { queryKey: query.queryKey, exact: true });
+          continue;
+        }
+        const old = query.state.data as SessionSummary[] | undefined;
+        if (old === undefined) continue;
+        const next = patchSessionListLive(old, liveById);
+        if (next !== old) qc.setQueryData<SessionSummary[]>(query.queryKey, next);
+      }
+
+      for (const query of qc.getQueryCache().findAll({ queryKey: ["session"] })) {
+        if (query.state.fetchStatus === "fetching") {
+          readAgain(qc, { queryKey: query.queryKey, exact: true });
+          continue;
+        }
+        const old = query.state.data as SessionDetail | undefined;
+        if (old === undefined) continue;
+        const next = patchSessionDetailLive(old, liveById);
+        if (next !== old) qc.setQueryData<SessionDetail>(query.queryKey, next);
+      }
+    }),
+  );
+  keep(
+    backend.onPricesChanged(() => {
+      readAgain(qc, { queryKey: queryKeys.sessions() });
+      readAgain(qc, { queryKey: ["session"] });
+      readAgain(qc, { queryKey: ["stats"] });
+    }),
+  );
+  keep(backend.onIndexStatus(searchRefresh.status));
+
+  return () => {
+    disposed = true;
+    follower.dispose();
+    searchRefresh.dispose();
+    stats.dispose();
+    lists.dispose();
+    unlisten.forEach((fn) => fn());
+  };
+}
+
 /** Subscribes to the backend events once; mount near the root. */
 export function useBackendEvents() {
   const qc = useQueryClient();
-  useEffect(() => {
-    const follower = createFollower(qc);
-    const searchRefresh = createSearchRefresh(qc);
-    // Stats aggregate every Session; live appends would recompute them about once per second otherwise. The Session
-    // counts and last activity of the Projects move with every append too: they are read at the same pace.
-    const stats = createThrottle(() => {
-      void qc.invalidateQueries({ queryKey: ["stats"] });
-      readAgain(qc, { queryKey: queryKeys.projects });
-    }, STATS_THROTTLE_MS);
-    // While Claude writes, changes arrive a few times a second. The unfiltered list (about 1 MB at a few thousand
-    // Sessions) gets only the Sessions that changed; a filtered one, the Projects and a Session's details (Cost,
-    // tokens) are read again, at the list's pace.
-    let pending = { changed: new Set<string>(), removed: new Set<string>(), full: false };
-    const patcher = createListPatcher(qc, (ids) => api.getSessionSummaries(ids));
-    const details = new Set<string>();
-    const lists = createThrottle(() => {
-      const { changed, removed, full } = pending;
-      pending = { changed: new Set(), removed: new Set(), full: false };
-      for (const id of details) readAgain(qc, { queryKey: queryKeys.session(id) });
-      details.clear();
-      if (full || changed.size + removed.size > PATCH_MAX) {
-        readAgain(qc, { queryKey: queryKeys.sessions() });
-        readAgain(qc, { queryKey: queryKeys.projects });
-        return;
-      }
-      const allHash = hashKey(queryKeys.sessions(ALL_SESSIONS));
-      readAgain(qc, { queryKey: queryKeys.sessions(), predicate: (q) => q.queryHash !== allHash });
-      void patcher.patch([...changed], [...removed]);
-    }, LIST_THROTTLE_MS);
-    const unlisten: Array<() => void> = [];
-    let disposed = false;
-    const keep = (p: Promise<() => void>) => void p.then((fn) => (disposed ? fn() : unlisten.push(fn)));
-
-    keep(
-      api.onSessionsChanged((p) => {
-        for (const id of p.changed) {
-          details.add(id);
-          pending.changed.add(id);
-          follower.follow(id);
-        }
-        for (const id of p.removed) {
-          pending.changed.delete(id);
-          pending.removed.add(id);
-        }
-        // A Project added, emptied or changed (its folder came or went): the whole list and the Projects are read.
-        if (p.projectsChanged) pending.full = true;
-        lists.run();
-        stats.run();
-        for (const id of p.removed) {
-          details.delete(id);
-          qc.removeQueries({ queryKey: queryKeys.session(id) });
-          qc.removeQueries({ queryKey: ["transcript", id] });
-        }
-        const open = useUi.getState().sessionId;
-        if (open && p.removed.includes(open)) useUi.getState().selectSession(null);
-      }),
-    );
-    // A Worker conversation is not in the index: its file changing is the only sign (agy rewrites a step once it
-    // finishes, so an expanded tool's detail is read again too).
-    keep(
-      api.onWorkerFilesChanged((ids) => {
-        for (const id of ids) {
-          follower.follow(id);
-          void qc.invalidateQueries({ queryKey: ["toolDetail", id] });
-        }
-      }),
-    );
-    keep(
-      api.onLiveChanged(() => {
-        pending.full = true;
-        lists.run();
-        void qc.invalidateQueries({ queryKey: ["session"] });
-      }),
-    );
-    keep(
-      api.onPricesChanged(() => {
-        readAgain(qc, { queryKey: queryKeys.sessions() });
-        readAgain(qc, { queryKey: ["session"] });
-        readAgain(qc, { queryKey: ["stats"] });
-      }),
-    );
-    keep(api.onIndexStatus(searchRefresh.status));
-
-    return () => {
-      disposed = true;
-      follower.dispose();
-      searchRefresh.dispose();
-      stats.dispose();
-      lists.dispose();
-      unlisten.forEach((fn) => fn());
-    };
-  }, [qc]);
+  useEffect(() => subscribeBackendEvents(qc), [qc]);
 }
