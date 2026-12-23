@@ -195,6 +195,7 @@ impl PriceTable {
 }
 
 fn fast_multiplier(model: &str, p: &ModelPrice) -> f64 {
+    let model = model.trim().to_ascii_lowercase();
     p.provider_specific_entry
         .as_ref()
         .and_then(|e| e.fast)
@@ -309,6 +310,18 @@ mod tests {
         assert_eq!(
             cost(
                 "claude-opus-4-7",
+                Usage {
+                    input: 1.0,
+                    fast: true,
+                    ..Usage::default()
+                }
+            ),
+            6.0
+        );
+        // The fallback accepts the same spellings as the price lookup.
+        assert_eq!(
+            cost(
+                "Claude-Opus-4-7@eu",
                 Usage {
                     input: 1.0,
                     fast: true,
