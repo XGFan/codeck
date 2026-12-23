@@ -443,22 +443,41 @@ pub fn model_costs(conn: &Connection, session_id: &str) -> CoreResult<Vec<ModelC
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+fn fork_children_sql(n: usize) -> String {
+    let marks = (1..=n)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "SELECT id, title, sort_ms FROM (
+            SELECT c.id, c.title, coalesce(c.created_ms, c.last_active_ms) AS sort_ms
+            FROM sessions c
+            WHERE c.is_empty = 0 AND c.superseded = 0 AND c.id NOT IN ({marks})
+                AND c.fork_origin_id IS NOT NULL AND c.fork_origin_id IN ({marks})
+            UNION ALL
+            SELECT c.id, c.title, coalesce(c.created_ms, c.last_active_ms) AS sort_ms
+            FROM sessions c
+            WHERE c.is_empty = 0 AND c.superseded = 0 AND c.id NOT IN ({marks})
+                AND c.fork_origin_id IS NULL
+                AND c.root_uuid IN (
+                    SELECT t.root_uuid FROM sessions t
+                    WHERE t.id IN ({marks}) AND t.superseded = 0 AND t.root_uuid IS NOT NULL
+                )
+                AND {origin} IN ({marks})
+         )
+         ORDER BY sort_ms",
+        origin = origin_expr("c")
+    )
+}
+
 /// Sessions whose Origin Session is `id` (via `forkedFrom` or the shared-root fallback).
 /// Forks of a session `id` carries on count as its own (their Origin Session opens as `id`).
 pub fn fork_children(conn: &Connection, id: &str) -> CoreResult<Vec<ForkChild>> {
     let mut ids = vec![id.to_owned()];
     ids.extend(superseded_into(conn, id)?);
-    let marks = vec!["?"; ids.len()].join(",");
-    let sql = format!(
-        "SELECT c.id, c.title, coalesce(c.created_ms, c.last_active_ms) FROM sessions c
-         WHERE c.is_empty = 0 AND c.superseded = 0 AND c.id NOT IN ({marks})
-            AND (c.fork_origin_id IN ({marks})
-                OR (c.fork_origin_id IS NULL AND {origin} IN ({marks})))
-         ORDER BY coalesce(c.created_ms, c.last_active_ms)",
-        origin = origin_expr("c")
-    );
+    let sql = fork_children_sql(ids.len());
     let mut st = conn.prepare(&sql)?;
-    let rows = st.query_map(params_from_iter(ids.iter().chain(&ids).chain(&ids)), |r| {
+    let rows = st.query_map(params_from_iter(ids.iter()), |r| {
         Ok(ForkChild {
             session_id: r.get(0)?,
             title: r.get(1)?,
@@ -686,4 +705,308 @@ pub fn sessions_with_text<'a>(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::schema::DDL;
+
+    fn open_memory_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(DDL).unwrap();
+        conn
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_session(
+        conn: &Connection,
+        id: &str,
+        title: &str,
+        created_ms: Option<i64>,
+        last_active_ms: i64,
+        root_uuid: Option<&str>,
+        fork_origin_id: Option<&str>,
+        is_empty: i64,
+        continued_in_id: Option<&str>,
+        superseded: i64,
+    ) {
+        conn.execute(
+            "INSERT INTO sessions (
+                id, project_id, title, title_source, created_ms, last_active_ms,
+                message_count, tool_call_count, subagent_count,
+                in_tok, out_tok, cr_tok, cc_tok,
+                main_in_tok, main_out_tok, main_cr_tok, main_cc_tok,
+                root_uuid, fork_origin_id, is_empty, continued_in_id, superseded
+            ) VALUES (
+                ?1, 'proj-1', ?2, 0, ?3, ?4,
+                1, 0, 0,
+                0, 0, 0, 0,
+                0, 0, 0, 0,
+                ?5, ?6, ?7, ?8, ?9
+            )",
+            params![
+                id,
+                title,
+                created_ms,
+                last_active_ms,
+                root_uuid,
+                fork_origin_id,
+                is_empty,
+                continued_in_id,
+                superseded
+            ],
+        )
+        .unwrap();
+    }
+
+    /// Reference implementation matching the previous `OR`-based `fork_children` query.
+    fn legacy_fork_children(conn: &Connection, id: &str) -> Vec<ForkChild> {
+        let mut ids = vec![id.to_owned()];
+        ids.extend(superseded_into(conn, id).unwrap());
+        let marks = vec!["?"; ids.len()].join(",");
+        let sql = format!(
+            "SELECT c.id, c.title, coalesce(c.created_ms, c.last_active_ms) FROM sessions c
+             WHERE c.is_empty = 0 AND c.superseded = 0 AND c.id NOT IN ({marks})
+                AND (c.fork_origin_id IN ({marks})
+                    OR (c.fork_origin_id IS NULL AND {origin} IN ({marks})))
+             ORDER BY coalesce(c.created_ms, c.last_active_ms)",
+            origin = origin_expr("c")
+        );
+        let mut st = conn.prepare(&sql).unwrap();
+        let rows = st
+            .query_map(params_from_iter(ids.iter().chain(&ids).chain(&ids)), |r| {
+                Ok(ForkChild {
+                    session_id: r.get(0)?,
+                    title: r.get(1)?,
+                    created_ms: r.get::<_, i64>(2)? as f64,
+                })
+            })
+            .unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    #[test]
+    fn fork_children_uses_indexed_lookups_without_table_scan() {
+        let conn = open_memory_db();
+        for n in [1_usize, 2] {
+            let explain_sql = format!("EXPLAIN QUERY PLAN {}", fork_children_sql(n));
+            let bind: Vec<String> = (0..n).map(|i| format!("s-{i}")).collect();
+            let mut st = conn.prepare(&explain_sql).unwrap();
+            let plan: Vec<String> = st
+                .query_map(params_from_iter(bind.iter()), |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+
+            assert!(
+                plan.iter().any(|p| p.contains("sessions_fork_origin")),
+                "expected sessions_fork_origin index lookup for n={n}, got: {plan:#?}"
+            );
+            assert!(
+                plan.iter().any(|p| p.contains("sessions_root")),
+                "expected sessions_root index lookup for n={n}, got: {plan:#?}"
+            );
+            assert!(
+                !plan
+                    .iter()
+                    .any(|p| p.starts_with("SCAN c") || p.contains("SCAN sessions")),
+                "unexpected full table scan for n={n}, got: {plan:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fork_children_matches_legacy_for_explicit_fallback_and_superseded() {
+        let conn = open_memory_db();
+
+        // Superseded session carried on by `parent`.
+        insert_session(
+            &conn,
+            "old-1",
+            "Old 1",
+            Some(100),
+            100,
+            Some("root-shared"),
+            None,
+            0,
+            Some("parent"),
+            1,
+        );
+        // Second-hop superseded session carried on by `old-1` -> `parent`.
+        insert_session(
+            &conn,
+            "old-0",
+            "Old 0",
+            Some(50),
+            50,
+            Some("root-old0"),
+            None,
+            0,
+            Some("old-1"),
+            1,
+        );
+        // Active parent session.
+        insert_session(
+            &conn,
+            "parent",
+            "Parent",
+            Some(200),
+            200,
+            Some("root-shared"),
+            None,
+            0,
+            None,
+            0,
+        );
+        // Explicit fork of `parent` with NULL created_ms (sorts by last_active_ms = 250).
+        insert_session(
+            &conn,
+            "child-explicit",
+            "Explicit",
+            None,
+            250,
+            Some("root-other"),
+            Some("parent"),
+            0,
+            None,
+            0,
+        );
+        // Explicit fork of superseded `old-1` (carried on by `parent`, sorts at 220).
+        insert_session(
+            &conn,
+            "child-from-old1",
+            "From Old 1",
+            Some(220),
+            220,
+            None,
+            Some("old-1"),
+            0,
+            None,
+            0,
+        );
+        // Explicit fork of 2-hop superseded `old-0` (sorts at 210).
+        insert_session(
+            &conn,
+            "child-from-old0",
+            "From Old 0",
+            Some(210),
+            210,
+            None,
+            Some("old-0"),
+            0,
+            None,
+            0,
+        );
+        // Shared-root fallback child of `parent` (sorts at 300).
+        insert_session(
+            &conn,
+            "child-fallback",
+            "Fallback",
+            Some(300),
+            300,
+            Some("root-shared"),
+            None,
+            0,
+            None,
+            0,
+        );
+        // Later shared-root session whose latest earlier non-superseded origin is `child-fallback`, NOT `parent`.
+        insert_session(
+            &conn,
+            "grandchild-fallback",
+            "Grandchild",
+            Some(400),
+            400,
+            Some("root-shared"),
+            None,
+            0,
+            None,
+            0,
+        );
+        // Explicit fork of `other` that happens to share `root-shared` — must NOT appear under `parent`.
+        insert_session(
+            &conn,
+            "other",
+            "Other",
+            Some(150),
+            150,
+            Some("root-other-2"),
+            None,
+            0,
+            None,
+            0,
+        );
+        insert_session(
+            &conn,
+            "explicit-other-same-root",
+            "Explicit Other",
+            Some(180),
+            180,
+            Some("root-shared"),
+            Some("other"),
+            0,
+            None,
+            0,
+        );
+        // Empty and superseded children must be excluded.
+        insert_session(
+            &conn,
+            "child-empty",
+            "Empty",
+            Some(230),
+            230,
+            None,
+            Some("parent"),
+            1,
+            None,
+            0,
+        );
+        insert_session(
+            &conn,
+            "child-superseded",
+            "Superseded Child",
+            Some(240),
+            240,
+            Some("root-shared"),
+            Some("parent"),
+            0,
+            Some("other"),
+            1,
+        );
+
+        let got = fork_children(&conn, "parent").unwrap();
+        let expected = legacy_fork_children(&conn, "parent");
+        assert_eq!(got, expected);
+        let ids: Vec<&str> = got.iter().map(|c| c.session_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "child-from-old0",
+                "child-from-old1",
+                "child-explicit",
+                "child-fallback",
+            ]
+        );
+
+        // Verify equivalence across every session in the fixture.
+        for sid in [
+            "old-0",
+            "old-1",
+            "parent",
+            "child-explicit",
+            "child-from-old1",
+            "child-from-old0",
+            "child-fallback",
+            "grandchild-fallback",
+            "other",
+            "explicit-other-same-root",
+        ] {
+            assert_eq!(
+                fork_children(&conn, sid).unwrap(),
+                legacy_fork_children(&conn, sid),
+                "mismatch for session {sid}"
+            );
+        }
+    }
 }

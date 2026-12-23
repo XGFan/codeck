@@ -1,7 +1,7 @@
 //! DDL and schema version.
 
 /// `PRAGMA user_version`; any mismatch deletes and recreates the index.
-pub const SCHEMA_VERSION: u32 = 19;
+pub const SCHEMA_VERSION: u32 = 20;
 
 /// `files.source`.
 pub const SOURCE_CLAUDE: &str = "claude";
@@ -53,6 +53,7 @@ CREATE TABLE sessions (
   continued_in_id TEXT, superseded INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX sessions_project_active ON sessions(project_id, last_active_ms DESC);
 CREATE INDEX sessions_root ON sessions(root_uuid);
+CREATE INDEX sessions_fork_origin ON sessions(fork_origin_id) WHERE fork_origin_id IS NOT NULL;
 CREATE INDEX sessions_continued_in ON sessions(continued_in_id) WHERE continued_in_id IS NOT NULL;
 CREATE TABLE messages (
   session_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '', key TEXT NOT NULL, role INTEGER NOT NULL,
@@ -138,7 +139,7 @@ mod tests {
             });
         assert_eq!(
             (SCHEMA_VERSION, format!("{hash:016x}")),
-            (19, "43ad8dc00c1f3d5e".to_string()),
+            (20, "10fab0c3642bb0ee".to_string()),
             "DDL 变了：SCHEMA_VERSION 加一"
         );
     }
