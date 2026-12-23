@@ -267,6 +267,7 @@ pub struct SessionAggregates {
     pub git_branch: Option<String>,
     pub created_ms: Option<f64>,
     pub last_active_ms: f64,
+    pub last_prompt_ms: Option<f64>,
     pub duration_ms: f64,
     /// Human/command prompts + distinct assistant `message.id`s.
     pub message_count: u32,
@@ -297,6 +298,7 @@ impl Default for SessionAggregates {
             git_branch: None,
             created_ms: None,
             last_active_ms: 0.0,
+            last_prompt_ms: None,
             duration_ms: 0.0,
             message_count: 0,
             tool_call_count: 0,

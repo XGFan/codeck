@@ -784,6 +784,7 @@ pub struct SessionRow {
     pub first_prompt: Option<String>,
     pub created_ms: Option<f64>,
     pub last_active_ms: f64,
+    pub last_prompt_ms: Option<f64>,
     pub duration_ms: f64,
     pub message_count: u32,
     pub tool_call_count: u32,
@@ -809,12 +810,12 @@ pub struct SessionRow {
 pub fn write_session(conn: &Connection, s: &SessionRow) -> CoreResult<()> {
     conn.prepare_cached(
         "INSERT OR REPLACE INTO sessions(id, project_id, cwd, title, title_source, first_prompt, created_ms,
-            last_active_ms, duration_ms, message_count, tool_call_count, subagent_count,
+            last_active_ms, last_prompt_ms, duration_ms, message_count, tool_call_count, subagent_count,
             in_tok, out_tok, cr_tok, cc_tok, main_in_tok, main_out_tok, main_cr_tok, main_cc_tok,
             git_branch, primary_model, models_json, versions_json, leaf_uuid, root_uuid,
             fork_origin_id, fork_point_uuid, is_empty, dup_uuids, continued_in_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-            ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
+            ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
     )?
     .execute(params![
         s.id,
@@ -825,6 +826,7 @@ pub fn write_session(conn: &Connection, s: &SessionRow) -> CoreResult<()> {
         s.first_prompt,
         s.created_ms.map(|v| v as i64),
         s.last_active_ms as i64,
+        s.last_prompt_ms.map(|v| v as i64),
         s.duration_ms as i64,
         s.message_count,
         s.tool_call_count,

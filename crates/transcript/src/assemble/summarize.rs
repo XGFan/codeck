@@ -23,6 +23,7 @@ pub fn summarize(s: &SessionSkeleton) -> SessionAggregates {
 
     let mut created: Option<f64> = None;
     let mut last: Option<f64> = None;
+    let mut last_prompt: Option<f64> = None;
     let mut humans = 0u32;
     let mut tool_calls = 0u32;
     let mut no_id_assistants = 0u32;
@@ -33,6 +34,9 @@ pub fn summarize(s: &SessionSkeleton) -> SessionAggregates {
         if let Some(t) = n.timestamp_ms {
             created = Some(created.map_or(t, |c| c.min(t)));
             last = Some(last.map_or(t, |l| l.max(t)));
+            if n.is_human {
+                last_prompt = Some(last_prompt.map_or(t, |l| l.max(t)));
+            }
         }
         humans += u32::from(n.is_human);
         // Code Mode: the calls Claude's code made count, not the `REPL` / `Poll` calls around them.
@@ -98,6 +102,7 @@ pub fn summarize(s: &SessionSkeleton) -> SessionAggregates {
         git_branch: s.git_branch.clone(),
         created_ms: created,
         last_active_ms: last.unwrap_or(0.0),
+        last_prompt_ms: last_prompt,
         duration_ms: match (created, last) {
             (Some(c), Some(l)) => l - c,
             _ => 0.0,

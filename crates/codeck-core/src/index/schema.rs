@@ -1,7 +1,7 @@
 //! DDL and schema version.
 
 /// `PRAGMA user_version`; any mismatch deletes and recreates the index.
-pub const SCHEMA_VERSION: u32 = 19;
+pub const SCHEMA_VERSION: u32 = 20;
 
 /// `files.source`.
 pub const SOURCE_CLAUDE: &str = "claude";
@@ -43,7 +43,7 @@ CREATE INDEX files_session ON files(session_id);
 CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL, display_name TEXT NOT NULL, missing INTEGER NOT NULL);
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, cwd TEXT, title TEXT NOT NULL, title_source INTEGER NOT NULL,
-  first_prompt TEXT, created_ms INTEGER, last_active_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL DEFAULT 0,
+  first_prompt TEXT, created_ms INTEGER, last_active_ms INTEGER NOT NULL, last_prompt_ms INTEGER, duration_ms INTEGER NOT NULL DEFAULT 0,
   message_count INTEGER NOT NULL, tool_call_count INTEGER NOT NULL, subagent_count INTEGER NOT NULL,
   in_tok INTEGER NOT NULL, out_tok INTEGER NOT NULL, cr_tok INTEGER NOT NULL, cc_tok INTEGER NOT NULL,
   main_in_tok INTEGER NOT NULL, main_out_tok INTEGER NOT NULL, main_cr_tok INTEGER NOT NULL, main_cc_tok INTEGER NOT NULL,
@@ -138,7 +138,7 @@ mod tests {
             });
         assert_eq!(
             (SCHEMA_VERSION, format!("{hash:016x}")),
-            (19, "43ad8dc00c1f3d5e".to_string()),
+            (20, "333b20eb9e09869c".to_string()),
             "DDL 变了：SCHEMA_VERSION 加一"
         );
     }

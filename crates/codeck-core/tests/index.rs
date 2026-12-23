@@ -179,6 +179,57 @@ fn last_prompt_is_the_latest_user_input_not_the_latest_reply() {
 }
 
 #[test]
+fn materialized_last_prompt_matches_messages_and_falls_back_when_absent() {
+    use codeck_core::model::SessionQuery;
+    let env = scanned("copies");
+    let db = env.db();
+
+    // Add a session with only an assistant message (zero human prompts).
+    let no_prompt_sid = "00000000-0000-4000-8000-000000000099";
+    let dir = env.root.path().join("projects").join(ids::COPIES_DIR);
+    let no_prompt_path = dir.join(format!("{no_prompt_sid}.jsonl"));
+    let assistant_only = format!(
+        r#"{{"type":"assistant","uuid":"np-a1","timestamp":"2026-10-07T09:00:00.000Z","sessionId":"{no_prompt_sid}","message":{{"id":"msg_np1","role":"assistant","model":"claude-test","content":[{{"type":"text","text":"hello"}}],"usage":{{"input_tokens":1,"output_tokens":2}}}}}}"#
+    ) + "\n"
+        + &format!(
+            r#"{{"type":"assistant","uuid":"np-a2","parentUuid":"np-a1","timestamp":"2026-10-07T09:05:00.000Z","sessionId":"{no_prompt_sid}","message":{{"id":"msg_np2","role":"assistant","model":"claude-test","content":[{{"type":"text","text":"again"}}],"usage":{{"input_tokens":1,"output_tokens":2}}}}}}"#
+        )
+        + "\n";
+    fs::write(&no_prompt_path, assistant_only).unwrap();
+    env.apply(&no_prompt_path);
+
+    let list = env.engine.list_sessions(&SessionQuery::default()).unwrap();
+    assert!(!list.is_empty());
+    for s in &list {
+        let from_messages: Option<i64> = db
+            .query_row(
+                "SELECT max(ts_ms) FROM messages WHERE session_id = ?1 AND agent_id = '' AND role = 0",
+                [&s.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let expected = from_messages.map_or(s.created_ms, |v| v as f64);
+        assert_eq!(
+            s.last_prompt_ms, expected,
+            "session {} materialized last_prompt_ms must match messages subquery",
+            s.id
+        );
+    }
+
+    let np = list.iter().find(|s| s.id == no_prompt_sid).unwrap();
+    let stored_prompt: Option<i64> = db
+        .query_row(
+            "SELECT last_prompt_ms FROM sessions WHERE id = ?1",
+            [no_prompt_sid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_prompt, None);
+    assert_eq!(np.last_prompt_ms, np.created_ms);
+    assert!(np.last_active_ms > np.created_ms);
+}
+
+#[test]
 fn truncate_triggers_full_reparse() {
     let env = scanned("basic");
     let db = env.db();

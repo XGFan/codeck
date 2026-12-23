@@ -6,7 +6,6 @@ use chrono::{Local, NaiveDate, TimeZone};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
-use super::schema::MSG_PROMPT;
 use super::writer::{role_from_db, source_from_db, title_source_from_db};
 use crate::error::CoreResult;
 use crate::model::{
@@ -144,8 +143,7 @@ fn summary_select(where_sql: &str) -> String {
             b.cc_tok, b.git_branch, b.primary_model, b.origin, o.title,
             CASE WHEN b.origin = b.fork_origin_id THEN b.fork_point_uuid END, b.cost, b.unpriced,
             (SELECT json_group_array(sp.project_id) FROM session_projects sp WHERE sp.session_id = b.id),
-            (SELECT max(m.ts_ms) FROM messages m
-                WHERE m.session_id = b.id AND m.agent_id = '' AND m.role = {MSG_PROMPT})
+            b.last_prompt_ms
          FROM b LEFT JOIN sessions o ON o.id = b.origin",
         origin = origin_expr("s")
     )
@@ -686,4 +684,94 @@ pub fn sessions_with_text<'a>(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::schema::DDL;
+    use crate::index::writer::{SessionRow, write_session};
+    use crate::model::TitleSource;
+
+    fn mem_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(DDL).unwrap();
+        conn
+    }
+
+    fn base_row(id: &str) -> SessionRow {
+        SessionRow {
+            id: id.to_owned(),
+            project_id: "proj".to_owned(),
+            cwd: None,
+            title: id.to_owned(),
+            title_source: TitleSource::FirstPrompt,
+            first_prompt: None,
+            created_ms: Some(1_000.0),
+            last_active_ms: 5_000.0,
+            last_prompt_ms: Some(3_000.0),
+            duration_ms: 4_000.0,
+            message_count: 1,
+            tool_call_count: 0,
+            subagent_count: 0,
+            tokens: TokenTotals::default(),
+            main_tokens: TokenTotals::default(),
+            git_branch: None,
+            primary_model: None,
+            models: Vec::new(),
+            versions: Vec::new(),
+            leaf_uuid: None,
+            root_uuid: None,
+            fork_origin_id: None,
+            fork_point_uuid: None,
+            continued_in_id: None,
+            is_empty: false,
+            dup_uuids: 0,
+        }
+    }
+
+    #[test]
+    fn list_sessions_query_plan_does_not_touch_messages() {
+        let conn = mem_db();
+        let sql = format!(
+            "EXPLAIN QUERY PLAN {} ORDER BY b.last_active_ms DESC, b.id DESC",
+            summary_select("s.is_empty = 0 AND s.superseded = 0")
+        );
+        let mut st = conn.prepare(&sql).unwrap();
+        let details: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(!details.is_empty());
+        assert!(
+            details.iter().all(|d| !d.contains("messages")),
+            "list_sessions query plan must not scan or look up messages: {details:?}"
+        );
+    }
+
+    #[test]
+    fn last_prompt_ms_falls_back_to_created_then_last_active() {
+        let conn = mem_db();
+        write_session(&conn, &base_row("with-prompt")).unwrap();
+
+        let mut no_prompt = base_row("no-prompt");
+        no_prompt.last_prompt_ms = None;
+        no_prompt.created_ms = Some(2_000.0);
+        no_prompt.last_active_ms = 6_000.0;
+        write_session(&conn, &no_prompt).unwrap();
+
+        let mut no_created = base_row("no-created");
+        no_created.last_prompt_ms = None;
+        no_created.created_ms = None;
+        no_created.last_active_ms = 7_000.0;
+        write_session(&conn, &no_created).unwrap();
+
+        let list = list_sessions(&conn, &SessionQuery::default()).unwrap();
+        let by_id: HashMap<&str, &SessionSummary> =
+            list.iter().map(|s| (s.id.as_str(), s)).collect();
+        assert_eq!(by_id["with-prompt"].last_prompt_ms, 3_000.0);
+        assert_eq!(by_id["no-prompt"].last_prompt_ms, 2_000.0);
+        assert_eq!(by_id["no-created"].last_prompt_ms, 7_000.0);
+    }
 }

@@ -150,6 +150,7 @@ pub(super) fn write_work(
         } else {
             s.mtime_ms
         },
+        last_prompt_ms: a.last_prompt_ms,
         duration_ms: a.duration_ms,
         message_count: a.message_count,
         tool_call_count: a.tool_call_count,
