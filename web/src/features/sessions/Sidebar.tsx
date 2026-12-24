@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { LiveDot, type LiveDotState } from "@/components/LiveDot";
 import { isKeeping, useAttentionStore, useDone } from "@/features/attention";
-import { connFor, isLive, NewSessionError, useConnect } from "@/features/connect";
+import { connFor, isLive, useConnect } from "@/features/connect";
 import { api } from "@/ipc";
 import type { HaaWorkerRef, ProjectSummary, SidebarProject } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
@@ -199,7 +199,6 @@ export function SidebarColumn({ data, middle }: { data: SidebarData; middle?: (s
           <span className="text-[11px] text-secondary">⌘N</span>
         </button>
       </div>
-      <NewSessionError />
       <div ref={bodyRef} className="flex min-h-0 flex-1 flex-col">
         {live.length > 0 && <LivePanel items={liveItems} rows={rows.live} names={names} sel={sel} workers={workers} />}
         <div className={cn("flex min-h-0 flex-1 flex-col", live.length > 0 && "border-t border-border")}>

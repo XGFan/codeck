@@ -441,8 +441,14 @@ impl Engine {
         Ok(cs)
     }
 
+    /// `missing` is read from disk: the index has it as of the last sync of the Project's Sessions, and removing a
+    /// folder syncs none.
     pub fn list_projects(&self) -> CoreResult<Vec<ProjectSummary>> {
-        self.index.read(reader::list_projects)
+        let mut projects = self.index.read(reader::list_projects)?;
+        for p in &mut projects {
+            p.missing = !Path::new(&p.path).is_dir();
+        }
+        Ok(projects)
     }
 
     pub fn list_sessions(&self, q: &SessionQuery) -> CoreResult<Vec<SessionSummary>> {

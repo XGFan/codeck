@@ -29,6 +29,7 @@ import type {
   PairedDevice,
   PairingOffer,
 } from "@/ipc/bindings";
+import { projectBase } from "@/mocks/data/projects";
 
 /** A rejected IPC call as the backend rejects it (`AppError`, not an `Error`). */
 export const appError = (code: AppError["code"], message: string): AppError => ({ code, message });
@@ -833,7 +834,8 @@ export function createMockCcrpc(): CcrpcApi {
       );
       return open({ ...fx, lines });
     },
-    ccrpcNew: async () => {
+    ccrpcNew: async (cwd) => {
+      if (projectBase.some((p) => p.path === cwd && p.missing)) throw appError("invalidQuery", `${cwd} 不是目录`);
       const name = probe.newFails ? "new-failed" : "new-session";
       probe.newFails = false;
       const fx = fixtures.find((f) => f.name === name);

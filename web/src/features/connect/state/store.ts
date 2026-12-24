@@ -30,7 +30,7 @@ interface ConnectStore {
   conns: Record<string, ConnState>;
   /** The last failed action by Session id (a connection id before it has one): connect, set_mode, abort… */
   errors: Record<string, string>;
-  /** Why the last 「新建 Session」 failed (shown in the Session list). */
+  /** Why the last 「新建 Session」 failed (shown in its dialog). */
   newError: string | null;
   /** The CoDeck's Live Sessions from its `LiveChanged` events; null until the first one. */
   live: LiveEntry[] | null;
@@ -579,6 +579,7 @@ export const useConnect = create<ConnectStore>((set, get) => {
         addConn(conn, null, null, null, dir);
       } catch (e) {
         set({ newError: `新建 Session 失败：${errorText(e)}` });
+        useUi.getState().setNewSessionOpen(true);
       }
     },
 

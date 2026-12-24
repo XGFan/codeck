@@ -1,11 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Command } from "cmdk";
 import { Folder, FolderSearch, SquarePen } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Dialog, PanelDialogContent } from "@/components/ui/dialog";
 import { useConnect } from "@/features/connect";
 import { formatRelative } from "@/lib/format";
 import { keepOpenWhileComposing, useHotkey } from "@/lib/hotkeys";
+import { queryKeys } from "@/queries/hooks";
 import { useUi } from "@/state/ui";
 import { isUnder, type Sidebar } from "./groups";
 import type { ProjectSummary } from "@/ipc/bindings";
@@ -23,24 +25,34 @@ interface Target {
 
 /**
  * 「新建 Session」 (⌘N): the added Projects, latest first; typing also matches the Projects gathered into a nesting
- * group. ↵ starts the Session in that directory, 「选择其他目录…」 (⌘O) picks another one.
+ * group; those whose directory is gone are left out. ↵ starts the Session in that directory, 「选择其他目录…」 (⌘O)
+ * picks another one. Opens again with the reason when a Session could not be started, from here or from the sidebar.
  */
 export function NewSessionDialog({ sidebar, projects }: { sidebar: Sidebar | null; projects: ProjectSummary[] }) {
   const open = useUi((s) => s.newSessionOpen);
   const setOpen = useUi((s) => s.setNewSessionOpen);
   const newSession = useConnect((s) => s.newSession);
+  const error = useConnect((s) => s.newError);
+  const setError = useConnect((s) => s.setNewError);
   const [query, setQuery] = useState("");
+
+  // Removing a directory sends no event: ask again which are gone.
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (open) void qc.invalidateQueries({ queryKey: queryKeys.projects });
+  }, [open, qc]);
 
   const targets = useMemo(() => {
     const out: Target[] = [];
     const groups = sidebar?.groups ?? [];
     const added = new Set(groups.map((g) => g.path));
+    const missing = new Set(projects.filter((p) => p.missing).map((p) => p.path));
     for (const g of groups) {
-      out.push({ path: g.path, name: g.name, timeMs: g.lastMs, within: null });
+      if (!missing.has(g.path)) out.push({ path: g.path, name: g.name, timeMs: g.lastMs, within: null });
       if (!g.nest) continue;
       for (const p of projects) {
         // Added on its own: listed as its own group already.
-        if (added.has(p.path)) continue;
+        if (added.has(p.path) || p.missing) continue;
         if (isUnder(p.path, g.path))
           out.push({ path: p.path, name: p.displayName, timeMs: p.lastActiveMs, within: g.name });
       }
@@ -55,6 +67,7 @@ export function NewSessionDialog({ sidebar, projects }: { sidebar: Sidebar | nul
   const close = () => {
     setOpen(false);
     setQuery("");
+    setError(null);
   };
   useHotkey("Meta+N", () => (useUi.getState().newSessionOpen ? close() : setOpen(true)), { enableInInputs: true });
   const start = (path?: string) => {
@@ -93,6 +106,15 @@ export function NewSessionDialog({ sidebar, projects }: { sidebar: Sidebar | nul
             />
             <span className="shrink-0 text-[12px] text-secondary">esc 关闭</span>
           </div>
+          {error && (
+            <div
+              role="alert"
+              data-testid="new-session-error"
+              className="border-b border-border bg-error-bg px-4 py-2 text-[12px] break-words text-error select-text"
+            >
+              {error}
+            </div>
+          )}
           <Command.List className="min-h-0 flex-1 overflow-y-auto pb-1.5">
             <Command.Group
               heading={

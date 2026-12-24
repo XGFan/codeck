@@ -165,26 +165,6 @@ export function ElsewhereBanner() {
   );
 }
 
-/** Why the last 「新建 Session」 failed, under the Session list's title row; closable. */
-export function NewSessionError() {
-  const error = useConnect((s) => s.newError);
-  const setNewError = useConnect((s) => s.setNewError);
-  if (!error) return null;
-  return (
-    <div
-      role="alert"
-      data-testid="new-session-error"
-      className="flex shrink-0 items-center gap-2 border-b border-border bg-error-bg px-3.5 py-1.5 text-[12px] text-error"
-    >
-      {/* In the sidebar, where text is not selectable; an error is worth copying. */}
-      <span className="min-w-0 flex-1 select-text">{error}</span>
-      <button type="button" aria-label="关闭" onClick={() => setNewError(null)}>
-        <X size={12} aria-hidden />
-      </button>
-    </div>
-  );
-}
-
 /** Whether the Session works or waits for an answer; undefined while not known. */
 export function useSessionRunning(sessionId: string | null): boolean | undefined {
   const own = useConnect((s) => {

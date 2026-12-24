@@ -844,6 +844,15 @@ fn session_belongs_to_its_start_project_and_the_projects_it_edited() {
         .collect();
     names.sort();
     assert_eq!(names, vec!["web", "ws"]);
+
+    // A folder removed with no Session written since.
+    let missing = || {
+        let ps = engine.list_projects().unwrap();
+        ps.iter().find(|p| p.id == id("web")).unwrap().missing
+    };
+    assert!(!missing());
+    fs::remove_dir_all(ws.join("web")).unwrap();
+    assert!(missing());
 }
 
 /// What a sync writes, without row ids (they follow insert order).
