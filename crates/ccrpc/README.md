@@ -109,8 +109,8 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | 命令 | 说明 |
 |---|---|
 | `prompt {text, images?, if_busy?, keep_draft?}` / `prompt {parts, if_busy?, keep_draft?}` | `idle` 时写提示词并回车，等 transcript 确认；带 `if_busy: "steer"` 时忙也不报错，执行时按当时的状态改作 `steer`（有请求在等作答时报 `not_idle`）；带 `keep_draft: true` 时发送前输入框里有未发送的内容就不按任何键，报 `has_draft`（`if_busy: "steer"` 走插话路径不受影响）；`images` 为图片文件路径或 `{"data": base64, "media_type"}`（ccrpc 存成文件），先粘贴路径；`parts` 为按顺序排列的 `{"text": …}` 与 `{"image": 路径}`，逐项粘贴，图片落在文字中间（不能与 `text`、`images` 同给）；以 `!` 开头的照终端在 shell 模式里运行；单行、以 `/名字` 开头的命令离开输入框后 2 秒内没有记录也没开一轮（`/cost`、`/status` 这类面板）时成功，`delivered_as` 为 `command` |
-| `steer {text, images?}` / `steer {parts}` | `busy` 时写入，在本轮工具调用之间送达（可带图片，同 `prompt`） |
-| `abort` | 发 `Esc`，等状态离开 `busy` / `waiting` |
+| `steer {text, images?}` / `steer {parts}` | `busy` 时写入，在本轮工具调用之间送达（可带图片，同 `prompt`）；立即执行的斜杠命令（`/goal`、插件的命令）`delivered_as` 为 `command` |
+| `abort` | 发 `Esc`，等状态离开 `busy` / `waiting`；`queue` 不空时 claude 随即用它开下一轮，这一轮结束就返回（`state` 仍为 `busy`） |
 | `edit_queue` | `busy` 且 `queue` 里有 `editable` 的项时，同终端里在空输入框按 `↑`：把 Claude Code 队列里人输入的内容取回、清空输入框，返回取回的各条，供编辑后重发 |
 | `cancel_queue {queue_id}` | `busy` 时撤回 Claude Code 队列里的一条（须 `editable`）：取回全部、其余各条按原先后重新插话，返回被拿掉的那一项与重新入队的新 `queue_id` |
 | `answer_permission {request_id, decision, message?}` | 作答审批（经插件；后台 Subagent 的审批按屏幕选项键），`message` 只能配 `deny`，作为反馈交给模型 |

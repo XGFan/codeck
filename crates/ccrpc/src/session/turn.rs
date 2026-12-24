@@ -399,6 +399,9 @@ pub(super) struct TurnTracker {
     /// Input queued during the turn (steers) not yet delivered within it: delivered after its
     /// Stop as a turn of its own, which has no UserPromptSubmit.
     pending_steers: Vec<String>,
+    /// The turn before this one was interrupted with input queued ([`Self::abort_into_queue`]): the
+    /// next interruption record, written late, is that turn's.
+    interruption_due: bool,
     stop_pending: Option<PendingStop>,
     /// Subsequent Stops that arrive before this turn's transcript catches up, in hook order.
     deferred_stops: VecDeque<Stop>,
@@ -420,6 +423,7 @@ impl TurnTracker {
             stats: TurnStats::default(),
             last_text: None,
             pending_steers: Vec::new(),
+            interruption_due: false,
             stop_pending: None,
             deferred_stops: VecDeque::new(),
             ended_prompts: HashSet::new(),
@@ -647,6 +651,7 @@ impl TurnTracker {
                     if b.text
                         .as_deref()
                         .is_some_and(transcript::assemble::prompt::is_interruption)
+                        && !std::mem::take(&mut self.interruption_due)
                     {
                         self.stats.aborted = true;
                     }
@@ -775,6 +780,14 @@ impl TurnTracker {
         out
     }
 
+    /// `Esc` with input in Claude Code's queue: as [`Self::send_now`], but the interruption is
+    /// recorded, and only after the queue's turn has opened here.
+    pub(super) fn abort_into_queue(&mut self) -> Vec<TurnOut> {
+        let out = self.send_now();
+        self.interruption_due = true;
+        out
+    }
+
     /// `turn_end` of the turn whose Stop came, if any; then the next turn's Stop if it was deferred.
     fn finish_stopped(&mut self, now: Instant) -> Vec<TurnOut> {
         let mut out = self.end_stopped();
@@ -857,6 +870,7 @@ impl TurnTracker {
     fn end(&mut self, out: &mut Vec<TurnOut>, last_text: Option<String>) {
         out.extend(self.started());
         self.active = false;
+        self.interruption_due = false;
         if let Some(id) = &self.stats.prompt_id {
             self.ended_prompts.insert(id.clone());
         }
@@ -1784,6 +1798,30 @@ mod tests {
         assert_eq!(e[0]["trigger"], "task_notification");
         assert_eq!(e[0]["prompt_id"], "p2");
         assert!(!t.active);
+    }
+
+    #[test]
+    fn an_abort_into_the_queue_leaves_its_late_interruption_record_to_the_first_turn() {
+        let interrupted = || block(BlockKind::User, "[Request interrupted by user]", false);
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        submit(&mut t, now, "p1", "MOCK-SLOW please");
+        submit(&mut t, now, "p1", "MOCK-SLOW again");
+        let out = t.abort_into_queue();
+        assert_eq!(ends(&out)[0]["prompt_id"], "p1");
+        assert_eq!(ends(&out)[0]["aborted"], true);
+        t.on_tx(&interrupted(), now);
+        stop(&mut t, now, "p2", "done");
+        let out = marker(&mut t, now, 1);
+        assert_eq!(ends(&out)[0]["prompt_id"], "p2");
+        assert_eq!(ends(&out)[0]["aborted"], false);
+
+        // The queue's own turn interrupted as well: the second record is its.
+        submit(&mut t, now, "p3", "a");
+        t.abort_into_queue();
+        t.on_tx(&interrupted(), now);
+        t.on_tx(&interrupted(), now);
+        stop(&mut t, now, "p4", "");
+        assert_eq!(ends(&marker(&mut t, now, 1))[0]["aborted"], true);
     }
 
     #[test]

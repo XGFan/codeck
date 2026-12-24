@@ -1807,9 +1807,10 @@
             "enum": [
               "queued",
               "prompt",
-              "btw"
+              "btw",
+              "command"
             ],
-            "description": "queued 为排队送达；本轮恰好结束被当作新提示词时为 prompt。正文是 /btw 时为 btw：答案在面板里，见 btw 事件。"
+            "description": "queued 为排队送达；本轮恰好结束被当作新提示词时为 prompt。正文是 /btw 时为 btw：答案在面板里，见 btw 事件。command：立即执行的斜杠命令（如 /goal），离开了输入框，之后 2 秒内没有带正文的记录。"
           },
           "queue_id": {
             "type": "string",
@@ -1822,7 +1823,7 @@
       },
       "abort": {
         "title": "abort",
-        "description": "中止后的状态。",
+        "description": "中止后的状态；Claude Code 的队列不空时它随即开下一轮，仍为 busy。",
         "type": "object",
         "properties": {
           "state": {

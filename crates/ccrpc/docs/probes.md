@@ -10,21 +10,15 @@ ccrpc 依赖的 Claude Code 行为。没写版本的测于 2.1.316。
 
 ## 2.1.329
 
-依据：mock 端到端 38 个用例在 2.1.329 上全过（2026-11-22）；真实模型的端到端与 hooks 探针没有重跑。实测到的：
-
 - 回退列表只列记成 `user` 条目的提示词与命令（提示词、`/model`、`/effort`、`!` 命令）；记成 `system` / `local_command` 条目的本地命令（`/context`、`/rename`）不列；`/cost` 不留记录，屏幕上是面板。（测：`mock_model_rewind`、`mock_model_prompt_slash_and_tab`）
-
-## 2.1.341
-
-- 对话框的按键提示改成小写（`enter to confirm · esc to cancel`；`ctrl+g to edit in Vim` 照旧），屏幕见 `tests/fixtures/screens/*_341.txt`。（测：`mock_model_ask_before_attach`、`mock_model_rewind`）
 
 ## 斜杠命令（2026-12-07，2.1.337，手动探测 `probe_slash`）
 
 - 面板命令（help、status、hooks、memory、permissions、plugin、skills、tasks、config、usage、model、effort、resume、export、theme）：回车约 160ms 后输入框消失，进程文件 `waiting` / `dialog open`；Esc 约 70ms 后回到输入框。`/config` 要按两下 Esc（第一下退出搜索框），`/resume` 搜过字要三下。
-- busy 时发面板命令（不论 immediate）：面板立刻盖在这一轮上，进程文件保持 `busy`，不 enqueue，steer 10 秒后超时；这一轮照常跑完，结束后才变 `waiting` / `dialog open`。Esc 关面板不中止这一轮。
+- busy 时发面板命令（不论 immediate）：面板立刻盖在这一轮上，进程文件保持 `busy`，不 enqueue；这一轮照常跑完，结束后才变 `waiting` / `dialog open`。Esc 关面板不中止这一轮。
 - 不开面板的命令（mcp、context、output-style）写命令记录与 `<local-command-stdout>`；不存在或未启用的命令（`Unknown command: /x`，`/privacy-settings` 要订阅）只写一条 `system` / `informational`，ccrpc 报 `delivered_as: command`。
 - Session 开始后新增的旧式命令（`commands/x.md`）是 `Unknown command`，`/reload-skills` 后可用；新增的 skill 几秒内可能自动可用（两次实测结果不同）。`/reload-plugins` 后 ccrpc 插件的 hook 照常工作。
-- fast、goal、autocompact、auto-mode-setup 不带参数开面板，带参数（`/fast on`、`/goal <条件>`、`/autocompact auto`）直接执行、写 `<local-command-stdout>`；`/mcp reconnect x`、`/export x.md` 同样不开面板。advisor、skill-doctor、import 在 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 下只回一句不可用。
+- fast、goal、autocompact、auto-mode-setup 不带参数开面板，带参数（`/fast on`、`/goal <条件>`、`/autocompact auto`）直接执行、写 `<local-command-stdout>`；`/mcp reconnect x`、`/export x.md` 同样不开面板。busy 时 `/goal <条件>`、插件的命令也立即执行，只记一条不带正文的 enqueue（2.1.357）。（测：`mock_model_command_while_busy`）advisor、skill-doctor、import 在 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 下只回一句不可用。
 
 ## 进程文件
 
@@ -59,7 +53,7 @@ ccrpc 依赖的 Claude Code 行为。没写版本的测于 2.1.316。
 
 - bracketed paste 正文 + 单独的 `\r` 即提交；多行不会提前提交。输入框把长文本折叠成 `[Pasted text #1 +3 lines]`，提交后记录的是全文。部分账号（服务端开关 `tengu_virtual_pancake`，隔离的配置目录下没有）会把折叠的粘贴包成 `<pasted_content id="1b44">\n全文\n</pasted_content id="1b44">`（id 为 4 位十六进制，开头与结尾的标签都带），带图时在 `[Image #n]\n\n` 之后（2.1.317 实测；102 字符 3 行没折叠的没包）。（测：`mock_model_rewind`）
 - 输入框为空时可能显示暗色（SGR 2）的占位提示，如 `❯ Try "edit <filepath> to..."`：新 Session 还没发过消息、且提示词建议开着时出现（真实账号默认开着；`CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=1` 强制打开，`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 下没有）。Claude Code 自己画的光标是反显格，落在占位提示第一个字上（那一格不是暗色）；`ctrl+u` 清不掉它，读输入框内容时要跳过（2.1.317）。（测：`mock_model_turns`）
-- Esc 中止（2.1.318，`mock_model_abort_restores_the_prompt`）：回复开始前按，提示词离开对话、回到输入框，Rewind 选择器里也没有它；transcript 里却留着这条提示词和它的 attachment，没有回复，也没有 `[Request interrupted by user]`，下一条提示词的 parentUuid 接在它的最后一个 attachment 上。回复开始后按，屏幕显示 `⎿  Interrupted · What should Claude do instead?`，提示词留在对话里，输入框为空，transcript 写出已收到的那部分回复和 `[Request interrupted by user]`。
+- Esc 中止（2.1.318，`mock_model_abort_restores_the_prompt`）：回复开始前按，提示词离开对话、回到输入框，Rewind 选择器里也没有它；transcript 里却留着这条提示词和它的 attachment，没有回复，也没有 `[Request interrupted by user]`，下一条提示词的 parentUuid 接在它的最后一个 attachment 上。回复开始后按，屏幕显示 `⎿  Interrupted · What should Claude do instead?`，提示词留在对话里，输入框为空，transcript 写出已收到的那部分回复和 `[Request interrupted by user]`。队列不空时随即用它开下一轮，进程文件一直 `busy`，这几条记录可能到下一轮结束才写出（2.1.357）。（测：`mock_model_abort_with_a_queue`）
 - 斜杠命令：直接写 `/clear`、`/model X` 文本再回车即可执行（`/model` 会先发一次请求校验模型，失败时屏幕显示 `model not changed`）。（测：`mock_model_clear_changes_the_session`、`mock_model_model_and_effort`）
 - shift+tab 依次切换权限模式：manual → accept edits → plan → auto → manual。2.1.316 新配置目录的默认是 auto（分类器自动审批，不弹审批框）。
 

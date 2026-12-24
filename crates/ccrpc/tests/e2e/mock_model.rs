@@ -561,6 +561,53 @@ fn mock_model_prompt_if_busy() {
     rpc.event("settled", Duration::from_secs(20));
 }
 
+/// A command Claude Code runs at once although a turn is running (`/goal`, a plugin's own): its
+/// queue record has no text and nothing else names it, so the steer is answered as a `command`,
+/// not as a timeout that has people send it again.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_command_while_busy() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+
+    rpc.forget();
+    rpc.call("p1", json!({"type": "prompt", "text": "MOCK-SLOW please"}));
+    rpc.until("streaming", Duration::from_secs(20), |v| {
+        v["type"] == "progress" && v["tokens"].as_u64().is_some_and(|n| n > 0)
+    });
+    let c = rpc.call(
+        "c1",
+        json!({"type": "prompt", "text": "/goal say ok", "if_busy": "steer"}),
+    );
+    assert_eq!(c["delivered_as"], "command", "{c}");
+}
+
+/// `abort` with something in Claude Code's queue: the turn stops and the queue runs as the next
+/// one at once, so the Session never looks idle; answered when the turn it was sent for is over.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_abort_with_a_queue() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+
+    rpc.forget();
+    let p = rpc.call("p1", json!({"type": "prompt", "text": "MOCK-SLOW please"}));
+    rpc.until("streaming", Duration::from_secs(20), |v| {
+        v["type"] == "progress" && v["tokens"].as_u64().is_some_and(|n| n > 0)
+    });
+    rpc.call("s1", json!({"type": "steer", "text": "MOCK-SLOW again"}));
+    let t = Instant::now();
+    rpc.call("a1", json!({"type": "abort"}));
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    let t1 = rpc.event("turn_end", Duration::from_secs(15));
+    assert_eq!(t1["prompt_id"], p["prompt_id"], "{t1}");
+    assert_eq!(t1["aborted"], true, "{t1}");
+    let t2 = rpc.event("turn_end", Duration::from_secs(60));
+    assert_eq!(t2["aborted"], false, "{t2}");
+}
+
 /// `rename`: `/rename`, answered once the transcript has the title; `session_info` and
 /// `get_state` carry it. Before the first prompt too (the transcript is written by it).
 #[test]

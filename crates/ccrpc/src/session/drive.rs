@@ -464,17 +464,7 @@ impl Engine {
             if !slash || e.hook_prompts.iter().any(|(seq, ..)| *seq > hook_before) {
                 return false;
             }
-            let in_box = e
-                .screen()
-                .ok()
-                .and_then(|s| recognize::input_text(&s))
-                .is_some_and(|t| t.contains(&typed.needle));
-            if in_box {
-                left_since = None;
-            } else {
-                left_since.get_or_insert_with(Instant::now);
-            }
-            left_since.is_some_and(|t| t.elapsed() >= COMMAND_QUIET)
+            e.left_the_box(typed, &mut left_since)
         });
         if !ok {
             return err("timeout", "30 秒内没在 transcript 里看到这条提示词");
@@ -526,6 +516,22 @@ impl Engine {
         }
         let prompt_id = hook_prompt(self);
         Ok(json!({"uuid": found(self), "prompt_id": prompt_id, "delivered_as": "prompt"}))
+    }
+
+    /// Whether `typed` has been out of the input box for [`COMMAND_QUIET`], polled with the time
+    /// it was first seen gone.
+    fn left_the_box(&self, typed: &Typed, since: &mut Option<Instant>) -> bool {
+        let in_box = self
+            .screen()
+            .ok()
+            .and_then(|s| recognize::input_text(&s))
+            .is_some_and(|t| t.contains(&typed.needle));
+        if in_box {
+            *since = None;
+        } else {
+            since.get_or_insert_with(Instant::now);
+        }
+        since.is_some_and(|t| t.elapsed() >= COMMAND_QUIET)
     }
 
     /// The prompt went into Claude Code's queue as an enqueue without its text (submitted just as
@@ -681,7 +687,7 @@ impl Engine {
                         self.paste_parts(&parts)?;
                         self.input_box_now()?;
                         self.keys(key::ENTER)?;
-                        self.confirm_steer(&Typed::parts(&parts), before)
+                        self.confirm_steer(&Typed::parts(&parts), before, false)
                     }
                     rpc::Input::Text { text, .. } => self.steer(&text, &[]),
                 }
@@ -702,20 +708,26 @@ impl Engine {
         self.paste_images(&paths)?;
         let before = self.marks.seq;
         self.paste_and_submit(&clean)?;
-        self.confirm_steer(&Typed::plain(clean, paths.len()), before)
+        let slash = paths.is_empty() && is_slash_command(&clean);
+        self.confirm_steer(&Typed::plain(clean, paths.len()), before, slash)
     }
 
     /// After Enter: waits for the transcript to enqueue `typed` (or record it as a prompt, the
-    /// turn having just ended).
-    fn confirm_steer(&mut self, typed: &Typed, before: u64) -> CmdResult {
+    /// turn having just ended). A `slash` command run at once (`/goal`, a plugin's, a panel) is
+    /// enqueued without its text, or not at all: delivered `as "command"` once it has left the
+    /// input box and no record of it came, as in [`Self::confirm_prompt`].
+    fn confirm_steer(&mut self, typed: &Typed, before: u64, slash: bool) -> CmdResult {
         let mut how = None;
         let mut queue_id = None;
+        let mut left_since = None;
         self.wait_after_keys(Duration::from_secs(10), |e| {
             if let Some(id) = e.marks.typed_enqueued_after(before, typed) {
                 how = Some("queued");
                 queue_id = Some(format!("q{id}"));
             } else if e.marks.typed_after(before, typed).is_some() {
                 how = Some("prompt");
+            } else if slash && e.left_the_box(typed, &mut left_since) {
+                how = Some("command");
             }
             how.is_some()
         });
@@ -735,9 +747,17 @@ impl Engine {
             matches!(self.state, State::Busy | State::Waiting { .. }),
             "not_busy",
         )?;
+        // What waits in Claude Code's queue runs as the next turn right after the interrupted one,
+        // as with `send_now`: the Session stays busy, the turn it was sent for is over.
+        let queued = self.state == State::Busy && !self.queue.is_empty();
+        if queued {
+            let out = self.turns.abort_into_queue();
+            self.apply_turns(out);
+        }
         self.keys(key::ESC)?;
         if self.wait_until(Duration::from_secs(10), |e| {
             !matches!(e.state, State::Busy | State::Waiting { .. })
+                || (queued && e.queue.is_empty())
         }) {
             Ok(json!({"state": self.state.name()}))
         } else {
