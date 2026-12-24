@@ -42,7 +42,9 @@ use crate::model::{
 use crate::paths::{index_db_path, prices_cache_path, projects_dir, sessions_dir};
 use crate::{diag, haa, search, stats, usage};
 use changes::Fingerprint;
-use session_cache::{CachedSession, FileState, Lru};
+use session_cache::{
+    CachedFindView, CachedSession, FileState, FindViewKey, Lru, PersistedOutputCache,
+};
 use sync::SyncScope;
 
 /// Assembled Sessions kept for display.
@@ -52,6 +54,10 @@ const AGENT_CACHE_CAP: usize = 4;
 /// Transcripts clients may still have, as fingerprints (tens of KB for a long one). A working Session makes about
 /// one a second.
 const SEEN_CAP: usize = 256;
+/// Pre-built searchable transcript views kept for ⌘F.
+const FIND_VIEW_CACHE_CAP: usize = 8;
+/// Total UTF-8 byte budget for cached lowercased persisted tool output files.
+const PERSISTED_OUTPUT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -96,6 +102,10 @@ pub struct Engine {
     agents: Mutex<Lru<(String, String), (FileState, LoadedFile)>>,
     /// By request and revision.
     seen: Mutex<Lru<(TranscriptRequest, f64), Arc<Fingerprint>>>,
+    /// Pre-built searchable transcript views for ⌘F, validated by assembly snapshot.
+    find_views: Mutex<Lru<FindViewKey, CachedFindView>>,
+    /// Byte-budgeted LRU of lowercased persisted tool outputs keyed by `(path, size, mtime_ns)`.
+    persisted_outputs: Mutex<PersistedOutputCache>,
     /// Sidecar (size, mtime, session) seen by the last sync; `None` before the first one.
     sidecar_state: Mutex<Option<SidecarState>>,
     /// A sync failed: the next one scans the whole root, whatever its batch names (the sessions
@@ -219,6 +229,8 @@ impl Engine {
             sessions: Mutex::new(Lru::new(SESSION_CACHE_CAP)),
             agents: Mutex::new(Lru::new(AGENT_CACHE_CAP)),
             seen: Mutex::new(Lru::new(SEEN_CAP)),
+            find_views: Mutex::new(Lru::new(FIND_VIEW_CACHE_CAP)),
+            persisted_outputs: Mutex::new(PersistedOutputCache::new(PERSISTED_OUTPUT_CACHE_BYTES)),
             sidecar_state: Mutex::new(None),
             full_scan_next: AtomicBool::new(false),
             ignore_live_cwd: None,
@@ -236,6 +248,12 @@ impl Engine {
     /// Session detection.
     pub fn with_ignored_live_pids(mut self, pids: ProbePids) -> Self {
         self.ignore_live_pids = Some(pids);
+        self
+    }
+
+    /// Overrides the byte budget of the in-memory persisted tool-output cache used by ⌘F.
+    pub fn with_persisted_output_cache_bytes(mut self, max_bytes: usize) -> Self {
+        self.persisted_outputs = Mutex::new(PersistedOutputCache::new(max_bytes));
         self
     }
 
@@ -434,6 +452,9 @@ impl Engine {
             self.index.reset()?;
             *self.sessions.lock() = Lru::new(SESSION_CACHE_CAP);
             *self.agents.lock() = Lru::new(AGENT_CACHE_CAP);
+            *self.find_views.lock() = Lru::new(FIND_VIEW_CACHE_CAP);
+            let budget = self.persisted_outputs.lock().max_bytes();
+            *self.persisted_outputs.lock() = PersistedOutputCache::new(budget);
             *self.sidecar_state.lock() = None;
         }
         let mut cs = self.scan_all(p)?;
@@ -606,9 +627,19 @@ impl Engine {
     }
 
     pub fn find_in_session(&self, r: &FindRequest) -> CoreResult<FindResult> {
-        self.with_session(&r.session_id, &r.scope, |s, agent| {
-            Ok(assemble::find::find(s, r, agent)?)
-        })
+        let view = self.with_session_snapshot(&r.session_id, &r.scope, |s, agent, snapshot| {
+            if r.query.trim().is_empty() {
+                return Ok(None);
+            }
+            self.find_view_for(r, s, agent, snapshot).map(Some)
+        })?;
+        let Some(view) = view else {
+            return Ok(FindResult {
+                matches: Vec::new(),
+                total: 0,
+            });
+        };
+        Ok(view.search(&r.query, |path| self.read_persisted_output(path)))
     }
 
     pub fn search(&self, r: &SearchRequest) -> CoreResult<SearchResponse> {

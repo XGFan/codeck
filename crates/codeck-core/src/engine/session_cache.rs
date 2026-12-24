@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use transcript::assemble::{
     self, AssembledSession, LoadedFile, SessionSidecar, SubagentMetaFile, WorkflowFiles,
+    find::SearchableView,
 };
 use transcript::parse::{ParsedChunk, parse_bytes};
 
@@ -17,7 +18,7 @@ use super::Engine;
 use crate::error::{CoreError, CoreResult};
 use crate::index::reader;
 use crate::index::schema::HEAD_LEN;
-use crate::model::{FileRole, TranscriptScope};
+use crate::model::{BranchChoice, FileRole, FindRequest, TranscriptRequest, TranscriptScope};
 use crate::scan::{self, FileSource, ScannedFile, SessionDirListing, SidecarKind};
 
 impl Engine {
@@ -333,6 +334,77 @@ impl Engine {
         let cached = self.agents.lock().take(&key);
         Ok(load_one(file, cached)?)
     }
+
+    /// Returns the cached [`SearchableView`] for this request and session snapshot, building and
+    /// caching it on a miss.
+    pub(super) fn find_view_for(
+        &self,
+        r: &FindRequest,
+        s: &AssembledSession,
+        agent: Option<&LoadedFile>,
+        snapshot: &Arc<()>,
+    ) -> CoreResult<Arc<SearchableView>> {
+        let key = FindViewKey {
+            session_id: r.session_id.clone(),
+            scope: r.scope.clone(),
+            branch_choices: r.branch_choices.clone(),
+            include_hidden: r.include_hidden,
+        };
+        if let Some(cached) = self.find_views.lock().get(&key)
+            && Arc::ptr_eq(&cached.snapshot, snapshot)
+        {
+            return Ok(Arc::clone(&cached.view));
+        }
+        let view = Arc::new(SearchableView::build(
+            s,
+            &TranscriptRequest {
+                session_id: r.session_id.clone(),
+                scope: r.scope.clone(),
+                branch_choices: r.branch_choices.clone(),
+                include_hidden: r.include_hidden,
+            },
+            agent,
+        )?);
+        self.find_views.lock().put(
+            key,
+            CachedFindView {
+                snapshot: Arc::clone(snapshot),
+                view: Arc::clone(&view),
+            },
+        );
+        Ok(view)
+    }
+
+    /// Reads a persisted tool-output file (capped at `DETAIL_BYTES`), returning its lowercased
+    /// contents from the byte-budgeted LRU when `(path, size, mtime_ns)` is unchanged.
+    ///
+    /// Preserves `O_NOFOLLOW | O_NONBLOCK` and regular-file checks. A single output larger than
+    /// the cache budget is returned directly without evicting existing cache entries.
+    pub(super) fn read_persisted_output(&self, path: &Path) -> Option<Arc<String>> {
+        let md = std::fs::symlink_metadata(path).ok()?;
+        if !md.is_file() {
+            return None;
+        }
+        let key = PersistedOutputKey {
+            path: path.to_path_buf(),
+            size: md.len(),
+            mtime_ns: scan::mtime_ns(&md),
+        };
+        if let Some(hit) = self.persisted_outputs.lock().get(&key) {
+            return Some(hit);
+        }
+        let (text, _, size, mtime_ns) = assemble::content::read_capped_with_mtime(path).ok()?;
+        let lowered = Arc::new(text.to_lowercase());
+        let actual_key = PersistedOutputKey {
+            path: path.to_path_buf(),
+            size,
+            mtime_ns,
+        };
+        self.persisted_outputs
+            .lock()
+            .put(actual_key, Arc::clone(&lowered));
+        Some(lowered)
+    }
 }
 
 // -------------------------------------------------------------------- caches
@@ -349,6 +421,12 @@ impl<K: PartialEq, V> Lru<K, V> {
             cap,
             items: Vec::new(),
         }
+    }
+
+    pub(super) fn get(&mut self, k: &K) -> Option<&V> {
+        let i = self.items.iter().position(|(key, _)| key == k)?;
+        self.items[..=i].rotate_right(1);
+        Some(&self.items[0].1)
     }
 
     pub(super) fn take(&mut self, k: &K) -> Option<V> {
@@ -369,6 +447,94 @@ impl<K: PartialEq, V> Lru<K, V> {
         if self.items.len() < self.cap {
             self.items.push((k, v));
         }
+    }
+}
+
+/// Cache key for a pre-built [`SearchableView`].
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FindViewKey {
+    pub(super) session_id: String,
+    pub(super) scope: TranscriptScope,
+    pub(super) branch_choices: Vec<BranchChoice>,
+    pub(super) include_hidden: bool,
+}
+
+/// Cached [`SearchableView`] paired with the assembly snapshot token it was built from.
+pub(super) struct CachedFindView {
+    pub(super) snapshot: Arc<()>,
+    pub(super) view: Arc<SearchableView>,
+}
+
+/// Cache key for a lowercased persisted tool output file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PersistedOutputKey {
+    pub(super) path: PathBuf,
+    pub(super) size: u64,
+    pub(super) mtime_ns: i64,
+}
+
+/// Bounded, byte-budgeted LRU cache for lowercased persisted tool output text.
+pub(super) struct PersistedOutputCache {
+    max_bytes: usize,
+    total_bytes: usize,
+    /// Most-recently-used first.
+    items: Vec<(PersistedOutputKey, Arc<String>)>,
+}
+
+impl PersistedOutputCache {
+    pub(super) fn new(max_bytes: usize) -> Self {
+        PersistedOutputCache {
+            max_bytes,
+            total_bytes: 0,
+            items: Vec::new(),
+        }
+    }
+
+    pub(super) fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    #[cfg(test)]
+    pub(super) fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(super) fn get(&mut self, key: &PersistedOutputKey) -> Option<Arc<String>> {
+        let i = self.items.iter().position(|(k, _)| k == key)?;
+        self.items[..=i].rotate_right(1);
+        Some(Arc::clone(&self.items[0].1))
+    }
+
+    /// Inserts `text` under `key`, evicting least-recently-used entries to stay within `max_bytes`.
+    /// Returns `false` without evicting anything if `text.len() > max_bytes`.
+    pub(super) fn put(&mut self, key: PersistedOutputKey, text: Arc<String>) -> bool {
+        let bytes = text.len();
+        if bytes > self.max_bytes {
+            return false;
+        }
+        let mut i = 0;
+        while i < self.items.len() {
+            if self.items[i].0.path == key.path {
+                let (_, removed) = self.items.remove(i);
+                self.total_bytes -= removed.len();
+            } else {
+                i += 1;
+            }
+        }
+        while self.total_bytes + bytes > self.max_bytes {
+            let Some((_, evicted)) = self.items.pop() else {
+                break;
+            };
+            self.total_bytes -= evicted.len();
+        }
+        self.items.insert(0, (key, text));
+        self.total_bytes += bytes;
+        true
     }
 }
 
@@ -681,6 +847,53 @@ mod tests {
         assert_eq!(l.take(&3), None);
         assert_eq!(l.take(&2), Some("b"));
         assert_eq!(l.take(&1), Some("a"));
+    }
+
+    #[test]
+    fn persisted_output_cache_enforces_byte_budget_lru_and_oversized_fallback() {
+        let key = |name: &str, size: u64, mtime_ns: i64| PersistedOutputKey {
+            path: PathBuf::from(format!("/tmp/{name}")),
+            size,
+            mtime_ns,
+        };
+        let mut cache = PersistedOutputCache::new(10);
+        let k1 = key("a.txt", 4, 1);
+        let k2 = key("b.txt", 4, 1);
+        let k3 = key("c.txt", 4, 1);
+
+        assert!(cache.put(k1.clone(), Arc::new("aaaa".to_owned())));
+        assert!(cache.put(k2.clone(), Arc::new("bbbb".to_owned())));
+        assert_eq!(cache.total_bytes(), 8);
+        assert_eq!(cache.len(), 2);
+
+        // Touch k1 so k2 becomes least-recently-used.
+        assert_eq!(cache.get(&k1).as_deref().map(String::as_str), Some("aaaa"));
+
+        // Inserting k3 (4 bytes) exceeds 10 bytes (8 + 4 > 10), so k2 is evicted.
+        assert!(cache.put(k3.clone(), Arc::new("cccc".to_owned())));
+        assert_eq!(cache.total_bytes(), 8);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&k2).is_none());
+        assert!(cache.get(&k1).is_some());
+        assert!(cache.get(&k3).is_some());
+
+        // Updating k1's mtime_ns replaces its previous revision without leaking bytes.
+        let k1_v2 = key("a.txt", 5, 2);
+        assert!(cache.put(k1_v2.clone(), Arc::new("aaaaa".to_owned())));
+        assert_eq!(cache.total_bytes(), 9);
+        assert!(cache.get(&k1).is_none());
+        assert_eq!(
+            cache.get(&k1_v2).as_deref().map(String::as_str),
+            Some("aaaaa")
+        );
+
+        // A single entry exceeding max_bytes is not cached and does NOT evict existing entries.
+        let k_big = key("huge.txt", 11, 1);
+        assert!(!cache.put(k_big.clone(), Arc::new("x".repeat(11))));
+        assert_eq!(cache.total_bytes(), 9);
+        assert_eq!(cache.len(), 2);
+        assert!(cache.get(&k1_v2).is_some());
+        assert!(cache.get(&k3).is_some());
     }
 
     #[test]

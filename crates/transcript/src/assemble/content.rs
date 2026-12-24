@@ -75,7 +75,12 @@ fn capped(text: String) -> (String, bool) {
 /// planted in `tool-results/` cannot point the read elsewhere; anything but a regular file (a
 /// FIFO would block the read forever) counts as missing.
 pub(crate) fn read_capped(path: &Path) -> std::io::Result<(String, bool, u64)> {
-    use std::os::unix::fs::OpenOptionsExt;
+    read_capped_with_mtime(path).map(|(text, truncated, size, _)| (text, truncated, size))
+}
+
+/// Like [`read_capped`], also returning the file's `st_mtime` in nanoseconds from the opened fd.
+pub fn read_capped_with_mtime(path: &Path) -> std::io::Result<(String, bool, u64, i64)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -85,6 +90,10 @@ pub(crate) fn read_capped(path: &Path) -> std::io::Result<(String, bool, u64)> {
         return Err(std::io::ErrorKind::NotFound.into());
     }
     let size = md.len();
+    let mtime_ns = md
+        .mtime()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(md.mtime_nsec());
     let mut buf = Vec::with_capacity(size.min(DETAIL_BYTES as u64) as usize);
     f.take(DETAIL_BYTES as u64).read_to_end(&mut buf)?;
     let text = match String::from_utf8(buf) {
@@ -98,7 +107,7 @@ pub(crate) fn read_capped(path: &Path) -> std::io::Result<(String, bool, u64)> {
             String::from_utf8_lossy(&bytes).into_owned()
         }
     };
-    Ok((text, size > DETAIL_BYTES as u64, size))
+    Ok((text, size > DETAIL_BYTES as u64, size, mtime_ns))
 }
 
 /// `ToolPart::Output` of a persisted result reads `<session_dir>/tool-results/<basename>` and

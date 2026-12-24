@@ -766,3 +766,558 @@ fn first_batch_exposes_recent_han_hits_and_exact_partial_coverage() {
     assert!(final_results.index_complete);
     assert_eq!(final_results.total_hits, 12);
 }
+
+// ------------------------------------------------------------------ ⌘F caching & benchmark
+
+/// Reads `/proc/thread-self/io` `rchar` on Linux for per-thread disk-read accounting.
+fn proc_rchar() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = fs::read_to_string("/proc/thread-self/io").ok()?;
+        text.lines()
+            .find_map(|l| l.strip_prefix("rchar:"))
+            .and_then(|v| v.trim().parse::<u64>().ok())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Measures the thread-local `rchar` delta of `f`, subtracting the tiny read of
+/// `/proc/thread-self/io` itself.
+fn measure_rchar<T>(f: impl FnOnce() -> T) -> (T, Option<u64>) {
+    let base_a = proc_rchar();
+    let base_b = proc_rchar();
+    let self_overhead = base_a.zip(base_b).map(|(a, b)| b.saturating_sub(a));
+    let before = proc_rchar();
+    let out = f();
+    let after = proc_rchar();
+    let delta = before
+        .zip(after)
+        .zip(self_overhead)
+        .map(|((b, a), ov)| a.saturating_sub(b).saturating_sub(ov));
+    (out, delta)
+}
+
+/// Writes a synthetic Claude session with `turns` user/assistant pairs and `num_persisted`
+/// persisted tool-output files of `persisted_bytes` bytes each.
+fn write_persisted_bench_session(
+    root: &Path,
+    sid: &str,
+    turns: usize,
+    num_persisted: usize,
+    persisted_bytes: usize,
+) -> (PathBuf, Vec<PathBuf>) {
+    let project_dir = root.join("projects").join("-synthetic-find-bench");
+    let tool_results_dir = project_dir.join(sid).join("tool-results");
+    fs::create_dir_all(&tool_results_dir).unwrap();
+
+    let mut persisted_paths = Vec::with_capacity(num_persisted);
+    let marker = "FINAL_SENTINEL\n";
+    let pad_line = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ__\n";
+    for i in 0..num_persisted {
+        let name = format!("tool-out-{i:03}.txt");
+        let path = tool_results_dir.join(&name);
+        let mut buf = String::with_capacity(persisted_bytes);
+        while buf.len() + pad_line.len() + marker.len() <= persisted_bytes {
+            buf.push_str(pad_line);
+        }
+        buf.push_str(marker);
+        while buf.len() < persisted_bytes {
+            buf.push('z');
+        }
+        fs::write(&path, &buf).unwrap();
+        persisted_paths.push(path);
+    }
+
+    let jsonl_path = project_dir.join(format!("{sid}.jsonl"));
+    let mut out = String::new();
+    let mut parent: Option<String> = None;
+    let step = (turns / num_persisted.max(1)).max(1);
+    let mut persisted_idx = 0usize;
+
+    for t in 0..turns {
+        let u_id = format!("u-{t:04}");
+        let a_id = format!("a-{t:04}");
+        let u_entry = serde_json::json!({
+            "type": "user",
+            "uuid": u_id,
+            "parentUuid": parent,
+            "sessionId": sid,
+            "cwd": "/synthetic/find-bench",
+            "timestamp": format!("2026-10-08T00:{:02}:{:02}.000Z", (t / 60) % 60, t % 60),
+            "message": { "role": "user", "content": format!("User turn {t}: check logs for status") }
+        });
+        out.push_str(&u_entry.to_string());
+        out.push('\n');
+
+        let attach_persisted = persisted_idx < num_persisted && (t % step == 0 || t == turns - 1);
+        if attach_persisted {
+            let tool_id = format!("toolu_bench_{persisted_idx:03}");
+            let fname = format!("tool-out-{persisted_idx:03}.txt");
+            let tr_id = format!("tr-{t:04}");
+            let a_entry = serde_json::json!({
+                "type": "assistant",
+                "uuid": a_id,
+                "parentUuid": u_id,
+                "sessionId": sid,
+                "timestamp": format!("2026-10-08T00:{:02}:{:02}.200Z", (t / 60) % 60, t % 60),
+                "message": {
+                    "id": format!("msg-{t:04}"),
+                    "role": "assistant",
+                    "content": [
+                        { "type": "thinking", "thinking": format!("Inspecting output {persisted_idx}") },
+                        { "type": "tool_use", "id": tool_id, "name": "Bash", "input": { "command": format!("cat {fname}"), "meta": { "idx": persisted_idx, "tag": "bench_tag" } } },
+                        { "type": "text", "text": format!("Ran command for {fname}") }
+                    ]
+                }
+            });
+            let tr_entry = serde_json::json!({
+                "type": "user",
+                "uuid": tr_id,
+                "parentUuid": a_id,
+                "sessionId": sid,
+                "timestamp": format!("2026-10-08T00:{:02}:{:02}.500Z", (t / 60) % 60, t % 60),
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": tool_id,
+                        "content": format!("<persisted-output>\nOutput too large. Full output saved to: /tmp/tool-results/{fname}\nPreview:\npreview line {persisted_idx}\n</persisted-output>")
+                    }]
+                }
+            });
+            out.push_str(&a_entry.to_string());
+            out.push('\n');
+            out.push_str(&tr_entry.to_string());
+            out.push('\n');
+            parent = Some(tr_id);
+            persisted_idx += 1;
+        } else {
+            let a_entry = serde_json::json!({
+                "type": "assistant",
+                "uuid": a_id,
+                "parentUuid": u_id,
+                "sessionId": sid,
+                "timestamp": format!("2026-10-08T00:{:02}:{:02}.500Z", (t / 60) % 60, t % 60),
+                "message": {
+                    "id": format!("msg-{t:04}"),
+                    "role": "assistant",
+                    "content": [{ "type": "text", "text": format!("Assistant reply {t}: everything looks normal.") }]
+                }
+            });
+            out.push_str(&a_entry.to_string());
+            out.push('\n');
+            parent = Some(a_id);
+        }
+    }
+    fs::write(&jsonl_path, &out).unwrap();
+    (jsonl_path, persisted_paths)
+}
+
+#[test]
+fn find_in_session_caches_views_and_persisted_outputs_across_keystrokes_and_appends() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let sid = "11111111-2222-4333-8444-555555555555";
+    let file_bytes = 256 * 1024; // 256 KiB each, 1.5 MiB total
+    let (jsonl_path, persisted_paths) =
+        write_persisted_bench_session(root.path(), sid, 24, 6, file_bytes);
+
+    let engine = open_engine(root.path(), cache.path());
+    engine.scan_all(&|_| {}).unwrap();
+
+    let find = |q: &str| {
+        engine
+            .find_in_session(&FindRequest {
+                session_id: sid.to_owned(),
+                scope: TranscriptScope::Main,
+                branch_choices: Vec::new(),
+                include_hidden: false,
+                query: q.to_owned(),
+            })
+            .unwrap()
+    };
+
+    // Cold first query populates the searchable view and persisted output cache.
+    let r_cold = find("f");
+    assert!(r_cold.total >= 6);
+
+    // Warm incremental keystrokes must not re-read persisted files from disk.
+    let (_, warm_rchar) = measure_rchar(|| {
+        for q in ["fi", "fin", "fina", "final", "final_sentinel"] {
+            let r = find(q);
+            assert!(
+                r.total >= 6,
+                "query {q:?} should match all 6 persisted files"
+            );
+        }
+    });
+    if let Some(delta) = warm_rchar {
+        assert_eq!(
+            delta, 0,
+            "warm queries should read 0 bytes from disk (rchar delta={delta} bytes)"
+        );
+    }
+
+    // Live append invalidates the searchable view immediately while keeping unchanged persisted
+    // outputs cached (zero disk reads for the 6 x 256 KiB persisted files).
+    let last_uuid = "a-0023";
+    let appended = serde_json::json!({
+        "type": "user",
+        "uuid": "u-appended",
+        "parentUuid": last_uuid,
+        "sessionId": sid,
+        "cwd": "/synthetic/find-bench",
+        "timestamp": "2026-10-08T01:00:00.000Z",
+        "message": { "role": "user", "content": "LIVE_APPEND_UNIQUE_TOKEN" }
+    });
+    let mut f = OpenOptions::new().append(true).open(&jsonl_path).unwrap();
+    writeln!(f, "{appended}").unwrap();
+    drop(f);
+
+    let ((r_new, r_sentinel), append_rchar) =
+        measure_rchar(|| (find("live_append_unique_token"), find("final_sentinel")));
+    assert_eq!(r_new.total, 1);
+    assert_eq!(r_new.matches[0].node_id, "u-appended");
+    assert_eq!(r_sentinel.total, 6);
+    if let Some(delta) = append_rchar {
+        assert!(
+            delta < 16 * 1024,
+            "live-append refresh should reuse cached persisted outputs (rchar delta={delta} bytes)"
+        );
+    }
+
+    // Modifying a persisted file with the same byte size and bumped mtime_ns invalidates its cache entry.
+    let target = &persisted_paths[0];
+    let old_text = fs::read_to_string(target).unwrap();
+    let new_text = old_text.replacen("FINAL_SENTINEL", "REWRITTEN_MARK", 1);
+    assert_eq!(old_text.len(), new_text.len());
+    fs::write(target, &new_text).unwrap();
+    let file = OpenOptions::new().write(true).open(target).unwrap();
+    let future = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    file.set_modified(future).unwrap();
+    drop(file);
+
+    assert_eq!(find("final_sentinel").total, 5);
+    assert_eq!(find("rewritten_mark").total, 1);
+}
+
+#[test]
+fn find_in_session_persisted_cache_budget_and_oversized_fallback() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let sid = "22222222-3333-4444-8555-666666666666";
+    // 3 persisted files: 2 small (120 KiB each) + 1 oversized (400 KiB), cache budget = 300 KiB.
+    let (_, persisted_paths) = write_persisted_bench_session(root.path(), sid, 6, 3, 120 * 1024);
+    let oversized_text = format!("{}OVERSIZED_ONLY_MARKER\n", "p".repeat(400 * 1024));
+    fs::write(&persisted_paths[2], &oversized_text).unwrap();
+
+    let engine =
+        open_engine(root.path(), cache.path()).with_persisted_output_cache_bytes(300 * 1024);
+    engine.scan_all(&|_| {}).unwrap();
+
+    let find = |q: &str| {
+        engine
+            .find_in_session(&FindRequest {
+                session_id: sid.to_owned(),
+                scope: TranscriptScope::Main,
+                branch_choices: Vec::new(),
+                include_hidden: false,
+                query: q.to_owned(),
+            })
+            .unwrap()
+    };
+
+    // Oversized file is still searchable via direct read_capped fallback, and small files still match.
+    assert_eq!(find("oversized_only_marker").total, 1);
+    assert_eq!(find("final_sentinel").total, 2);
+}
+
+#[test]
+fn find_in_session_keys_by_scope_branch_and_hidden() {
+    let env = indexed(&["subagents", "branch"]);
+    let find_opts = |sid: &str, scope: TranscriptScope, include_hidden: bool, query: &str| {
+        env.engine
+            .find_in_session(&FindRequest {
+                session_id: sid.to_owned(),
+                scope,
+                branch_choices: Vec::new(),
+                include_hidden,
+                query: query.to_owned(),
+            })
+            .unwrap()
+    };
+    let t = env
+        .engine
+        .get_transcript(&TranscriptRequest {
+            session_id: ids::SUBAGENTS.to_owned(),
+            scope: TranscriptScope::Main,
+            branch_choices: Vec::new(),
+            include_hidden: false,
+        })
+        .unwrap();
+    let agent_id = t.subagents[0].agent_id.clone();
+
+    let main_res = find_opts(ids::SUBAGENTS, TranscriptScope::Main, false, "the");
+    let sub_res = find_opts(
+        ids::SUBAGENTS,
+        TranscriptScope::Subagent {
+            agent_id: agent_id.clone(),
+        },
+        false,
+        "the",
+    );
+    let hidden_res = find_opts(ids::SUBAGENTS, TranscriptScope::Main, true, "the");
+    // Repeat calls hit cache and must return identical results per key.
+    assert_eq!(
+        main_res,
+        find_opts(ids::SUBAGENTS, TranscriptScope::Main, false, "the")
+    );
+    assert_eq!(
+        sub_res,
+        find_opts(
+            ids::SUBAGENTS,
+            TranscriptScope::Subagent { agent_id },
+            false,
+            "the",
+        )
+    );
+    assert_eq!(
+        hidden_res,
+        find_opts(ids::SUBAGENTS, TranscriptScope::Main, true, "the")
+    );
+    assert_ne!(main_res, sub_res);
+}
+
+#[test]
+fn find_in_session_supports_worker_sessions_agy_codex_and_pi() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let agy_root = root.path().join("agy");
+    let codex_root = root.path().join("codex");
+    let pi_root = root.path().join("pi");
+    let haa_home = root.path().join("haa");
+
+    // Agy session
+    let agy_sid = "agy-find-test";
+    let agy_dir = agy_root
+        .join("brain")
+        .join(agy_sid)
+        .join(".system_generated")
+        .join("logs");
+    fs::create_dir_all(&agy_dir).unwrap();
+    fs::write(
+        agy_dir.join("transcript_full.jsonl"),
+        concat!(
+            r#"{"step_index":0,"type":"USER_INPUT","created_at":"2026-11-27T00:00:00Z","content":"<USER_REQUEST>AGY_UNIQUE_PROMPT</USER_REQUEST>"}"#,
+            "\n",
+            r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-27T00:00:01Z","content":"AGY_UNIQUE_REPLY"}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    // Codex session
+    let codex_sid = "019a1111-2222-7333-8444-555555555555";
+    let codex_dir = codex_root.join("sessions/2026/11/27");
+    fs::create_dir_all(&codex_dir).unwrap();
+    fs::write(
+        codex_dir.join(format!("rollout-2026-11-27T00-00-00-{codex_sid}.jsonl")),
+        concat!(
+            r#"{"timestamp":"2026-11-27T00:00:00Z","type":"session_meta","payload":{"id":"019a1111-2222-7333-8444-555555555555","cwd":"/tmp"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-27T00:00:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"CODEX_UNIQUE_PROMPT"}]}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-27T00:00:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"m1","content":[{"type":"Text","text":"CODEX_UNIQUE_REPLY"}],"phase":"final_answer"}}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    // Pi session
+    let pi_sid = "pi-find-test";
+    let pi_dir = pi_root.join("sessions/--tmp--");
+    fs::create_dir_all(&pi_dir).unwrap();
+    fs::write(
+        pi_dir.join(format!("2026-11-27T00-00-00-000Z_{pi_sid}.jsonl")),
+        concat!(
+            r#"{"type":"session","version":3,"id":"pi-find-test","timestamp":"2026-11-27T00:00:00Z","cwd":"/tmp"}"#,
+            "\n",
+            r#"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-11-27T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"PI_UNIQUE_PROMPT"}]}}"#,
+            "\n",
+            r#"{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-11-27T00:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"PI_UNIQUE_REPLY"}]}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let engine = Engine::open(EngineConfig {
+        data_root: root.path().join("claude"),
+        data_root_source: DataRootSource::Settings,
+        agy_root,
+        codex_root,
+        pi_root,
+        haa_home,
+        cache_dir: cache.path().to_path_buf(),
+    })
+    .unwrap();
+
+    for (sid, q) in [
+        (agy_sid, "agy_unique"),
+        (codex_sid, "codex_unique"),
+        (pi_sid, "pi_unique"),
+    ] {
+        let req = FindRequest {
+            session_id: sid.to_owned(),
+            scope: TranscriptScope::Main,
+            branch_choices: Vec::new(),
+            include_hidden: false,
+            query: q.to_owned(),
+        };
+        let first = engine.find_in_session(&req).unwrap();
+        let second = engine.find_in_session(&req).unwrap();
+        assert_eq!(first.total, 2, "worker {sid} should match prompt + reply");
+        assert_eq!(first, second);
+    }
+}
+
+/// Repeatable release benchmark: 400-turn session with 20 x 2 MiB (40 MiB) persisted outputs.
+/// Run with:
+/// `cargo test -p codeck-core --release --test search benchmark_find_in_session_400_turns_40mib -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn benchmark_find_in_session_400_turns_40mib() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let sid = "40000000-0000-4000-8000-000000000400";
+    let (jsonl_path, _) = write_persisted_bench_session(root.path(), sid, 400, 20, 2 * 1024 * 1024);
+
+    let engine = open_engine(root.path(), cache.path());
+    engine.scan_all(&|_| {}).unwrap();
+
+    // Warm the session assembly cache so the benchmark isolates find_in_session work.
+    let _ = engine
+        .get_transcript(&TranscriptRequest {
+            session_id: sid.to_owned(),
+            scope: TranscriptScope::Main,
+            branch_choices: Vec::new(),
+            include_hidden: false,
+        })
+        .unwrap();
+
+    let queries = ["f", "fi", "fin", "fina", "final", "final_sentinel"];
+    let make_req = |q: &str| FindRequest {
+        session_id: sid.to_owned(),
+        scope: TranscriptScope::Main,
+        branch_choices: Vec::new(),
+        include_hidden: false,
+        query: q.to_owned(),
+    };
+
+    // Uncached baseline using transcript::assemble::find::find directly.
+    let loaded = transcript::assemble::LoadedFile {
+        path: jsonl_path.clone(),
+        role: codeck_core::model::FileRole::Main,
+        agent_id: None,
+        records: transcript::parse::parse_bytes(&fs::read(&jsonl_path).unwrap(), 0).records,
+    };
+    let session_dir = jsonl_path.parent().unwrap().join(sid);
+    let assembled = transcript::assemble::assemble(
+        sid,
+        &session_dir,
+        vec![loaded],
+        transcript::assemble::SessionSidecar::default(),
+    );
+    let ((baseline_results, base_elapsed), base_rchar) = measure_rchar(|| {
+        let t_base = std::time::Instant::now();
+        let mut results = Vec::new();
+        for q in queries {
+            results.push(transcript::assemble::find::find(&assembled, &make_req(q), None).unwrap());
+        }
+        (results, t_base.elapsed())
+    });
+
+    // Cached Engine::find_in_session: cold first query + 5 warm queries.
+    let ((cold_res, cold_elapsed), cold_rchar) = measure_rchar(|| {
+        let t_cold = std::time::Instant::now();
+        let res = engine.find_in_session(&make_req(queries[0])).unwrap();
+        (res, t_cold.elapsed())
+    });
+    assert_eq!(cold_res, baseline_results[0]);
+
+    let (warm_elapsed, warm_rchar) = measure_rchar(|| {
+        let t_warm = std::time::Instant::now();
+        for (idx, q) in queries[1..].iter().enumerate() {
+            let res = engine.find_in_session(&make_req(q)).unwrap();
+            assert_eq!(res, baseline_results[idx + 1]);
+        }
+        t_warm.elapsed()
+    });
+
+    // Live-append refresh query (append turn 400 and search).
+    let appended = serde_json::json!({
+        "type": "user",
+        "uuid": "u-0400",
+        "parentUuid": "a-0399",
+        "sessionId": sid,
+        "cwd": "/synthetic/find-bench",
+        "timestamp": "2026-10-08T02:00:00.000Z",
+        "message": { "role": "user", "content": "Live append turn with FINAL_SENTINEL" }
+    });
+    let mut f = OpenOptions::new().append(true).open(&jsonl_path).unwrap();
+    writeln!(f, "{appended}").unwrap();
+    drop(f);
+
+    let ((append_res, append_elapsed), append_rchar) = measure_rchar(|| {
+        let t_append = std::time::Instant::now();
+        let res = engine.find_in_session(&make_req("final_sentinel")).unwrap();
+        (res, t_append.elapsed())
+    });
+    assert_eq!(append_res.total, baseline_results[5].total + 1);
+
+    let total_cached = cold_elapsed + warm_elapsed;
+    let avg_warm_ms = warm_elapsed.as_secs_f64() * 1000.0 / 5.0;
+    println!(
+        "UNCACHED (6 queries): total={:.2} ms ({:.2} ms/query), rchar={:.2} MiB",
+        base_elapsed.as_secs_f64() * 1000.0,
+        base_elapsed.as_secs_f64() * 1000.0 / 6.0,
+        base_rchar.unwrap_or(0) as f64 / (1024.0 * 1024.0),
+    );
+    println!(
+        "CACHED cold (1st query): {:.2} ms, rchar={:.2} MiB",
+        cold_elapsed.as_secs_f64() * 1000.0,
+        cold_rchar.unwrap_or(0) as f64 / (1024.0 * 1024.0),
+    );
+    println!(
+        "CACHED warm (5 queries): total={:.2} ms ({:.2} ms/query), rchar={} bytes",
+        warm_elapsed.as_secs_f64() * 1000.0,
+        avg_warm_ms,
+        warm_rchar.unwrap_or(0),
+    );
+    println!(
+        "CACHED total (6 queries): {:.2} ms ({:.2} ms/query)",
+        total_cached.as_secs_f64() * 1000.0,
+        total_cached.as_secs_f64() * 1000.0 / 6.0,
+    );
+    println!(
+        "LIVE APPEND refresh (1 query): {:.2} ms, rchar={} bytes",
+        append_elapsed.as_secs_f64() * 1000.0,
+        append_rchar.unwrap_or(0),
+    );
+
+    if let Some(wr) = warm_rchar {
+        assert_eq!(wr, 0, "warm queries should read 0 bytes from disk");
+    }
+    if let Some(cr) = cold_rchar {
+        assert!(
+            cr <= 41 * 1024 * 1024,
+            "cold query should read persisted files at most once (got {cr} bytes)"
+        );
+    }
+    assert!(
+        avg_warm_ms < 10.0,
+        "warm per-query latency should be < 10 ms (got {avg_warm_ms:.2} ms)"
+    );
+}
