@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use parking_lot::{Mutex, RwLock};
-use transcript::assemble::{self, LoadedFile};
+use transcript::assemble;
 use transcript::live;
 use transcript::pricing::PriceTable;
 
@@ -42,7 +42,7 @@ use crate::model::{
 use crate::paths::{index_db_path, prices_cache_path, projects_dir, sessions_dir};
 use crate::{diag, haa, search, stats, usage};
 use changes::Fingerprint;
-use session_cache::{CachedSession, FileState, Lru};
+use session_cache::{CachedAgent, CachedSession, Lru};
 use sync::SyncScope;
 
 /// Assembled Sessions kept for display.
@@ -92,8 +92,8 @@ pub struct Engine {
     live: Mutex<Option<Vec<LiveEntry>>>,
     /// Cached haa ownership metadata (`usage.jsonl` + `workers.json`).
     haa: Mutex<haa::HaaCache>,
-    sessions: Mutex<Lru<String, CachedSession>>,
-    agents: Mutex<Lru<(String, String), (FileState, LoadedFile)>>,
+    sessions: Mutex<Lru<String, Arc<CachedSession>>>,
+    agents: Mutex<Lru<(String, String), Arc<CachedAgent>>>,
     /// By request and revision.
     seen: Mutex<Lru<(TranscriptRequest, f64), Arc<Fingerprint>>>,
     /// Sidecar (size, mtime, session) seen by the last sync; `None` before the first one.
@@ -432,8 +432,8 @@ impl Engine {
         {
             let _g = self.sync_lock.lock();
             self.index.reset()?;
-            *self.sessions.lock() = Lru::new(SESSION_CACHE_CAP);
-            *self.agents.lock() = Lru::new(AGENT_CACHE_CAP);
+            self.sessions.lock().clear();
+            self.agents.lock().clear();
             *self.sidecar_state.lock() = None;
         }
         let mut cs = self.scan_all(p)?;

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use transcript::assemble::{self, SessionAggregates};
 
@@ -45,14 +46,14 @@ pub(super) struct SessionWork {
     pub(super) agents: Vec<AgentRow>,
     pub(super) subagent_count: u32,
     pub(super) main_set: Option<HashSet<String>>,
-    pub(super) cache: Option<CachedSession>,
+    pub(super) cache: Option<Arc<CachedSession>>,
     pub(super) bytes: u64,
 }
 
 /// Reads and parses a dirty session's files (no DB access; runs on the rayon pool).
 pub(super) fn compute_session(
     plan: SessionPlan,
-    cached: Option<CachedSession>,
+    cached: Option<Arc<CachedSession>>,
     keep: bool,
     need_main_set: bool,
 ) -> SessionWork {
@@ -91,7 +92,11 @@ pub(super) fn compute_session(
     sort_main(&mut main);
     // A reparse means some file was rewritten: never reuse its parse.
     let cached = cached.filter(|_| !plan.reparse);
-    let mut old = cached_files(cached.map(CachedSession::into_parts));
+    let mut old = cached_files(
+        cached
+            .and_then(|c| Arc::try_unwrap(c).ok())
+            .map(CachedSession::into_parts),
+    );
     let mut states = Vec::new();
     let mut loaded = Vec::new();
     for f in &main {
@@ -191,10 +196,10 @@ pub(super) fn compute_session(
         });
     }
     if keep && !loaded.is_empty() {
-        work.cache = Some(CachedSession {
+        work.cache = Some(Arc::new(CachedSession {
             states,
             body: Body::Files(loaded),
-        });
+        }));
     }
     work
 }

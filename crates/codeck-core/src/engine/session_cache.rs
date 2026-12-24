@@ -25,27 +25,47 @@ impl Engine {
     /// Reuses (and extends) a cached parse of the session, so live appends stay cheap.
     pub(super) fn main_set_of(&self, sid: &str) -> CoreResult<HashSet<String>> {
         let ctx = self.session_ctx(sid)?;
-        let cached = self.sessions.lock().take(&sid.to_owned());
-        let Some(c) = cached else {
-            let (_, files) = load_main(&ctx.main, None)?;
-            return Ok(assemble::tree::main_set(&assemble::build_skeleton(&files)));
-        };
-        if let Body::Assembled(a, _) = &c.body
-            && a.revision == ctx.revision
-        {
-            let set = assemble::tree::main_set(&a.skeleton);
-            self.sessions.lock().put(sid.to_owned(), c);
-            return Ok(set);
+        enum Lookup {
+            Miss,
+            Hit(Arc<CachedSession>),
+            Stale(Arc<CachedSession>, u64),
         }
-        let (states, files) = load_main(&ctx.main, Some(c.into_parts()))?;
+        let key = sid.to_owned();
+        let lookup = {
+            let mut cache = self.sessions.lock();
+            if let Some(c) = cache.get_cloned(&key) {
+                if c.assembled_revision() == Some(ctx.revision) {
+                    Lookup::Hit(c)
+                } else {
+                    drop(c);
+                    let old = cache.take(&key).expect("entry just found in session cache");
+                    Lookup::Stale(old, cache.epoch())
+                }
+            } else {
+                Lookup::Miss
+            }
+        };
+        let (old, epoch) = match lookup {
+            Lookup::Miss => {
+                let (_, files) = load_main(&ctx.main, None)?;
+                return Ok(assemble::tree::main_set(&assemble::build_skeleton(&files)));
+            }
+            Lookup::Hit(c) => {
+                if let Body::Assembled(a, _) = &c.body {
+                    return Ok(assemble::tree::main_set(&a.skeleton));
+                }
+                unreachable!("assembled_revision() == Some(_) implies Body::Assembled");
+            }
+            Lookup::Stale(old, epoch) => (old, epoch),
+        };
+        let prev = Arc::try_unwrap(old).ok().map(CachedSession::into_parts);
+        let (states, files) = load_main(&ctx.main, prev)?;
         let set = assemble::tree::main_set(&assemble::build_skeleton(&files));
-        self.sessions.lock().put(
-            sid.to_owned(),
-            CachedSession {
-                states,
-                body: Body::Files(files),
-            },
-        );
+        let entry = Arc::new(CachedSession {
+            states,
+            body: Body::Files(files),
+        });
+        self.sessions.lock().put_if_current(key, entry, epoch);
         Ok(set)
     }
 
@@ -278,23 +298,46 @@ impl Engine {
         f: impl FnOnce(&AssembledSession, Option<&LoadedFile>, &Arc<()>) -> CoreResult<T>,
     ) -> CoreResult<T> {
         let ctx = self.session_ctx(sid)?;
-        let cached = self.sessions.lock().take(&sid.to_owned());
-        let entry = match cached {
-            Some(c) if c.assembled_revision() == Some(ctx.revision) => c,
-            other => {
-                let (states, files) = load_main(&ctx.main, other.map(CachedSession::into_parts))?;
-                // Only Claude Code Sessions have a sidecar directory.
-                let sidecar = if ctx.main.iter().all(|f| f.source != FileSource::Claude) {
-                    SessionSidecar::default()
+        let key = sid.to_owned();
+        let entry = {
+            let (hit, stale, epoch) = {
+                let mut cache = self.sessions.lock();
+                if let Some(c) = cache.get_cloned(&key) {
+                    if c.assembled_revision() == Some(ctx.revision) {
+                        (Some(c), None, 0)
+                    } else {
+                        drop(c);
+                        let old = cache.take(&key);
+                        (None, old, cache.epoch())
+                    }
                 } else {
-                    self.build_sidecar(sid, &ctx.listing)?
-                };
-                let mut a = assemble::assemble(sid, &ctx.session_dir, files, sidecar);
-                a.inherited_dirs = ctx.inherited_dirs.clone();
-                a.revision = ctx.revision;
-                CachedSession {
-                    states,
-                    body: Body::Assembled(Box::new(a), Arc::new(())),
+                    (None, None, cache.epoch())
+                }
+            };
+            match hit {
+                Some(c) => c,
+                None => {
+                    let prev = stale
+                        .and_then(|c| Arc::try_unwrap(c).ok())
+                        .map(CachedSession::into_parts);
+                    let (states, files) = load_main(&ctx.main, prev)?;
+                    // Only Claude Code Sessions have a sidecar directory.
+                    let sidecar = if ctx.main.iter().all(|f| f.source != FileSource::Claude) {
+                        SessionSidecar::default()
+                    } else {
+                        self.build_sidecar(sid, &ctx.listing)?
+                    };
+                    let mut a = assemble::assemble(sid, &ctx.session_dir, files, sidecar);
+                    a.inherited_dirs = ctx.inherited_dirs.clone();
+                    a.revision = ctx.revision;
+                    let built = Arc::new(CachedSession {
+                        states,
+                        body: Body::Assembled(Box::new(a), Arc::new(())),
+                    });
+                    self.sessions
+                        .lock()
+                        .put_if_current(key, Arc::clone(&built), epoch);
+                    built
                 }
             }
         };
@@ -302,17 +345,10 @@ impl Engine {
             TranscriptScope::Main => None,
             TranscriptScope::Subagent { agent_id } => Some(self.load_agent(sid, agent_id, &ctx)?),
         };
-        let out = match &entry.body {
-            Body::Assembled(a, snapshot) => f(a, agent.as_ref().map(|(_, lf)| lf), snapshot),
+        match &entry.body {
+            Body::Assembled(a, snapshot) => f(a, agent.as_deref().map(|(_, lf)| lf), snapshot),
             Body::Files(_) => Err(CoreError::Internal("Session 缓存状态异常".into())),
-        };
-        if let (Some(a), TranscriptScope::Subagent { agent_id }) = (agent, scope) {
-            self.agents
-                .lock()
-                .put((sid.to_owned(), agent_id.clone()), a);
         }
-        self.sessions.lock().put(sid.to_owned(), entry);
-        out
     }
 
     fn load_agent(
@@ -320,7 +356,7 @@ impl Engine {
         sid: &str,
         agent_id: &str,
         ctx: &SessionCtx,
-    ) -> CoreResult<(FileState, LoadedFile)> {
+    ) -> CoreResult<Arc<(FileState, LoadedFile)>> {
         let Some(file) = ctx
             .listing
             .agent_files
@@ -330,8 +366,33 @@ impl Engine {
             return Err(CoreError::NotFound("该 Subagent".into()));
         };
         let key = (sid.to_owned(), agent_id.to_owned());
-        let cached = self.agents.lock().take(&key);
-        Ok(load_one(file, cached)?)
+        let (cached, mut epoch) = {
+            let mut cache = self.agents.lock();
+            (cache.get_cloned(&key), cache.epoch())
+        };
+        let prev = match cached {
+            Some(entry) => {
+                if file.source == FileSource::Claude
+                    && entry.0.matches(file)
+                    && file.size == entry.0.consumed
+                {
+                    return Ok(entry);
+                }
+                let taken = {
+                    let mut cache = self.agents.lock();
+                    epoch = cache.epoch();
+                    cache.take_if(&key, |v| Arc::ptr_eq(v, &entry))
+                };
+                drop(entry);
+                taken.and_then(|arc| Arc::try_unwrap(arc).ok())
+            }
+            None => None,
+        };
+        let loaded = Arc::new(load_one(file, prev)?);
+        self.agents
+            .lock()
+            .put_if_current(key, Arc::clone(&loaded), epoch);
+        Ok(loaded)
     }
 }
 
@@ -341,6 +402,7 @@ impl Engine {
 pub(super) struct Lru<K, V> {
     pub(super) cap: usize,
     pub(super) items: Vec<(K, V)>,
+    epoch: u64,
 }
 
 impl<K: PartialEq, V> Lru<K, V> {
@@ -348,7 +410,30 @@ impl<K: PartialEq, V> Lru<K, V> {
         Lru {
             cap,
             items: Vec::new(),
+            epoch: 0,
         }
+    }
+
+    pub(super) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub(super) fn bump_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.items.clear();
+        self.bump_epoch();
+    }
+
+    pub(super) fn get_cloned(&mut self, k: &K) -> Option<V>
+    where
+        V: Clone,
+    {
+        let i = self.items.iter().position(|(key, _)| key == k)?;
+        self.items[..=i].rotate_right(1);
+        Some(self.items[0].1.clone())
     }
 
     pub(super) fn take(&mut self, k: &K) -> Option<V> {
@@ -356,10 +441,34 @@ impl<K: PartialEq, V> Lru<K, V> {
         Some(self.items.remove(i).1)
     }
 
+    pub(super) fn take_if(&mut self, k: &K, pred: impl FnOnce(&V) -> bool) -> Option<V> {
+        let i = self.items.iter().position(|(key, _)| key == k)?;
+        if pred(&self.items[i].1) {
+            Some(self.items.remove(i).1)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn invalidate(&mut self, k: &K) -> Option<V> {
+        self.bump_epoch();
+        self.take(k)
+    }
+
     pub(super) fn put(&mut self, k: K, v: V) {
         self.items.retain(|(key, _)| *key != k);
         self.items.insert(0, (k, v));
         self.items.truncate(self.cap);
+    }
+
+    /// Inserts `(k, v)` only if no invalidation/clear occurred since `expected_epoch`
+    /// and no newer entry for `k` was inserted in the meantime.
+    pub(super) fn put_if_current(&mut self, k: K, v: V, expected_epoch: u64) -> bool {
+        if self.epoch != expected_epoch || self.items.iter().any(|(key, _)| key == &k) {
+            return false;
+        }
+        self.put(k, v);
+        true
     }
 
     /// Keeps `v` only if there is room: it evicts nothing (a sync warming the cache with the
@@ -371,6 +480,9 @@ impl<K: PartialEq, V> Lru<K, V> {
         }
     }
 }
+
+/// Parsed subagent file cached alongside its incremental read state.
+pub(super) type CachedAgent = (FileState, LoadedFile);
 
 /// Parse state of one cached file (extended in place while a Claude Code file only grows).
 #[derive(Clone, Debug)]
@@ -681,6 +793,283 @@ mod tests {
         assert_eq!(l.take(&3), None);
         assert_eq!(l.take(&2), Some("b"));
         assert_eq!(l.take(&1), Some("a"));
+    }
+
+    #[test]
+    fn lru_get_cloned_promotes_without_removing() {
+        let mut l = Lru::new(3);
+        let a = Arc::new("a");
+        let b = Arc::new("b");
+        let c = Arc::new("c");
+        l.put(1, Arc::clone(&a));
+        l.put(2, Arc::clone(&b));
+        l.put(3, Arc::clone(&c));
+        // Order is now [3, 2, 1]. Promoting 1 moves it to index 0: [1, 3, 2].
+        let got = l.get_cloned(&1).unwrap();
+        assert!(Arc::ptr_eq(&got, &a));
+        let keys: Vec<i32> = l.items.iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, vec![1, 3, 2]);
+        // Subsequent get_cloned still finds it.
+        let got2 = l.get_cloned(&1).unwrap();
+        assert!(Arc::ptr_eq(&got2, &a));
+        // Inserting a 4th item evicts the least-recently-used key (2), keeping 1 and 3.
+        l.put(4, Arc::new("d"));
+        let keys: Vec<i32> = l.items.iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, vec![4, 1, 3]);
+    }
+
+    #[test]
+    fn lru_put_if_current_guards_against_stale_writes_and_clears() {
+        let mut l = Lru::new(4);
+        let e0 = l.epoch();
+        assert!(l.put_if_current("s1", "v1", e0));
+        // A slower rebuild with the same epoch must not overwrite the newer entry for "s1".
+        assert!(!l.put_if_current("s1", "stale", e0));
+        assert_eq!(l.get_cloned(&"s1"), Some("v1"));
+
+        // Invalidating bumps epoch and prevents reinsertion of a removed key.
+        let e1 = l.epoch();
+        assert_eq!(l.invalidate(&"s1"), Some("v1"));
+        assert!(!l.put_if_current("s1", "reinserted", e1));
+        assert_eq!(l.get_cloned(&"s1"), None);
+
+        // Clearing (Engine::rebuild) bumps epoch and prevents stale reinsertion.
+        let e2 = l.epoch();
+        l.clear();
+        assert!(!l.put_if_current("s2", "pre-rebuild", e2));
+        assert!(l.items.is_empty());
+    }
+
+    fn make_test_engine(data_root: PathBuf, cache_dir: PathBuf) -> Engine {
+        Engine::open(crate::engine::EngineConfig {
+            data_root,
+            data_root_source: crate::model::DataRootSource::Settings,
+            agy_root: cache_dir.join("__agy"),
+            codex_root: cache_dir.join("__haa").join("__codex"),
+            pi_root: cache_dir.join("__haa").join("__pi"),
+            haa_home: cache_dir.join("__haa"),
+            cache_dir,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn concurrent_session_reads_share_snapshot_without_reparse() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/subagents");
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Arc::new(make_test_engine(root, tmp.path().to_path_buf()));
+        engine.scan_all(&|_| {}).unwrap();
+        let sid = engine
+            .list_sessions(&crate::model::SessionQuery::default())
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("fixture has at least one session")
+            .id;
+
+        // Warm the session cache and capture its assembly snapshot identity.
+        let warm_snap = engine
+            .with_session_snapshot(&sid, &TranscriptScope::Main, |_, _, snap| {
+                Ok(Arc::clone(snap))
+            })
+            .unwrap();
+
+        // Overlap 4 concurrent readers inside the callback via a barrier.
+        // If Lru::take checkout returned, concurrent readers would miss the cache and
+        // reassemble with a distinct Arc<()> snapshot pointer.
+        let threads = 4;
+        let barrier = Arc::new(std::sync::Barrier::new(threads));
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let engine = Arc::clone(&engine);
+                let sid = sid.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    engine
+                        .with_session_snapshot(&sid, &TranscriptScope::Main, |_, _, snap| {
+                            barrier.wait();
+                            Ok(Arc::clone(snap))
+                        })
+                        .unwrap()
+                })
+            })
+            .collect();
+
+        for h in handles {
+            let snap = h.join().unwrap();
+            assert!(
+                Arc::ptr_eq(&snap, &warm_snap),
+                "concurrent reader reassembled instead of sharing cached Arc snapshot"
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_subagent_reads_share_cached_agent_without_reparse() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/subagents");
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Arc::new(make_test_engine(root, tmp.path().to_path_buf()));
+        engine.scan_all(&|_| {}).unwrap();
+        let sessions = engine
+            .list_sessions(&crate::model::SessionQuery::default())
+            .unwrap();
+        let (sid, agent_id) = sessions
+            .into_iter()
+            .find_map(|s| {
+                let ctx = engine.session_ctx(&s.id).ok()?;
+                ctx.listing
+                    .agent_files
+                    .iter()
+                    .find_map(|f| f.agent_id.clone())
+                    .map(|aid| (s.id, aid))
+            })
+            .expect("subagents fixture has a session with a subagent");
+        let scope = TranscriptScope::Subagent {
+            agent_id: agent_id.clone(),
+        };
+
+        let (warm_snap, warm_agent_ptr) = engine
+            .with_session_snapshot(&sid, &scope, |_, agent, snap| {
+                let ptr = agent.expect("subagent loaded") as *const LoadedFile as usize;
+                Ok((Arc::clone(snap), ptr))
+            })
+            .unwrap();
+
+        let threads = 4;
+        let barrier = Arc::new(std::sync::Barrier::new(threads));
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                let engine = Arc::clone(&engine);
+                let sid = sid.clone();
+                let scope = scope.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    engine
+                        .with_session_snapshot(&sid, &scope, |_, agent, snap| {
+                            barrier.wait();
+                            let ptr = agent.expect("subagent loaded") as *const LoadedFile as usize;
+                            Ok((Arc::clone(snap), ptr))
+                        })
+                        .unwrap()
+                })
+            })
+            .collect();
+
+        for h in handles {
+            let (snap, ptr) = h.join().unwrap();
+            assert!(Arc::ptr_eq(&snap, &warm_snap));
+            assert_eq!(
+                ptr, warm_agent_ptr,
+                "concurrent subagent reader reparsed instead of sharing cached Arc"
+            );
+        }
+    }
+
+    #[test]
+    fn append_sync_invalidation_and_rebuild_preserve_staleness_semantics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_root = tmp.path().join("data");
+        let cache_dir = tmp.path().join("cache");
+        let proj = data_root.join("projects").join("-tmp-demo");
+        std::fs::create_dir_all(&proj).unwrap();
+        let sid = "11111111-1111-4111-8111-111111111111";
+        let main_path = proj.join(format!("{sid}.jsonl"));
+
+        let line1 = format!(
+            r#"{{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"{sid}","timestamp":"2026-01-01T00:00:00Z","cwd":"/tmp/demo","message":{{"role":"user","content":"hello"}}}}"#
+        );
+        let line2 = format!(
+            r#"{{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"{sid}","timestamp":"2026-01-01T00:00:01Z","message":{{"id":"m1","role":"assistant","model":"claude-sonnet-4-5","content":[{{"type":"text","text":"world"}}],"usage":{{"input_tokens":10,"output_tokens":5}}}}}}"#
+        );
+        let line3 = format!(
+            r#"{{"type":"user","uuid":"u2","parentUuid":"a1","sessionId":"{sid}","timestamp":"2026-01-01T00:00:02Z","cwd":"/tmp/demo","message":{{"role":"user","content":"follow up"}}}}"#
+        );
+        std::fs::write(&main_path, format!("{line1}\n")).unwrap();
+
+        let engine = Arc::new(make_test_engine(data_root, cache_dir));
+        engine.scan_all(&|_| {}).unwrap();
+
+        // 1. Warm cache.
+        let (snap1, count1) = engine
+            .with_session_snapshot(sid, &TranscriptScope::Main, |s, _, snap| {
+                Ok((Arc::clone(snap), s.main_files[0].records.len()))
+            })
+            .unwrap();
+        assert_eq!(count1, 1);
+
+        // 2. Unshared append extends incrementally and produces a fresh snapshot Arc<()>.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&main_path)
+                .unwrap();
+            writeln!(f, "{line2}").unwrap();
+        }
+        let (snap2, count2) = engine
+            .with_session_snapshot(sid, &TranscriptScope::Main, |s, _, snap| {
+                Ok((Arc::clone(snap), s.main_files[0].records.len()))
+            })
+            .unwrap();
+        assert_eq!(count2, 2);
+        assert!(!Arc::ptr_eq(&snap1, &snap2));
+
+        // 3. Shared append while another reader still holds snap2 falls back to fresh load cleanly.
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let reader_handle = {
+            let engine = Arc::clone(&engine);
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            std::thread::spawn(move || {
+                engine
+                    .with_session_snapshot(sid, &TranscriptScope::Main, |s, _, snap| {
+                        entered.wait();
+                        release.wait();
+                        Ok((Arc::clone(snap), s.main_files[0].records.len()))
+                    })
+                    .unwrap()
+            })
+        };
+        entered.wait();
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&main_path)
+                .unwrap();
+            writeln!(f, "{line3}").unwrap();
+        }
+        let (snap3, count3) = engine
+            .with_session_snapshot(sid, &TranscriptScope::Main, |s, _, snap| {
+                Ok((Arc::clone(snap), s.main_files[0].records.len()))
+            })
+            .unwrap();
+        release.wait();
+        let (held_snap, held_count) = reader_handle.join().unwrap();
+        assert!(Arc::ptr_eq(&held_snap, &snap2));
+        assert_eq!(held_count, 2);
+        assert_eq!(count3, 3);
+        assert!(!Arc::ptr_eq(&snap2, &snap3));
+
+        // 4. sync invalidation replaces Body::Assembled with Body::Files, forcing a new snapshot.
+        engine.apply_changes(&[main_path]).unwrap();
+        let snap4 = engine
+            .with_session_snapshot(sid, &TranscriptScope::Main, |_, _, snap| {
+                Ok(Arc::clone(snap))
+            })
+            .unwrap();
+        assert!(!Arc::ptr_eq(&snap3, &snap4));
+
+        // 5. Engine::rebuild clears both caches cleanly and produces a fresh snapshot afterwards.
+        engine.rebuild(&|_| {}).unwrap();
+        assert!(engine.agents.lock().items.is_empty());
+        let snap5 = engine
+            .with_session_snapshot(sid, &TranscriptScope::Main, |_, _, snap| {
+                Ok(Arc::clone(snap))
+            })
+            .unwrap();
+        assert!(!Arc::ptr_eq(&snap4, &snap5));
     }
 
     #[test]

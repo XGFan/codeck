@@ -6,6 +6,7 @@ mod plan;
 mod write;
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rayon::prelude::*;
@@ -177,7 +178,7 @@ impl Engine {
                     writer::delete_file(&tx, row.id)?;
                 }
                 for sid in &removed {
-                    self.sessions.lock().take(sid);
+                    self.sessions.lock().invalidate(sid);
                     if session_exists(&tx, sid)?.is_some() {
                         cs.removed.push(sid.clone());
                         cs.projects_changed = true;
@@ -189,12 +190,12 @@ impl Engine {
                 Ok(())
             })?;
             for batch in batches(plans) {
-                let jobs: Vec<(SessionPlan, Option<CachedSession>, bool)> = {
+                let jobs: Vec<(SessionPlan, Option<Arc<CachedSession>>, bool)> = {
                     let mut cache = self.sessions.lock();
                     batch
                         .into_iter()
                         .map(|plan| {
-                            let cached = cache.take(&plan.sid);
+                            let cached = cache.invalidate(&plan.sid);
                             let keep = keep_cache || cached.is_some();
                             (plan, cached, keep)
                         })
@@ -227,9 +228,17 @@ impl Engine {
                     let mut cache = self.sessions.lock();
                     for w in works {
                         match w.cache {
-                            Some(c) if was_cached.contains(&w.sid) => cache.put(w.sid, c),
-                            Some(c) => cache.put_cold(w.sid, c),
-                            None => {}
+                            Some(c) if was_cached.contains(&w.sid) => {
+                                cache.bump_epoch();
+                                cache.put(w.sid, c);
+                            }
+                            Some(c) => {
+                                cache.bump_epoch();
+                                cache.put_cold(w.sid, c);
+                            }
+                            None => {
+                                cache.invalidate(&w.sid);
+                            }
                         }
                     }
                 }
