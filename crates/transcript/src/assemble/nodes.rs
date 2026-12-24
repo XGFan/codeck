@@ -633,8 +633,10 @@ const ENVELOPE_KEYS: &[&str] = &[
 ];
 
 /// ≤ 1 KB preview of a system entry: its `content` string, else its non-envelope fields as JSON.
+/// A refusal without a fallback model has empty content: the explanation the API gave.
 fn system_text(ctx: &RenderCtx<'_>, i: usize, e: &RawEntry) -> String {
-    if let Some(t) = decode_str(e.content.as_deref()) {
+    let refusal = e.subtype.as_deref() == Some("model_refusal_no_fallback");
+    if let Some(t) = decode_str(e.content.as_deref()).filter(|t| !refusal || !t.is_empty()) {
         return cap_text(&t, PREVIEW_BYTES, usize::MAX).0;
     }
     let (path, offset) = ctx.skeleton.location(ctx.files, i);
@@ -644,6 +646,10 @@ fn system_text(ctx: &RenderCtx<'_>, i: usize, e: &RawEntry) -> String {
     let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&line) else {
         return String::new();
     };
+    if refusal {
+        let why = map.get("apiRefusalExplanation").and_then(Value::as_str);
+        return cap_text(why.unwrap_or_default(), PREVIEW_BYTES, usize::MAX).0;
+    }
     for k in ENVELOPE_KEYS {
         map.remove(*k);
     }

@@ -320,6 +320,8 @@ const KNOWN_ORIGIN_KINDS: &[&str] = &[
     "coordinator",
     "peer",
     "plugin",
+    // Claude Code going on by itself once a usage limit has reset; meta, not shown.
+    "auto-continuation",
 ];
 
 /// Why a `user` entry looks machine-made although it would show as typed by the user, or is

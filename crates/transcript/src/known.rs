@@ -35,6 +35,15 @@ pub const ENTRY_TYPES: &[&str] = &[
     "api-request",
     "api-request-blob",
     "api-request-shape",
+    // 2.1.327+: bookkeeping about requests and calls (where data went, which provider answered, that
+    // a call had started, which Session a compaction or copy came from); nothing to show.
+    "api-request-route",
+    "call-started",
+    "data-flow-records",
+    "data-flow-incomplete",
+    "derived-from",
+    // The folder of the mods being developed in the Session.
+    "dev-mods",
     // Code Mode (2.1.32x): whether the Session runs in it; nothing to show.
     "repl-mode",
 ];
@@ -53,6 +62,7 @@ pub const BLOCK_TYPES: &[&str] = &[
     "document",
     "fallback",
     "tool_addition",
+    "tool_removal",
 ];
 
 /// `subtype` values of `system` entries.
@@ -68,6 +78,7 @@ pub const SYSTEM_SUBTYPES: &[&str] = &[
     "api_error",
     "informational",
     "model_refusal_fallback",
+    "model_refusal_no_fallback",
     "model_consent_fallback",
     "bridge_status",
 ];
@@ -111,6 +122,7 @@ pub const TOOLS: &[&str] = &[
     "ScheduleWakeup",
     "CronCreate",
     "CronDelete",
+    "CronList",
     "TeamCreate",
     "TeamDelete",
     "EnterPlanMode",

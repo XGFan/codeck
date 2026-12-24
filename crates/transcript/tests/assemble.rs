@@ -1425,6 +1425,37 @@ fn input_queued_while_claude_was_busy_shows_as_user_messages() {
     assert_eq!(a.message_count, 5, "3 human prompts + 2 assistant messages");
 }
 
+/// A refusal with no fallback model (2.1.326+) is recorded with empty content: the API's explanation
+/// shows instead of nothing.
+#[test]
+fn a_refusal_without_a_fallback_shows_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("sid.jsonl");
+    fs::write(
+        &path,
+        concat!(
+            r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"go"}}"#,
+            "\n",
+            r#"{"type":"system","subtype":"model_refusal_no_fallback","uuid":"s1","parentUuid":"u1","level":"warning","content":"","originalModel":"claude-opus-4-8","apiRefusalCategory":"cyber","apiRefusalExplanation":"This request triggered safeguards."}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    let s = assemble(
+        "sid",
+        tmp.path(),
+        vec![load(&path, FileRole::Main, None)],
+        SessionSidecar::default(),
+    );
+    let t = main_t(&s, false);
+    let node = t.nodes.iter().find(|n| n.id == "s1").expect("visible");
+    assert!(
+        matches!(&node.body, NodeBody::System { text, .. } if text == "This request triggered safeguards."),
+        "{:?}",
+        node.body
+    );
+}
+
 #[test]
 fn local_commands_recorded_as_system_entries_show_as_commands() {
     let f = from_lines(&[
