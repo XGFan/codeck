@@ -1,0 +1,39 @@
+{
+  "id": "15358ca26e5bb551",
+  "kind": "choice",
+  "title": "Resume this conversation?",
+  "options": [
+    {
+      "number": 1,
+      "label": "Resume",
+      "meaning": "allow",
+      "description": "继续这段对话（要重新读一遍历史）"
+    },
+    {
+      "number": 2,
+      "label": "Start a new conversation",
+      "meaning": "other",
+      "description": "开始新对话，不带这段历史"
+    }
+  ],
+  "claude_version": "2.1.351",
+  "screen": [
+    "",
+    "❯ hello",
+    "",
+    "⏺ ok",
+    "",
+    "✻ Worked for 2s · done 5:14 AM",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  Resume this conversation?",
+    "",
+    "  This conversation has been inactive for 6h 52m and is 582.3k tokens long. Resuming it will use about 8% of your",
+    "  5-hour usage limit.",
+    "",
+    "  ❯ 1. Resume",
+    "    2. Start a new conversation  Claude can look this one up if you refer to it later",
+    "",
+    "  enter to confirm · esc to resume"
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "id": "467c50f37a06be37",
+  "kind": "choice",
+  "title": "Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.",
+  "options": [
+    {
+      "number": 1,
+      "label": "Resume from summary",
+      "meaning": "allow",
+      "description": "先压缩成摘要再继续，用量较少"
+    },
+    {
+      "number": 2,
+      "label": "Resume full session as-is",
+      "meaning": "other",
+      "description": "带着完整历史继续，用量较多"
+    },
+    {
+      "number": 3,
+      "label": "Don't ask again",
+      "meaning": "other",
+      "description": "以后不再问"
+    }
+  ],
+  "claude_version": "2.1.346",
+  "screen": [
+    "",
+    "❯ hello",
+    "",
+    "⏺ ok",
+    "",
+    "✻ Worked for 2s · done Sunday 10:22 AM",
+    "",
+    "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+    "  This session is 1d 7h old and 555.7k tokens.",
+    "",
+    "  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.",
+    "",
+    "  ❯ 1. Resume from summary (instant, recommended)",
+    "    2. Resume full session as-is",
+    "    3. Don't ask again",
+    "",
+    "  enter to confirm · esc to cancel"
+  ]
+}
