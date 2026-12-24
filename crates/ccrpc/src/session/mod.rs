@@ -115,8 +115,22 @@ pub const WORK_SIZE: (u16, u16) = (120, 40);
 /// After switching to [`WORK_SIZE`], screens are not taken for anything until Claude Code has had
 /// this long to redraw.
 const GROW_SETTLE: Duration = Duration::from_millis(800);
-/// Claude Code versions the built-in layouts were probed on.
-pub const TESTED_CLAUDE_VERSIONS: &[&str] = &["2.1.316", "2.1.317", "2.1.329"];
+/// The oldest and newest Claude Code the built-in layouts and the end-to-end tests passed on. What
+/// a version in between showed is still recognized (older wordings are kept). The newest is raised
+/// at the end of an adaptation: docs/adapt-claude.md.
+pub const TESTED_CLAUDE_VERSIONS: (&str, &str) = ("2.1.316", "2.1.357");
+
+/// Whether `version` is within [`TESTED_CLAUDE_VERSIONS`].
+pub fn tested_claude(version: &str) -> bool {
+    let (oldest, newest) = TESTED_CLAUDE_VERSIONS;
+    let v = version_parts(version);
+    v.len() == 3 && v >= version_parts(oldest) && v <= version_parts(newest)
+}
+
+/// `2.1.357` as numbers; what follows a part that is not one is left out.
+fn version_parts(version: &str) -> Vec<u32> {
+    version.split('.').map_while(|p| p.parse().ok()).collect()
+}
 /// At most this many analyses an hour.
 const MAX_ANALYSES_PER_HOUR: usize = 10;
 
@@ -1647,7 +1661,7 @@ impl Engine {
         );
         let mut warnings = Vec::new();
         if let Some(ver) = &version
-            && !TESTED_CLAUDE_VERSIONS.contains(&ver.as_str())
+            && !tested_claude(ver)
         {
             warnings.push(format!(
                 "Claude Code {ver} 不是实测过的版本，认不出的界面会交给分析器或报 unrecognized"
@@ -2096,6 +2110,18 @@ fn in_queue(item: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_counts_as_tested_within_the_range() {
+        let (oldest, newest) = TESTED_CLAUDE_VERSIONS;
+        assert!(tested_claude(oldest) && tested_claude(newest));
+        assert!(tested_claude("2.1.330"));
+        for v in [
+            "2.1.99", "2.1.9999", "2.2.0", "1.9.330", "2.1", "garbage", "",
+        ] {
+            assert!(!tested_claude(v), "{v}");
+        }
+    }
 
     /// The fields `get_state` and `ready` share.
     const SNAPSHOT_FIELDS: &[&str] = &[

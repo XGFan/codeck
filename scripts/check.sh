@@ -209,6 +209,9 @@ for g in $todo; do
       step "ccrpc mock e2e" env CODECK_SLASH_MENU_OUT="$menu" cargo test -p ccrpc --test e2e mock_ -- --ignored --test-threads=6
       # The terminal commands of the installed claude against what CoDeck knows (codeck-core's slash.rs).
       step "斜杠命令漂移" env CODECK_SLASH_MENU="$menu" cargo test -p codeck-host --lib slash_drift -- --ignored
+      # Passing here is not all of an adaptation: what real use ran into is in the logs.
+      tested=$(sed -n 's/.*TESTED_CLAUDE_VERSIONS: .*"\(.*\)");$/\1/p' crates/ccrpc/src/session/mod.rs)
+      [ "${claude%% *}" = "$tested" ] || echo "$me: 本机 claude ${claude%% *} 通过了端到端，实测版本还是 $tested：按 docs/adapt-claude.md 适配。"
       ;;
     web)
       step "Prettier" pnpm format:check

@@ -35,11 +35,7 @@ const TYPING: &str = "这道题正在输入自定义答案";
 /// 2.1.339 took it away. An unknown version does not (pressing it fails only after the hook is
 /// let go and the answers given so far are entered).
 pub(super) fn offers_chat(version: Option<&str>) -> bool {
-    let v: Vec<u32> = version
-        .unwrap_or_default()
-        .split('.')
-        .map_while(|p| p.parse().ok())
-        .collect();
+    let v = super::version_parts(version.unwrap_or_default());
     v.len() >= 3 && (v[0], v[1], v[2]) < (2, 1, 339)
 }
 

@@ -3,6 +3,7 @@
 CoDeck：搜索、阅读并 Connect 本机 Claude Code Session 的 macOS 应用（`desktop` 外壳、`crates/*` 后端、`web` 前端），附 iPhone App（`ios`）与命令行。
 
 - 改完跑 `scripts/check.sh`，它按改动跑格式、lint、测试与 E2E；改了 IPC 类型或命令表先 `pnpm bindings`。
+- 适配新版 claude 按 `docs/adapt-claude.md` 做：先用 `scripts/claude-compat.py` 从本机日志取证。
 - E2E 跑在 mock 上（`web/src/mocks`），改 IPC 要同步它；启动、后台调度、设置另要 `pnpm tauri dev` 实测。
 - 本机数据只读：`~/.claude`、`~/.codex`、`~/.pi/agent`、`~/.gemini/antigravity-cli`、`~/.haa`。不提交未脱敏的真实 Session，fixture 用 `crates/codeck-core/examples/sanitize.rs` 生成。
 - 测试不碰用户正在跑的 clay Session：ccrpc 的试验用独立的 `TOH_STATE_DIR`、`CLAUDE_CONFIG_DIR`、`CCRPC_STATE_DIR`。

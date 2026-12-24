@@ -2,6 +2,7 @@
 2048 CLAUDE.md
 3072 README.md
 10240 docs/decisions.md
+4096 docs/adapt-claude.md
 4096 docs/usage.md
 4096 docs/iphone.md
 6144 docs/TODO.md

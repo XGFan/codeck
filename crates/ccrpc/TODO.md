@@ -60,6 +60,7 @@ GUI 原是另起的 Tauri 应用 cc-gui，已并入 CoDeck 的 Connect 功能：
 
 ## 已知限制
 
+- 登录过期时启动的 claude 一直没有进程文件，`/login` 成功后也没有，ccrpc 停在 `starting`，只能关掉重开（2.1.354，2026-12-22 真实使用 1 次，日志 `2026-12-22/m973ee478bf96-215039`；没登录过的沙箱里进程文件照常出现，没复现）
 - `prompt` / `steer` 写入前照常清空输入框：人在 TUI 里写了没发的内容会被清掉（GUI 为主、TUI 里少写草稿，先不处理）
 - 调成工作尺寸后不调回去：人在窄屏上看着时，那一端按 120×40 错排，直到它的 Client 抢回尺寸；已按过键的命令读不懂屏幕时只调尺寸、报错，要调用方再发一次
 - 第一次查找 transcript 时偶发的文件系统错误会让已有 transcript 之后按实时读，重放历史 block
@@ -79,4 +80,4 @@ GUI 原是另起的 Tauri 应用 cc-gui，已并入 CoDeck 的 Connect 功能：
 
 ## 维护
 
-- Claude Code 升级后重跑端到端；识别失败时用 `ccrpc debug screen` 拍新布局存进 fixture，更新 recognize.rs 与 probes.md 的版本
+- Claude Code 升级后按 [docs/adapt-claude.md](../../docs/adapt-claude.md) 适配；拍新布局用 `ccrpc debug screen`

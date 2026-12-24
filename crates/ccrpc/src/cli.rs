@@ -349,15 +349,15 @@ fn cmd_doctor(roots: &Roots) -> Result<()> {
                 .next()
                 .unwrap_or_default()
                 .to_string();
-            if crate::session::TESTED_CLAUDE_VERSIONS.contains(&ver.as_str()) {
+            let (oldest, newest) = crate::session::TESTED_CLAUDE_VERSIONS;
+            if crate::session::tested_claude(&ver) {
                 line("ok", "claude", out);
             } else {
                 line(
                     "warn",
                     "claude",
                     format!(
-                        "{out}：不是实测过的版本（{}），内置布局可能认不出",
-                        crate::session::TESTED_CLAUDE_VERSIONS.join(", ")
+                        "{out}：不在实测过的版本（{oldest} 到 {newest}）内，内置布局可能认不出"
                     ),
                 );
             }
