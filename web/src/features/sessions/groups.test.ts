@@ -3,6 +3,7 @@ import type { ProjectSummary, SessionSummary } from "@/ipc/bindings";
 import {
   buildSidebar,
   fitRows,
+  liveRoom,
   flatten,
   groupKey,
   moveEntry,
@@ -208,6 +209,16 @@ describe("fitRows with the user's Recent rows", () => {
     expect(recentRoom(600, 2)).toBe(Math.floor((600 - 90 - 36 - 154) / 28));
     expect(fitRows(600, 2, 1800, true, 30)).toEqual({ live: 2, recent: recentRoom(600, 2) });
     expect(recentRoom(100, 5)).toBe(1);
+  });
+});
+
+describe("fitRows with the user's Live rows", () => {
+  it("shows up to the dragged count; Live takes Recent's room down to one row, never the Project list's", () => {
+    expect(fitRows(900, 9, 1800, true, 6, 8)).toEqual({ live: 8, recent: 6 });
+    expect(fitRows(900, 3, 1800, true, 6, 8)).toEqual({ live: 3, recent: 6 });
+    // 600 - Recent at one row (36 + 28) - Live chrome 34 - the Project list's 154 leave 348 px: 12 rows.
+    expect(liveRoom(600, 1800, true)).toBe(12);
+    expect(fitRows(600, 30, 1800, true, 6, 30)).toEqual({ live: 12, recent: 1 });
   });
 });
 

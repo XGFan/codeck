@@ -238,6 +238,42 @@ test("侧栏宽度：拖动右边缘调节（240–440），重启后保持，�
   expect(await width()).toBe(320);
 });
 
+test("Live 高度：拖动下边缘按整行调节，最多到全部显示，重启后保持；只调小时才记小的", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  const live = page.getByTestId("live");
+  const rows = async () => Math.round(((await live.boundingBox())!.height - 34) / 28);
+  const handle = page.getByTestId("live-resize");
+  const drag = async (dy: number) => {
+    const h = (await handle.boundingBox())!;
+    await page.mouse.move(h.x + 100, h.y + h.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(h.x + 100, h.y + h.height / 2 + dy, { steps: 4 });
+    await page.mouse.up();
+  };
+  await expect(page.getByTestId("live-row")).toHaveCount(3);
+  // All three show already: dragged further, the limit is still five.
+  await drag(200);
+  expect(await rows()).toBe(3);
+  const id = await page.getByTestId("recent-row").first().getAttribute("data-session-id");
+  await page.evaluate(
+    (sid) => window.__cvMock!.setLive(sid!, { status: "idle", rawStatus: "idle", waitingFor: null, pid: 4711 }),
+    id,
+  );
+  await expect(page.getByTestId("live-row")).toHaveCount(4);
+  expect(await rows()).toBe(4);
+
+  await drag(-56);
+  expect(await rows()).toBe(2);
+  await handle.focus();
+  await page.keyboard.press("ArrowDown");
+  expect(await rows()).toBe(3);
+  await page.keyboard.press("ArrowUp");
+  await page.reload();
+  await expect(page.getByTestId("live-row")).toHaveCount(3);
+  expect(await rows()).toBe(2);
+});
+
 test("Recent 高度：拖动上边缘按整行调节，最少 1 行，重启后保持", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");

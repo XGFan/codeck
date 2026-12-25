@@ -28,6 +28,7 @@ import {
   FIRST_ROWS,
   isOpen,
   LIVE_CHROME,
+  liveRoom,
   MORE_ROWS,
   moveEntry,
   RECENT_CHROME,
@@ -174,13 +175,16 @@ export function SidebarColumn({ data, middle }: { data: SidebarData; middle?: (s
   const recentOpen = isOpen(expanded, RECENT_KEY);
   const recentRows = useUi((s) => s.recentRows);
   const setRecentRows = useUi((s) => s.setRecentRows);
+  const liveRows = useUi((s) => s.liveRows);
+  const setLiveRows = useUi((s) => s.setLiveRows);
   const liveItems = useMemo(() => withWorkers(live, expanded, "live"), [live, expanded]);
   const recentItems = useMemo(() => withWorkers(recent, expanded, "recent"), [recent, expanded]);
   const workers: WorkersToggle = {
     isOpen: (list, id) => isOpen(expanded, workerKey(list, id)),
     toggle: (list, id) => setExpanded({ [workerKey(list, id)]: !isOpen(expanded, workerKey(list, id)) }),
   };
-  const rows = fitRows(height, liveItems.length, recentItems.length, recentOpen, recentRows);
+  const rows = fitRows(height, liveItems.length, recentItems.length, recentOpen, recentRows, liveRows);
+  const liveMax = Math.min(liveItems.length, liveRoom(height, recentItems.length, recentOpen));
 
   // Rows are buttons, not text to copy: no selection highlight when dragging or double-clicking over them.
   return (
@@ -200,7 +204,18 @@ export function SidebarColumn({ data, middle }: { data: SidebarData; middle?: (s
         </button>
       </div>
       <div ref={bodyRef} className="flex min-h-0 flex-1 flex-col">
-        {live.length > 0 && <LivePanel items={liveItems} rows={rows.live} names={names} sel={sel} workers={workers} />}
+        {live.length > 0 && (
+          <LivePanel
+            items={liveItems}
+            rows={rows.live}
+            room={liveMax}
+            // As tall as it can be now: a larger number set before stays, for when more Sessions are Live.
+            onResize={(n) => setLiveRows(n >= liveMax ? Math.max(liveRows, n) : n)}
+            names={names}
+            sel={sel}
+            workers={workers}
+          />
+        )}
         <div className="flex min-h-0 flex-1 flex-col">
           {middle ? middle(sel) : <ProjectList data={data} sel={sel} />}
         </div>
@@ -247,12 +262,18 @@ interface WorkersToggle {
 function LivePanel({
   items,
   rows,
+  room,
+  onResize,
   names,
   sel,
   workers,
 }: {
   items: ListItem[];
   rows: number;
+  /** The most rows it can have: its own, or what there is room for. */
+  room: number;
+  /** Dragged (or ↑↓ on) its bottom edge: the rows it is to have. */
+  onResize: (rows: number) => void;
   names: Map<string, string>;
   sel: Selection;
   workers: WorkersToggle;
@@ -263,7 +284,7 @@ function LivePanel({
     <section
       aria-label="Live"
       data-testid="live"
-      className="flex shrink-0 flex-col pb-[6px]"
+      className="relative flex shrink-0 flex-col pb-[6px]"
       style={{ height: LIVE_CHROME + rows * ROW_PX }}
     >
       <div className={SECTION}>Live</div>
@@ -299,6 +320,7 @@ function LivePanel({
           ),
         )}
       </div>
+      {room > 1 && <RowsHandle name="Live" edge="bottom" rows={rows} room={room} onResize={onResize} />}
     </section>
   );
 }
@@ -347,7 +369,7 @@ function RecentPanel({
       // Collapsed: the heading, without the list's bottom padding.
       style={{ height: open ? RECENT_CHROME + rows * ROW_PX : RECENT_CHROME - 4 }}
     >
-      {open && <RowsHandle rows={rows} room={room} onResize={onResize} />}
+      {open && <RowsHandle name="Recent" edge="top" rows={rows} room={room} onResize={onResize} />}
       <button
         type="button"
         data-testid="recent-toggle"
@@ -410,10 +432,24 @@ function RecentPanel({
 }
 
 /**
- * 「Recent」's top edge: dragged, its height in whole rows (at least one, at most `room`); ↑ / ↓ when focused.
- * Inside the panel, clear of the Project list's last row.
+ * The edge 「Live」 and 「Recent」 share with the Project list between them: dragged, the panel's height in whole rows
+ * (at least one, at most `room`); ↑ / ↓ when focused. Inside the panel, clear of the Project list's rows.
  */
-function RowsHandle({ rows, room, onResize }: { rows: number; room: number; onResize: (rows: number) => void }) {
+function RowsHandle({
+  name,
+  edge,
+  rows,
+  room,
+  onResize,
+}: {
+  name: "Live" | "Recent";
+  edge: "top" | "bottom";
+  rows: number;
+  room: number;
+  onResize: (rows: number) => void;
+}) {
+  /** Rows gained by moving down. */
+  const down = edge === "bottom" ? 1 : -1;
   const fit = (n: number) => Math.max(1, Math.min(room, n));
   const drag = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -421,7 +457,7 @@ function RowsHandle({ rows, room, onResize }: { rows: number; room: number; onRe
     const handle = e.currentTarget;
     handle.setPointerCapture(e.pointerId);
     const y0 = e.clientY;
-    const move = (m: PointerEvent) => onResize(fit(rows + Math.round((y0 - m.clientY) / ROW_PX)));
+    const move = (m: PointerEvent) => onResize(fit(rows + down * Math.round((m.clientY - y0) / ROW_PX)));
     const end = () => {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", end);
@@ -434,7 +470,7 @@ function RowsHandle({ rows, room, onResize }: { rows: number; room: number; onRe
     handle.addEventListener("pointercancel", end);
   };
   const keys = (e: React.KeyboardEvent) => {
-    const d = e.key === "ArrowUp" ? 1 : e.key === "ArrowDown" ? -1 : 0;
+    const d = e.key === "ArrowDown" ? down : e.key === "ArrowUp" ? -down : 0;
     if (!d) return;
     e.preventDefault();
     onResize(fit(rows + d));
@@ -443,18 +479,26 @@ function RowsHandle({ rows, room, onResize }: { rows: number; room: number; onRe
     <div
       role="separator"
       aria-orientation="horizontal"
-      aria-label="拖动调节 Recent 的高度"
+      aria-label={`拖动调节 ${name} 的高度`}
       aria-valuenow={rows}
       aria-valuemin={1}
       aria-valuemax={room}
-      title="拖动调节 Recent 的高度"
+      title={`拖动调节 ${name} 的高度`}
       tabIndex={0}
-      data-testid="recent-resize"
+      data-testid={`${name.toLowerCase()}-resize`}
       onPointerDown={drag}
       onKeyDown={keys}
-      className="group/h absolute inset-x-0 top-0 z-10 h-[6px] cursor-row-resize focus-ring-inset"
+      className={cn(
+        "group/h absolute inset-x-0 z-10 h-[6px] cursor-row-resize focus-ring-inset",
+        edge === "top" ? "top-0" : "bottom-0",
+      )}
     >
-      <span className="absolute inset-x-0 top-0 h-px bg-transparent transition-colors group-hover/h:bg-accent group-focus-visible/h:bg-accent" />
+      <span
+        className={cn(
+          "absolute inset-x-0 h-px bg-transparent transition-colors group-hover/h:bg-accent group-focus-visible/h:bg-accent",
+          edge === "top" ? "top-0" : "bottom-0",
+        )}
+      />
     </div>
   );
 }

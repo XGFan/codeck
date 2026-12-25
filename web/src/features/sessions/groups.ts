@@ -196,7 +196,6 @@ export function moveEntry<T>(entries: T[], from: number, to: number): T[] {
 }
 
 export const ROW_PX = 28;
-export const LIVE_ROWS = 5;
 /** 「Live」's heading and padding; 「Recent」's heading and padding. */
 export const LIVE_CHROME = 34;
 export const RECENT_CHROME = 36;
@@ -204,9 +203,9 @@ export const RECENT_CHROME = 36;
 const MIDDLE_MIN = 32 + 4 * ROW_PX + 10;
 
 /**
- * Rows shown by 「Live」 and 「Recent」 in a column `height` px tall (between 「新建 Session」 and the foot): up to 5
- * and `recentRows` (the user's, 6 at first), then fewer — 「Recent」 first, down to one each — while the Project
- * list would get less than its heading and 4 rows. A list with nothing in it is not shown.
+ * Rows shown by 「Live」 and 「Recent」 in a column `height` px tall (between 「新建 Session」 and the foot): up to
+ * `liveRows` and `recentRows` (the user's, 5 and 6 at first), then fewer — 「Recent」 first, down to one each — while
+ * the Project list would get less than its heading and 4 rows. A list with nothing in it is not shown.
  */
 export function fitRows(
   height: number,
@@ -214,8 +213,9 @@ export function fitRows(
   recent: number,
   recentOpen: boolean,
   recentRows = 6,
+  liveRows = 5,
 ): { live: number; recent: number } {
-  let l = Math.min(live, LIVE_ROWS);
+  let l = Math.min(live, liveRows);
   let r = recentOpen ? Math.min(recent, recentRows) : 0;
   // Collapsed, 「Recent」 is its heading alone (no list padding).
   const recentH = () => (!recent ? 0 : recentOpen ? RECENT_CHROME + r * ROW_PX : RECENT_CHROME - 4);
@@ -229,6 +229,12 @@ export function fitRows(
 export function recentRoom(height: number, liveShown: number): number {
   const live = liveShown ? LIVE_CHROME + liveShown * ROW_PX : 0;
   return Math.max(1, Math.floor((height - live - RECENT_CHROME - MIDDLE_MIN) / ROW_PX));
+}
+
+/** The most rows 「Live」 can be dragged to: 「Recent」 gives way to it down to one row, as in `fitRows`. */
+export function liveRoom(height: number, recent: number, recentOpen: boolean): number {
+  const recentH = !recent ? 0 : recentOpen ? RECENT_CHROME + ROW_PX : RECENT_CHROME - 4;
+  return Math.max(1, Math.floor((height - recentH - LIVE_CHROME - MIDDLE_MIN) / ROW_PX));
 }
 
 /** Rows a list shows before 「显示更多」, and how many more each click adds. */

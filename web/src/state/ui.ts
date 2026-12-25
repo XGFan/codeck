@@ -12,12 +12,16 @@ const QUOTA_REFRESH_KEY = "codeck.quotaAutoRefresh";
 const SIDEBAR_EXPANDED_KEY = "codeck.sidebarExpanded";
 const SIDEBAR_WIDTH_KEY = "codeck.sidebarWidth";
 const RECENT_ROWS_KEY = "codeck.recentRows";
+const LIVE_ROWS_KEY = "codeck.liveRows";
 
 /** The sidebar's width (px): dragged at its right edge; double-click goes back to the default. */
 export const SIDEBAR_WIDTH = { default: 320, min: 240, max: 440 };
 
 /** 「Recent」's rows: dragged at its top edge, whole rows, at least one. */
 export const RECENT_ROWS = { default: 6, min: 1, max: 60 };
+
+/** The most rows 「Live」 shows before it scrolls: dragged at its bottom edge. */
+export const LIVE_ROWS = { default: 5, min: 1, max: 60 };
 
 /** The pages of 「设置」, which takes the window over (features/settings): the stats, then the settings proper. */
 export type SettingsPageId = "stats" | "general" | "notify" | "iphone" | "data" | "ccrpc" | "compat";
@@ -137,6 +141,9 @@ interface UiState {
   /** 「Recent」's rows when there is room (`RECENT_ROWS`); remembered across launches. */
   recentRows: number;
   setRecentRows: (rows: number) => void;
+  /** 「Live」's most rows when there is room (`LIVE_ROWS`); remembered across launches. */
+  liveRows: number;
+  setLiveRows: (rows: number) => void;
   setSidebarLimits: (changes: Record<string, number>) => void;
   /** 「新建 Session」 (⌘N): pick the directory. */
   newSessionOpen: boolean;
@@ -214,6 +221,12 @@ export const useUi = create<UiState>()((set) => ({
     const recentRows = clamp(rows, RECENT_ROWS);
     save(RECENT_ROWS_KEY, { rows: recentRows });
     set({ recentRows });
+  },
+  liveRows: clamp(load(LIVE_ROWS_KEY, { rows: LIVE_ROWS.default }).rows, LIVE_ROWS),
+  setLiveRows: (rows) => {
+    const liveRows = clamp(rows, LIVE_ROWS);
+    save(LIVE_ROWS_KEY, { rows: liveRows });
+    set({ liveRows });
   },
   setSidebarLimits: (changes) => set((s) => ({ sidebarLimits: { ...s.sidebarLimits, ...changes } })),
   newSessionOpen: false,
