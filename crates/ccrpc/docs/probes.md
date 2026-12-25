@@ -15,7 +15,7 @@ ccrpc 依赖的 Claude Code 行为。没写版本的测于 2.1.316。
 ## 斜杠命令（2026-12-07，2.1.337，手动探测 `probe_slash`）
 
 - 面板命令（help、status、hooks、memory、permissions、plugin、skills、tasks、config、usage、model、effort、resume、export、theme）：回车约 160ms 后输入框消失，进程文件 `waiting` / `dialog open`；Esc 约 70ms 后回到输入框。`/config` 要按两下 Esc（第一下退出搜索框），`/resume` 搜过字要三下。
-- busy 时发面板命令（不论 immediate）：面板立刻盖在这一轮上，进程文件保持 `busy`，不 enqueue；这一轮照常跑完，结束后才变 `waiting` / `dialog open`。Esc 关面板不中止这一轮。
+- busy 时发面板命令（不论 immediate）：面板立刻盖在这一轮上，进程文件保持 `busy`，不 enqueue；这一轮照常跑完，结束后才变 `waiting` / `dialog open`。Esc 关面板不中止这一轮。（测：`mock_model_abort_under_a_panel`）
 - 不开面板的命令（mcp、context、output-style）写命令记录与 `<local-command-stdout>`；不存在或未启用的命令（`Unknown command: /x`，`/privacy-settings` 要订阅）只写一条 `system` / `informational`，ccrpc 报 `delivered_as: command`。
 - Session 开始后新增的旧式命令（`commands/x.md`）是 `Unknown command`，`/reload-skills` 后可用；新增的 skill 几秒内可能自动可用（两次实测结果不同）。`/reload-plugins` 后 ccrpc 插件的 hook 照常工作。
 - fast、goal、autocompact、auto-mode-setup 不带参数开面板，带参数（`/fast on`、`/goal <条件>`、`/autocompact auto`）直接执行、写 `<local-command-stdout>`；`/mcp reconnect x`、`/export x.md` 同样不开面板。busy 时 `/goal <条件>`、插件的命令也立即执行，只记一条不带正文的 enqueue（2.1.357）。（测：`mock_model_command_while_busy`）advisor、skill-doctor、import 在 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` 下只回一句不可用。

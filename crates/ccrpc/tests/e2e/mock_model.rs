@@ -608,6 +608,29 @@ fn mock_model_abort_with_a_queue() {
     assert_eq!(t2["aborted"], false, "{t2}");
 }
 
+/// `abort` while a panel lies over the running turn, with something queued: the Esc only closes the
+/// panel, so the turn must not be reported as aborted; it ends by itself.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_abort_under_a_panel() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+
+    rpc.forget();
+    let p = rpc.call("p1", json!({"type": "prompt", "text": "MOCK-SLOW please"}));
+    rpc.until("streaming", Duration::from_secs(20), |v| {
+        v["type"] == "progress" && v["tokens"].as_u64().is_some_and(|n| n > 0)
+    });
+    rpc.call("s1", json!({"type": "steer", "text": "MOCK-SLOW again"}));
+    let c = rpc.call("c1", json!({"type": "steer", "text": "/status"}));
+    assert_eq!(c["delivered_as"], "command", "{c}");
+    rpc.send(json!({"id": "a1", "type": "abort"}));
+    let t = rpc.event("turn_end", Duration::from_secs(90));
+    assert_eq!(t["prompt_id"], p["prompt_id"], "{t}");
+    assert_eq!(t["aborted"], false, "{t}");
+}
+
 /// `rename`: `/rename`, answered once the transcript has the title; `session_info` and
 /// `get_state` carry it. Before the first prompt too (the transcript is written by it).
 #[test]

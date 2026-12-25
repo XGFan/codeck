@@ -749,12 +749,16 @@ impl Engine {
         )?;
         // What waits in Claude Code's queue runs as the next turn right after the interrupted one,
         // as with `send_now`: the Session stays busy, the turn it was sent for is over.
-        let queued = self.state == State::Busy && !self.queue.is_empty();
+        // A panel opened over it (`/status`) takes the Esc instead, and the turn goes on: no input
+        // box then.
+        let queued = self.state == State::Busy
+            && !self.queue.is_empty()
+            && recognize::input_text(&self.fresh_screen()?).is_some();
+        self.keys(key::ESC)?;
         if queued {
             let out = self.turns.abort_into_queue();
             self.apply_turns(out);
         }
-        self.keys(key::ESC)?;
         if self.wait_until(Duration::from_secs(10), |e| {
             !matches!(e.state, State::Busy | State::Waiting { .. })
                 || (queued && e.queue.is_empty())
