@@ -6,7 +6,7 @@
 // recorded command; each command sent that matches the next recorded one (by type) replays what
 // followed it, with the response's id rewritten. Queries the recording does not have (get_state,
 // get_tasks) are answered from what was replayed (the background tasks from `ready` and the `tasks` events). `new-session` and `resume*` are not listed: `ccrpcNew` opens
-// the first; `ccrpcResume` opens `resume` (its `started` names the Session asked for), or
+// the first; `ccrpcResume` opens `resume` (its `started` names the Session asked for), `resume-asks` (`resumeAsks`), or
 // `resume-failed` for the Session `RESUME_FAILS` (claude cannot find it: `start_failed`, then exit 1); `ccrpcNew` opens
 // `new-failed` once a test set `newFails`. A `session_exit`
 // is followed by ccrpc's exit 0 (unless the recording has its own exit line there), as in protocol 6. `fork*` are not listed either: `ccrpcFork`
@@ -217,7 +217,9 @@ export interface CcrpcProbe {
   forkFails?: boolean;
   /** Set by a test: the next 「新建 Session」 fails (`new-failed.jsonl`). */
   newFails?: boolean;
-  /** Set by a test: 「新建 Session」's claude takes this long after `ready` to start and name the Session. */
+  /** Set by a test: the next Resumes' claude first asks whether to resume (`resume-asks.jsonl`). */
+  resumeAsks?: boolean;
+  /** Set by a test: a new or resumed Session's claude takes this long after `ready` to start and name the Session. */
   newStartMs?: number;
   /** Recordings with `on_request` a test put into `ccrpc ls`, by name. */
   listed: string[];
@@ -802,7 +804,7 @@ export function createMockCcrpc(): CcrpcApi {
       return id;
     },
     ccrpcResume: async (sessionId) => {
-      const name = sessionId === RESUME_FAILS ? "resume-failed" : "resume";
+      const name = sessionId === RESUME_FAILS ? "resume-failed" : probe.resumeAsks ? "resume-asks" : "resume";
       const fx = fixtures.find((f) => f.name === name);
       if (!fx) throw appError("internal", `没有 ${name} 的录制`);
       const inReady = !!probe.resumeNamedInReady;
@@ -814,7 +816,7 @@ export function createMockCcrpc(): CcrpcApi {
             ? { ...l, msg: { ...l.msg, session_id: sessionId } }
             : l,
         );
-      return open({ ...fx, lines });
+      return open({ ...fx, lines }, probe.newStartMs);
     },
     ccrpcFork: async (sessionId, cwd, at, restore, title) => {
       probe.forks.push({ sessionId, cwd, at, restore, title });

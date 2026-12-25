@@ -34,7 +34,7 @@ interface ConnectStore {
   newError: string | null;
   /** The CoDeck's Live Sessions from its `LiveChanged` events; null until the first one. */
   live: LiveEntry[] | null;
-  /** Unsent input by Session id (a connection id before it has one): kept across switches and reconnects. */
+  /** Unsent input by Session id (a connection id for a new one before it has one): kept across switches and reconnects. */
   drafts: Record<string, Draft>;
   /** The prompts taken back (Esc before any reply), by Session: hidden in its transcript. */
   withdrawn: Record<string, string[]>;
@@ -88,6 +88,8 @@ interface ConnectStore {
   }): Promise<void>;
   /** Sends a command and waits for its response (never rejects: failures are responses). */
   command(conn: string, msg: Record<string, unknown>): Promise<ResponseMsg>;
+  /** Resolves once claude has started on `conn` and takes a prompt; to false when that ended first. */
+  started(conn: string): Promise<boolean>;
   disconnect(conn: string): Promise<void>;
   /**
    * 「关闭」: aborts a running turn, ends claude and its Pane, then disconnects. Background tasks are stopped only with
@@ -158,7 +160,7 @@ export const holderConnected = (s: Pick<Lookup, "conns">, holderId: string) =>
  */
 export const isLive = (c: ConnState) => !c.procExit && !c.sessionExited && c.startFailed == null;
 
-export const draftKey = (c: ConnState) => c.sessionId ?? c.conn;
+export const draftKey = (c: ConnState) => c.sessionId ?? c.resumeOf ?? c.conn;
 /** Where a connection's errors are shown: its Session (the connection before it has one). */
 export const errorKey = draftKey;
 
@@ -627,6 +629,28 @@ export const useConnect = create<ConnectStore>((set, get) => {
 
     command(conn, msg) {
       return client.command(conn, msg);
+    },
+
+    started(conn) {
+      const now = () => {
+        const c = get().conns[conn];
+        if (!c || !isLive(c)) return false;
+        if (c.state === "starting" || c.sessionId == null) return null;
+        // A dialog claude starts with. One about resuming an old Session comes a moment after it says it is idle: its
+        // mode shows only once there is none (or it was answered).
+        if (c.state === "waiting" || (c.resumeOf != null && c.state === "idle" && c.mode == null)) return null;
+        return true;
+      };
+      return new Promise((resolve) => {
+        const first = now();
+        if (first != null) return resolve(first);
+        const off = useConnect.subscribe(() => {
+          const r = now();
+          if (r == null) return;
+          off();
+          resolve(r);
+        });
+      });
     },
 
     async disconnect(conn) {

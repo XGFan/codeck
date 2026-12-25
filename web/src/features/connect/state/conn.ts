@@ -70,6 +70,8 @@ export interface PendingPrompt {
   uuid: string | null;
   /** When it was sent (ms), for the log line on its arrival. */
   at: number;
+  /** Its text while it waits for claude to start (nothing went to ccrpc yet). */
+  held?: string;
 }
 
 export interface ConnState {

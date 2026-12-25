@@ -65,6 +65,43 @@ test("新建 Session：点下即打开页面，启动中可以打字，claude �
   await expect(input).toHaveValue("先写一半，再写完");
 });
 
+test("新建 Session：启动中发送的提示词先列在输入框上方，claude 报到后发出一次", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => (window.__cvCcrpc!.newStartMs = 1500));
+  await page.getByTestId("new-session").click();
+  await page.getByTestId("new-session-other").click();
+  await expect(state(page)).toHaveText("启动中");
+  const input = page.getByTestId("connect-input");
+  await expect(input).toBeFocused();
+  await page.keyboard.type("第一条");
+  await expect(page.getByTestId("send")).toBeEnabled();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("held-prompt")).toContainText("第一条");
+  await expect(input).toHaveValue("");
+  expect(await lastSent(page, "prompt")).toBeUndefined();
+  // Typed meanwhile: stays in the box as the page becomes the Session's.
+  await page.keyboard.type("下一条");
+  await expect.poll(async () => (await lastSent(page, "prompt"))?.text).toBe("第一条");
+  await expect(page.getByTestId("held-prompt")).toHaveCount(0);
+  await expect(input).toHaveValue("下一条");
+  expect((await probe(page)).sent.filter((s) => s.msg.type === "prompt")).toHaveLength(1);
+});
+
+test("新建 Session：启动中发送后去看别的 Session，提示词照样发出", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => (window.__cvCcrpc!.newStartMs = 1500));
+  await page.getByTestId("new-session").click();
+  await page.getByTestId("new-session-other").click();
+  await expect(page.getByTestId("connect-input")).toBeFocused();
+  await page.keyboard.type("第一条");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("held-prompt")).toBeVisible();
+  await open(page, RICH);
+  const other = await openId(page);
+  await expect.poll(async () => (await lastSent(page, "prompt"))?.text).toBe("第一条");
+  expect(await openId(page)).toBe(other);
+});
+
 test("新建 Session：启动中去看别的 Session，claude 报到后不会被切回去", async ({ page }) => {
   await page.goto("/");
   await page.evaluate(() => (window.__cvCcrpc!.newStartMs = 1000));

@@ -357,6 +357,31 @@ test("Resume：ccrpc 在 ready 里就给出 Session ID 时同样连上（不停�
   await expect(page.getByTestId("connect-input")).toBeEnabled();
 });
 
+test("Resume：启动中发送的提示词等确认框作答后才发出，切走再回来也不能抢在它前面发", async ({ page }) => {
+  await page.goto("/");
+  await open(page, "排查 Redis 连接池泄漏");
+  await page.evaluate(() => Object.assign(window.__cvCcrpc!, { newStartMs: 1500, resumeAsks: true }));
+  await page.getByTestId("resume-button").click();
+  await expect(state(page)).toHaveText("启动中");
+  await send(page, "接着做");
+  const held = page.getByTestId("held-prompt");
+  await expect(held).toContainText("接着做");
+  await open(page, RICH);
+  await open(page, "排查 Redis 连接池泄漏");
+  await page.getByTestId("connect-input").fill("另一条");
+  await expect(page.getByTestId("send")).toBeDisabled();
+  // claude says idle, then asks: the prompt stays.
+  const card = page.getByTestId("choice-card");
+  await expect(card).toContainText("Resume this conversation?");
+  await expect(held).toContainText("接着做");
+  expect(await lastSent(page, "prompt")).toBeUndefined();
+  await card.getByTestId("choice-option").first().click();
+  await expect.poll(async () => (await lastSent(page, "prompt"))?.text).toBe("接着做");
+  await expect(held).toHaveCount(0);
+  await expect(page.getByTestId("connect-input")).toHaveValue("另一条");
+  await expect(page.getByTestId("connect-error")).toHaveCount(0);
+});
+
 test("Resume 失败：ccrpc 报 start_failed 时标题栏写明原因，连接丢掉，不显示「ccrpc 已退出」", async ({ page }) => {
   await page.goto("/");
   await open(page, JWT);

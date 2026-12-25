@@ -357,6 +357,57 @@ describe("Resume", () => {
   });
 });
 
+describe("a prompt sent while claude starts waits for `started`", () => {
+  beforeEach(async () => {
+    h.api.ccrpcNew = async () => "n1";
+    await state().newSession("/w");
+    line("n1", ready("H9", null));
+    line("n1", { type: "state", state: "starting", waiting: null });
+  });
+
+  it("true once it is idle and the Session named", async () => {
+    let got: boolean | null = null;
+    const p = state()
+      .started("n1")
+      .then((ok) => (got = ok));
+    line("n1", { type: "state", state: "idle", waiting: null });
+    await Promise.resolve();
+    expect(got).toBeNull();
+    line("n1", { type: "started", session_id: SID, cwd: "/w" });
+    await p;
+    expect(got).toBe(true);
+  });
+
+  it("a Resume: not before the dialog that may follow is answered", async () => {
+    h.api.ccrpcResume = async () => "r1";
+    await state().resume(SID, "/w");
+    line("r1", { ...ready("H9", null), state: "starting", mode: null } as InMsg);
+    let got: boolean | null = null;
+    const p = state()
+      .started("r1")
+      .then((ok) => (got = ok));
+    const info = { type: "session_info", model: null, effort: null, context_tokens: null, title: null } as const;
+    line("r1", { type: "state", state: "idle", waiting: null });
+    line("r1", { type: "started", session_id: SID, cwd: "/w" });
+    line("r1", { ...info, mode: null } as unknown as InMsg);
+    line("r1", { type: "state", state: "waiting", waiting: { kind: "dialog", waiting_for: "dialog open" } });
+    await Promise.resolve();
+    expect(got).toBeNull();
+    line("r1", { type: "state", state: "idle", waiting: null });
+    await Promise.resolve();
+    expect(got).toBeNull();
+    line("r1", { ...info, mode: "bypass" } as unknown as InMsg);
+    await p;
+    expect(got).toBe(true);
+  });
+
+  it("false when claude did not start", async () => {
+    const p = state().started("n1");
+    line("n1", { type: "start_failed", code: "untrusted", message: "没有信任这个目录" });
+    expect(await p).toBe(false);
+  });
+});
+
 describe("a new Session that did not start", () => {
   it("start_failed is said on its page (the connection's id); ccrpc's exit after it is no failure card's business", async () => {
     h.api.ccrpcNew = async () => "n1";

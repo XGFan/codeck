@@ -1,3 +1,7 @@
 {"t": 1793700000540, "dir": "recv", "msg": {"type": "ready", "protocol": 6, "holder_id": "mnew000000001", "session_id": null, "cwd": null, "claude_version": "2.1.317", "state": "starting", "size": [120, 40], "mode": null, "model": null, "context_tokens": null, "warnings": [], "effort": null, "waiting": null, "requests": [], "title": null, "queue": [], "tasks": [], "code_calls": [], "feedback_draft": null}}
 {"t": 1793700000550, "dir": "recv", "msg": {"type": "state", "state": "idle", "waiting": null}}
 {"t": 1793700000560, "dir": "recv", "msg": {"type": "started", "session_id": "0e5e0000-0000-4000-8000-0000000000ee", "cwd": "/tmp/mock-new"}}
+{"t":1793700005000,"dir":"send","msg":{"id":"p1","type":"prompt","text":"第一条","if_busy":"steer"}}
+{"t":1793700005060,"dir":"recv","msg":{"type":"turn_start","prompt_id":"0e5e0000-0000-4000-8000-0000000000f1","trigger":"prompt"}}
+{"t":1793700005060,"dir":"recv","msg":{"type":"state","state":"busy","waiting":null}}
+{"t":1793700005180,"dir":"recv","msg":{"type":"response","id":"p1","command":"prompt","success":true,"data":{"delivered_as":"prompt","prompt_id":"0e5e0000-0000-4000-8000-0000000000f1","uuid":"0e5e0000-0000-4000-8000-0000000000f2"}}}

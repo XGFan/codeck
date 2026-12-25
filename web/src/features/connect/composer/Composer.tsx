@@ -151,8 +151,8 @@ function FeedbackDraftNotice({
 }
 
 /**
- * The input box: idle → `prompt` (ccrpc handles a slash command itself; `/rewind` (`/checkpoint`) → 「选回退点」, nothing
- * sent); busy → `steer`, as Enter in the terminal (Claude Code's own queue, shown in the TUI and above the box,
+ * The input box: starting → the prompt waits above the box until claude takes it; idle → `prompt` (ccrpc handles a
+ * slash command itself; `/rewind` (`/checkpoint`) → 「选回退点」, nothing sent); busy → `steer`, as Enter in the terminal (Claude Code's own queue, shown in the TUI and above the box,
  * delivered when the current tool call ends); ⌘Enter while busy also sends the queue at once (`send_now`, ctrl+enter in
  * the terminal: the turn is interrupted); ↑ on the first line while busy takes what waits in the queue back into the box
  * (`edit_queue`, ↑ in the terminal); waiting → not sent, focus goes to the card. Esc is handled by the input area. What is
@@ -165,13 +165,15 @@ export function Composer({ c }: { c: ConnState }) {
   const setPicking = useConnect((s) => s.setPicking);
   const rewoundSent = useConnect((s) => s.rewoundSent);
   const setPending = useConnect((s) => s.setPending);
+  const started = useConnect((s) => s.started);
   const openUi = useOpening((s) => s.open);
   const key = draftKey(c);
   const { text, images } = useConnect((s) => s.drafts[key]) ?? EMPTY_DRAFT;
   const setDraft = useConnect((s) => s.setDraft);
   // Every change keeps the tokens and the images in step: renumbered in text order, an image without its token gone.
+  // To the draft's key as it is by then: a new Session may be named while its first prompt waits.
   const update = (f: (d: Draft) => Draft) =>
-    setDraft(key, (d) => {
+    setDraft(draftKey(useConnect.getState().conns[c.conn] ?? c), (d) => {
       const n = f(d);
       return { ...n, ...normalize(n.text, n.images) };
     });
@@ -188,7 +190,9 @@ export function Composer({ c }: { c: ConnState }) {
   const [error, setError] = useState<string | null>(null);
   /** A command not sent from here, and why; `terminal` when the Session's terminal window can run it. */
   const [refused, setRefusedNote] = useState<{ text: string; terminal: boolean } | null>(null);
-  const [sending, setSending] = useState(false);
+  const [sendingHere, setSending] = useState(false);
+  // One waiting for claude to start too, also when this box is a new one (another Session was on screen meanwhile).
+  const sending = sendingHere || c.pending?.held != null;
   /** The read-only view a command opened (`/status`…). */
   const [view, setView] = useState<string | null>(null);
   const live = !c.procExit && !c.sessionExited && c.ready;
@@ -482,7 +486,8 @@ export function Composer({ c }: { c: ConnState }) {
     if (live && state === "waiting") return focusFirstCard();
     if (live && now && state === "busy" && !body && c.queue.length > 0 && !sending) return sendNow();
     if (!body || sending || !live) return;
-    if (state !== "idle" && state !== "busy") return setError("Session 还没准备好");
+    const starting = state === "starting";
+    if (!starting && state !== "idle" && state !== "busy") return setError("Session 还没准备好");
     setRefused(null);
     if (body.startsWith("/")) {
       // Sent before the list arrived (pasted and Enter at once): wait for it; without it, a `prompt`.
@@ -495,6 +500,7 @@ export function Composer({ c }: { c: ConnState }) {
       const act = slashAction(body, list, NATIVE_HERE, state === "idle");
       if (act.kind === "blocked") return setRefused(act);
       if (act.kind === "native") {
+        if (starting) return setRefused({ text: `/${typedName(body)} 等空闲时再发`, terminal: false });
         const next = await runNative(act.name, act.args, body);
         return next == null ? undefined : submit(now, next);
       }
@@ -510,9 +516,10 @@ export function Composer({ c }: { c: ConnState }) {
     // Sent: to the end of the transcript (its placeholder, the queue, the reply), as a chat app does.
     scrollToBottom();
     // Meant as a new prompt (idle when sent): its placeholder and the box cleared at once.
-    const prompt = msg.type === "prompt" && state === "idle";
+    const prompt = msg.type === "prompt" && (state === "idle" || starting);
     // A command may leave no prompt (a panel, a local command): nothing is shown or cleared until ccrpc says which.
-    const early = prompt && !(body.startsWith("/") && !body.includes("\n") && images.length === 0);
+    // While claude starts it waits with the others.
+    const early = starting || (prompt && !(body.startsWith("/") && !body.includes("\n") && images.length === 0));
     const sent = images;
     const gone = new Set(sent.map((i) => i.path));
     const at = Date.now();
@@ -520,13 +527,16 @@ export function Composer({ c }: { c: ConnState }) {
     rememberImages(sent);
     if (early) {
       // A placeholder at the transcript's end at once, and the box is free again (both back if it fails).
-      setPending(c.conn, { uuid: null, at });
+      setPending(c.conn, { uuid: null, at, ...(starting && { held: body }) });
       // What was typed meanwhile stays: without the sent images (their tokens by image, not by number).
       update((d) => (d.text.trim() === body ? { text: "", images: [] } : dropImages(d.text, d.images, gone)));
     }
-    const r = await command(c.conn, msg);
+    // Sent while claude starts: once it takes prompts. Not started: why is said on the page.
+    const ok = !starting || (await started(c.conn));
+    if (starting && ok) setPending(c.conn, { uuid: null, at });
+    const r = ok ? await command(c.conn, msg) : null;
     setSending(false);
-    if (!r.success) {
+    if (!r?.success) {
       if (early) {
         setPending(c.conn, null);
         // Back in the box, its images first (what was typed meanwhile numbered after them).
@@ -536,7 +546,7 @@ export function Composer({ c }: { c: ConnState }) {
           return { text: d.text.trim() ? `${body}\n${after}` : body, images: [...sent, ...rest] };
         });
       }
-      return setError(`发送失败：${r.error?.message ?? r.error?.code ?? ""}`);
+      return r ? setError(`发送失败：${r.error?.message ?? r.error?.code ?? ""}`) : undefined;
     }
     // How ccrpc delivered it: a new prompt (also when sent while busy and the turn had ended meanwhile), or into
     // Claude Code's queue (a steer, or the turn had not quite ended): shown in the queue card, not as a prompt yet; or
@@ -549,7 +559,8 @@ export function Composer({ c }: { c: ConnState }) {
       // A new prompt: what was rewound becomes another Branch (the marker goes once that is indexed).
       rewoundSent(c.conn);
       // It is in the transcript by now: indexed at once, not after the watcher's debounce.
-      if (c.sessionId) void api.syncSession(c.sessionId).catch(() => {});
+      const id = useConnect.getState().conns[c.conn]?.sessionId;
+      if (id) void api.syncSession(id).catch(() => {});
     }
     if (early) return;
     // ⌘Enter: what was just queued goes out now, with anything queued before it.
@@ -654,6 +665,14 @@ export function Composer({ c }: { c: ConnState }) {
   return (
     <div className="shrink-0" data-testid="composer">
       <div className="mb-2 flex flex-col gap-2 empty:hidden">
+        {c.pending?.held && (
+          <NoticeCard
+            testId="held-prompt"
+            icon={<Clock size={18} strokeWidth={1.6} />}
+            title="启动后发送"
+            desc={c.pending.held}
+          />
+        )}
         {c.queue.length > 0 && (
           <NoticeCard
             testId="queue"
@@ -1020,7 +1039,7 @@ export function Composer({ c }: { c: ConnState }) {
             <button
               type="button"
               aria-label="发送"
-              disabled={!live || !text.trim() || sending || state === "waiting" || state === "starting"}
+              disabled={!live || !text.trim() || sending || state === "waiting"}
               onClick={() => void submit()}
               className="ml-1 flex size-8 shrink-0 items-center justify-center rounded-full bg-accent text-white disabled:bg-border disabled:text-ground"
               data-testid="send"

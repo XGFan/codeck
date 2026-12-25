@@ -1,0 +1,15 @@
+{"t":1793700006000,"dir":"recv","msg":{"type":"ready","protocol":6,"holder_id":"mresumeasks01","session_id":null,"cwd":null,"claude_version":"2.1.318","state":"starting","size":[120,40],"mode":null,"model":null,"context_tokens":null,"warnings":[],"effort":null,"waiting":null,"requests":[],"title":null,"queue":[],"tasks":[],"code_calls":[],"feedback_draft":null}}
+{"t":1793700007300,"dir":"recv","msg":{"type":"state","state":"idle","waiting":null}}
+{"t":1793700007350,"dir":"recv","msg":{"type":"started","session_id":"RESUMED","cwd":"/Users/dev/Developer/lumen-api"}}
+{"t":1793700007351,"dir":"recv","msg":{"type":"session_info","mode":null,"model":{"id":"claude-opus-4-7","name":"Opus 4.7"},"effort":null,"context_tokens":null,"context_window_size":null,"title":null}}
+{"t":1793700007500,"dir":"recv","msg":{"type":"state","state":"waiting","waiting":{"kind":"dialog","waiting_for":"dialog open"}}}
+{"t":1793700007500,"dir":"recv","msg":{"type":"choice","request_id":"choice:1","title":"Resume this conversation?","detail":"This conversation has been inactive for 6h 52m and is 582.3k tokens long. Resuming it will use about 8% of your 5-hour usage limit.","options":[{"id":"1","label":"Resume","meaning":"allow","description":"继续这段对话（要重新读一遍历史）"},{"id":"2","label":"Start a new conversation","meaning":"other","description":"开始新对话，不带这段历史"}],"tool_use_id":null,"layout":"15358ca26e5bb551","layout_source":"builtin"}}
+{"t":1793700010000,"dir":"send","msg":{"id":"a1","type":"answer_choice","request_id":"choice:1","option_id":"1"}}
+{"t":1793700010050,"dir":"recv","msg":{"type":"state","state":"idle","waiting":null}}
+{"t":1793700010050,"dir":"recv","msg":{"type":"request_end","request_id":"choice:1"}}
+{"t":1793700010051,"dir":"recv","msg":{"type":"response","id":"a1","command":"answer_choice","success":true,"data":{"state":"idle"}}}
+{"t":1793700010300,"dir":"recv","msg":{"type":"session_info","mode":"manual","model":{"id":"claude-opus-4-7","name":"Opus 4.7"},"effort":null,"context_tokens":null,"context_window_size":null,"title":null}}
+{"t":1793700010310,"dir":"send","msg":{"id":"p1","type":"prompt","text":"接着做","if_busy":"steer"}}
+{"t":1793700010370,"dir":"recv","msg":{"type":"turn_start","prompt_id":"0e5e0000-0000-4000-8000-0000000000f3","trigger":"prompt"}}
+{"t":1793700010370,"dir":"recv","msg":{"type":"state","state":"busy","waiting":null}}
+{"t":1793700010490,"dir":"recv","msg":{"type":"response","id":"p1","command":"prompt","success":true,"data":{"delivered_as":"prompt","prompt_id":"0e5e0000-0000-4000-8000-0000000000f3","uuid":"0e5e0000-0000-4000-8000-0000000000f4"}}}
