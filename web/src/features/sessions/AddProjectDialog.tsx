@@ -136,7 +136,7 @@ export function AddProjectDialog({
         <div className="flex flex-col gap-1 px-[18px] pt-4 pb-3">
           <DialogTitle className="mb-0">添加 Project</DialogTitle>
           <DialogDescription className="text-[12px] text-secondary">
-            侧栏只显示添加的 Project，其余 Session 在「其他」里。
+            侧栏只显示添加的 Project，其余 Session 在「Recent」里。
           </DialogDescription>
         </div>
         <label className="mx-[18px] mb-1.5 flex h-[32px] items-center gap-2 rounded-lg border border-border px-2.5">
