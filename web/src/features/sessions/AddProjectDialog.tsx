@@ -1,6 +1,7 @@
 import { FolderSearch, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { DialogSearchBar } from "@/components/ui/input";
 import { api } from "@/ipc";
 import type { ProjectSummary, SidebarProject } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
@@ -139,7 +140,7 @@ export function AddProjectDialog({
             侧栏只显示添加的 Project，其余 Session 在「其他」里。
           </DialogDescription>
         </div>
-        <label className="mx-[18px] mb-1.5 flex h-[32px] items-center gap-2 rounded-lg border border-border px-2.5">
+        <DialogSearchBar as="label" className="mx-[18px] mb-1.5 h-[32px] gap-2 rounded-lg border border-border px-2.5">
           <Search size={14} strokeWidth={1.8} className="shrink-0 text-secondary" aria-hidden />
           <input
             value={query}
@@ -148,7 +149,7 @@ export function AddProjectDialog({
             aria-label="按名称或路径筛选"
             className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-secondary"
           />
-        </label>
+        </DialogSearchBar>
         <div className="min-h-0 flex-1 overflow-y-auto pb-1.5">
           {picked.map((path) => {
             const p = candidates.find((c) => c.path === path);
