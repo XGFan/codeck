@@ -212,7 +212,9 @@ fn sink(handle: tauri::AppHandle) -> codeck_host::EventSink {
             }
             .emit(&handle),
             // For the LAN's clients: the window folds ccrpc's lines itself.
-            HostEvent::ConnectState(_) | HostEvent::ConnectRemoved { .. } => Ok(()),
+            HostEvent::ConnectState(_)
+            | HostEvent::ConnectRemoved { .. }
+            | HostEvent::HaaWorkersLan { .. } => Ok(()),
         };
     })
 }

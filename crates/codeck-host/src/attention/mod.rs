@@ -174,6 +174,13 @@ fn statuses(live: &BTreeMap<String, LiveStatus>, conns: &[ConnState]) -> BTreeMa
     out
 }
 
+/// Whether a LAN client looks at one of the Live Sessions `now`.
+fn lan_looks_at_live(viewing: &BTreeMap<Viewer, String>, now: &BTreeMap<String, Status>) -> bool {
+    viewing
+        .iter()
+        .any(|(v, id)| *v != Viewer::Desktop && now.contains_key(id))
+}
+
 impl Attention {
     pub(crate) fn new(notifier: Option<Arc<dyn Notifier>>) -> Self {
         let (wake, woken) = crossbeam_channel::bounded(1);
@@ -285,7 +292,7 @@ impl Host {
             .unwrap_or_default();
         let refreshing = self.keep_alive.refreshing();
         let at = now_ms();
-        let (actions, done) = {
+        let (actions, done, lan_looks) = {
             let mut inner = self.attention.inner.lock();
             let mut now = statuses(&inner.live, &conns);
             for id in &refreshing {
@@ -293,6 +300,7 @@ impl Host {
                     *s = t.status;
                 }
             }
+            let lan_looks = lan_looks_at_live(&inner.viewing, &now);
             let viewing: BTreeSet<String> = inner.viewing.values().cloned().collect();
             let (state, actions) =
                 rules::advance(&inner.state, &now, at, &viewing, &delays, &channels);
@@ -302,8 +310,9 @@ impl Host {
             if changed {
                 inner.done = done.clone();
             }
-            (actions, changed.then_some(done))
+            (actions, changed.then_some(done), lan_looks)
         };
+        self.follow_haa_for_lan(lan_looks);
         if let Some(done) = done {
             self.emit_event(HostEvent::Attention { done });
         }
@@ -552,6 +561,15 @@ mod tests {
         let inner = a.inner.lock();
         assert!(!inner.viewing.contains_key(&phone));
         assert_eq!(inner.viewing[&Viewer::Desktop], "t");
+    }
+
+    #[test]
+    fn only_a_lan_client_at_a_live_session_wants_the_worker_list() {
+        let now: BTreeMap<String, Status> = [("a".to_string(), Status::Idle)].into();
+        let looks = |v: Viewer, id: &str| lan_looks_at_live(&[(v, id.to_string())].into(), &now);
+        assert!(looks(Viewer::Device("d".into()), "a"));
+        assert!(!looks(Viewer::Device("d".into()), "ended"));
+        assert!(!looks(Viewer::Desktop, "a"));
     }
 
     #[test]

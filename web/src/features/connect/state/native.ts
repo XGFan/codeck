@@ -2,6 +2,7 @@
 // app tells it what the buttons under a prompt show (`window.codeckPage.setConnect`), and a button hands its prompt
 // to the app, which asks and acts natively.
 import { create } from "zustand";
+import type { Task } from "@/ipc/protocol/ccrpc";
 import type { CodeCall, PendingText } from "./conn";
 import type { SentPrompt } from "./sentPrompt";
 
@@ -23,6 +24,8 @@ export interface NativeConnect {
   codeCalls: CodeCall[];
   /** The main line's text the terminal showed before the transcript had it (the Host folds it). */
   pendingTexts: PendingText[];
+  /** ccrpc's background tasks, which tell the Subagents at work; null when not connected. */
+  tasks: Task[] | null;
   /** Working: the progress line at the transcript's end, as on the desktop. */
   busy: boolean;
   /** What it is doing (Claude Code's spinner line), while busy. */
@@ -45,6 +48,7 @@ const NONE: NativeConnect = {
   forking: false,
   codeCalls: [],
   pendingTexts: [],
+  tasks: null,
   busy: false,
   progress: null,
   unindexed: false,
@@ -69,6 +73,10 @@ export const askApp = (type: "rewind" | "fork" | "promptShown", nodeId: string) 
 /** Opens a Subagent Run (the last of `stack`, inside the ones that launched it) as a page of the app's. */
 export const openAgentInApp = (stack: string[], title: string) =>
   app()?.postMessage({ type: "openAgent", stack, title });
+
+/** The haa Workers and Subagents of `sessionId` (`nativeAgents.ts`), all of them each time. */
+export const askAppAgents = (sessionId: string, agents: unknown[]) =>
+  app()?.postMessage({ type: "agents", sessionId, agents });
 
 /** A button under a prompt on the phone: always shown (nothing hovers), tall enough for a finger. */
 export const NATIVE_ACTION =

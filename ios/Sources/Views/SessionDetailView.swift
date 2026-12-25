@@ -23,6 +23,9 @@ struct SessionDetailView: View {
     /// The prompt 「Fork」 was tapped under, while the app asks what to restore.
     @State private var forkAt: String?
     @State private var keyboardUp = false
+    /// The Session's haa Workers and Subagents, as its page tells them.
+    @State private var agents: [LiveAgent] = []
+    @State private var showingAgents = false
 
     enum Phase: Equatable {
         case loading, ready
@@ -103,7 +106,8 @@ struct SessionDetailView: View {
                     connect: pageConnect,
                     onRewind: rewind,
                     onFork: { forkAt = $0 },
-                    onOpenAgent: { openAgent(AgentRoute(sessionId: sessionId, stack: $0, title: $1)) },
+                    onOpenAgent: open,
+                    onAgents: { agents = $0 },
                     onTouch: hideKeyboard
                 )
                 .id(model.generation)
@@ -161,6 +165,9 @@ struct SessionDetailView: View {
             ConnectBarSlot(
                 sessionId: sessionId,
                 detail: detail,
+                agents: keyboardUp ? [] : agents,
+                onOpenAgent: open,
+                onListAgents: { showingAgents = true },
                 panelMaxHeight: RequestPanel.heightLimit(screen: screen.height, belowHeader: visibleBottom - headerBottom - 8)
             )
             .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minY }, action: { slotTop = $0 })
@@ -182,6 +189,9 @@ struct SessionDetailView: View {
         }
         .sheet(isPresented: $showingInfo) {
             if let detail { SessionInfoSheet(detail: detail, project: model.project(of: detail.summary)) }
+        }
+        .sheet(isPresented: $showingAgents) {
+            AgentsSheet(agents: agents, conn: model.connect.liveConn(for: sessionId), onOpen: open)
         }
         .task(id: sessionId) { await loadDetail() }
         .onChange(of: unindexed) { was, now in
@@ -206,6 +216,7 @@ struct SessionDetailView: View {
             model.stopViewing(page: page)
         }
         .onChange(of: sessionId) { old, new in
+            agents = []
             model.connect.pageClosed(old)
             model.connect.pageOpened(new)
             reportViewing()
@@ -222,9 +233,14 @@ struct SessionDetailView: View {
         .onChange(of: model.needsPairing) { _, needs in
             if needs {
                 showingInfo = false
+                showingAgents = false
                 forkAt = nil
             }
         }
+    }
+
+    private func open(_ stack: [String], _ title: String) {
+        openAgent(AgentRoute(sessionId: sessionId, stack: stack, title: title))
     }
 
     /// A new Session has no Session ID yet; nothing to report until it is indexed.

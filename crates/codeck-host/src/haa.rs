@@ -1,10 +1,10 @@
-//! Relaying `haa ls --all --json --watch` to the desktop front end (one child process at a time,
-//! started lazily on the first `haa_watch(true, id)` call without initializing ccrpc).
+//! Relaying `haa ls --all --json --watch`: to the desktop front end (one child process at a time, started lazily on
+//! the first `haa_watch(true, id)` call without initializing ccrpc), and apart from it to LAN clients ([`LanHaa`]).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -135,6 +135,72 @@ impl HaaState {
     }
 }
 
+/// The watch behind the iPhone's Worker list, beside the desktop window's own, which starts and stops with that window:
+/// this one runs while a LAN client looks at a Live Session. The latest list is kept for a page opened meanwhile.
+pub(crate) struct LanHaa {
+    state: HaaState,
+    wanted: AtomicBool,
+    /// Whether the watch was started; held while it is started or stopped.
+    running: Mutex<bool>,
+    last: Arc<Mutex<Option<String>>>,
+}
+
+impl LanHaa {
+    pub(crate) fn new() -> Self {
+        Self::with(HaaState::new())
+    }
+
+    fn with(state: HaaState) -> Self {
+        Self {
+            state,
+            wanted: AtomicBool::new(false),
+            running: Mutex::new(false),
+            last: Arc::default(),
+        }
+    }
+
+    /// The Workers as last listed: a JSON array.
+    pub(crate) fn list(&self) -> String {
+        self.last.lock().clone().unwrap_or_else(|| "[]".into())
+    }
+
+    /// Whether `on` is news: `apply` then.
+    fn want(&self, on: bool) -> bool {
+        self.wanted.swap(on, Ordering::SeqCst) != on
+    }
+
+    /// Starts or stops the watch as last wanted. One that ended by itself (no haa here, an old one) lists no Workers
+    /// and is started again the next time it is wanted.
+    fn apply(&self, sink: &EventSink) {
+        let mut running = self.running.lock();
+        let on = self.wanted.load(Ordering::SeqCst);
+        if on == *running {
+            return;
+        }
+        *running = on;
+        let (last, out) = (self.last.clone(), sink.clone());
+        let relay: EventSink = Arc::new(move |e| {
+            let workers = match e {
+                HostEvent::HaaWorkers { workers, .. } => workers,
+                HostEvent::HaaWatchEnded { .. } => "[]".into(),
+                _ => return,
+            };
+            *last.lock() = Some(workers.clone());
+            out(HostEvent::HaaWorkersLan { workers });
+        });
+        if let Err(e) = self.state.watch(on, 0, relay) {
+            tracing::warn!("haa ls --watch for LAN clients: {}", e.message);
+        }
+        if !on {
+            *self.last.lock() = None;
+        }
+    }
+
+    pub(crate) fn stop(&self) {
+        self.state.stop();
+    }
+}
+
 fn stop_watch(mut w: Watch, kill_after: Duration) {
     drop(w.stdin.take());
     let child = w.child;
@@ -148,6 +214,18 @@ fn stop_watch(mut w: Watch, kill_after: Duration) {
 }
 
 impl Host {
+    /// Whether a LAN client looks at a Live Session now: its Worker list is watched meanwhile. On a thread of its own:
+    /// the login shell can take seconds.
+    pub(crate) fn follow_haa_for_lan(&self, on: bool) {
+        if !self.haa_lan.want(on) {
+            return;
+        }
+        let Some(host) = self.me.upgrade() else {
+            return;
+        };
+        std::thread::spawn(move || host.haa_lan.apply(&host.events));
+    }
+
     /// Starts (`on = true`) a `haa ls --all --json --watch` tagged with `id` (replacing any
     /// existing watch), or stops the existing watch (`on = false`; `id` is unused).
     pub async fn haa_watch(&self, on: bool, id: u32) -> CmdResult<()> {
@@ -325,6 +403,37 @@ read _ || {{ echo 'haa: stopped' >&2; exit 1; }}"#,
             rx.recv_timeout(Duration::from_millis(200)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
+    }
+
+    #[test]
+    fn the_lan_watch_keeps_the_latest_list_while_wanted() {
+        let d = tempfile::tempdir().unwrap();
+        let pidfile = d.path().join("lan.pid");
+        let lan = LanHaa::with(state_for_script(
+            d.path(),
+            &format!(
+                "echo $$ > {}\necho '[{{\"id\":\"u1\"}}]'\nread _",
+                pidfile.display()
+            ),
+            Duration::from_millis(200),
+        ));
+        let (sink, rx) = event_sink();
+        assert_eq!(lan.list(), "[]");
+        assert!(lan.want(true) && !lan.want(true));
+        lan.apply(&sink);
+        lan.apply(&sink);
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            HostEvent::HaaWorkersLan { workers } => assert_eq!(workers, r#"[{"id":"u1"}]"#),
+            other => panic!("expected HaaWorkersLan, got {other:?}"),
+        }
+        assert_eq!(lan.list(), r#"[{"id":"u1"}]"#);
+        let pid = read_pid(&pidfile);
+        assert!(lan.want(false));
+        lan.apply(&sink);
+        assert_eq!(lan.list(), "[]");
+        assert!(wait_pid_dead(pid, Duration::from_secs(2)));
+        // Started once, and its stop is no end to report.
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

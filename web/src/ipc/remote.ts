@@ -1,4 +1,5 @@
 import type { InMsg, LsEntry } from "@/ipc/protocol/ccrpc";
+import { parseHaaWorkers } from "./protocol/haa";
 import type { Api, Unlisten } from "./api";
 
 declare global {
@@ -174,6 +175,9 @@ export function createRemoteApi(target: string | RemoteTransport): RemoteApi {
 
   const handlers = new Map<string, Set<(payload: unknown) => void>>();
   const resyncs = new Set<() => void>();
+  /** The watch the page wants (0: none), and what reads its first list. */
+  let haaId = 0;
+  const haaReads = new Set<() => void>();
   let unsub: Unlisten | null = null;
 
   const wanted = () => handlers.size > 0 || resyncs.size > 0;
@@ -316,9 +320,28 @@ export function createRemoteApi(target: string | RemoteTransport): RemoteApi {
     lanDevices: () => desktopOnly("局域网访问"),
     lanRemoveDevice: () => desktopOnly("局域网访问"),
     onLanDevices: () => Promise.resolve(() => {}),
-    haaWatch: () => desktopOnly("haa Worker 状态"),
-    onHaaWorkers: () => Promise.resolve(() => {}),
-    onWorkerFilesChanged: () => Promise.resolve(() => {}),
+    // The Host watches by itself while this device looks at a Live Session: here only the list so far is asked for.
+    haaWatch: async (on, id) => {
+      haaId = on ? id : 0;
+      if (on) haaReads.forEach((read) => read());
+    },
+    onHaaWorkers: async (cb) => {
+      const give = (raw: string) => {
+        const workers = parseHaaWorkers(raw);
+        if (workers && haaId) cb(haaId, workers);
+      };
+      const read = () => void (haaId && rpc<string>("haa_workers").then(give, () => {}));
+      haaReads.add(read);
+      resyncs.add(read);
+      const un = await listen<{ workers: string }>("haa-workers-event", (p) => give(p.workers));
+      return () => {
+        haaReads.delete(read);
+        resyncs.delete(read);
+        un();
+      };
+    },
+    onWorkerFilesChanged: (cb) =>
+      listen<{ sessionIds: string[] }>("worker-files-changed-event", (p) => cb(p.sessionIds)),
     onHaaWatchEnded: () => Promise.resolve(() => {}),
     getPlanUsage: () => desktopOnly("订阅额度"),
     onResync(cb) {

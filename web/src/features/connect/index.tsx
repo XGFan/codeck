@@ -15,7 +15,7 @@ import { isComposingKey, popupOpen } from "@/lib/hotkeys";
 import { useAllSessions, useSession, useSessionList } from "@/queries";
 import { useUi } from "@/state/ui";
 import { isKeeping, useAttention, useAttentionStore } from "@/features/attention";
-import { haaAvailable, HaaBar, HaaRoot, useHaa } from "@/features/haa";
+import { HaaBar, HaaRoot, useHaa } from "@/features/haa";
 import { SubagentBar, useActiveSubagents } from "@/features/subagent-panel/SubagentBar";
 import type { LiveStatus } from "@/ipc/bindings";
 import { Composer } from "./composer/Composer";
@@ -44,7 +44,7 @@ export { hasPreview, OptionPreview } from "./requests/OptionPreview";
 export { QuestionForm } from "./requests/QuestionForm";
 export { RewindButton, RewoundDivider, useRewindView, useShownTranscript, type RewindView } from "./rewind/RewindViews";
 export { ForkButton, ForkMenuItem, ForkPending } from "./rewind/ForkViews";
-export { installNativeConnect, openAgentInApp, useNativeConnect } from "./state/native";
+export { askAppAgents, installNativeConnect, openAgentInApp, useNativeConnect } from "./state/native";
 export { SENT_PROMPT_NODE } from "./state/sentPrompt";
 export { CcrpcSettings } from "./Settings";
 export { connFor, isLive, lsEntryFor, useConnect } from "./state/store";
@@ -113,7 +113,7 @@ export function ConnectRoot() {
     return c != null && isLive(c);
   });
   const openLive = sessionId != null && (openConnected || live.some((l) => l.id === sessionId));
-  return haaAvailable ? <HaaRoot wanted={openLive} /> : null;
+  return <HaaRoot wanted={openLive} />;
 }
 
 /**
@@ -255,16 +255,14 @@ export function ConnectPanel() {
   const c = useConnect((s) => connFor(s, sessionId));
   const liveList = useLive();
   const isSessionLive = sessionId != null && liveList.some((l) => l.id === sessionId);
-  const hasOwnWorkers = useHaa(
-    (s) => haaAvailable && sessionId != null && s.workers.some((w) => w.owner === sessionId),
-  );
+  const hasOwnWorkers = useHaa((s) => sessionId != null && s.workers.some((w) => w.owner === sessionId));
   const hasSubagents = useActiveSubagents(sessionId).length > 0;
   if (!c) {
     if (sessionId != null && isSessionLive && (hasOwnWorkers || hasSubagents)) {
       return (
         <FloatingFoot>
           <SubagentBar sessionId={sessionId} />
-          {haaAvailable && <HaaBar sessionId={sessionId} />}
+          <HaaBar sessionId={sessionId} />
         </FloatingFoot>
       );
     }
@@ -345,7 +343,7 @@ function Panel({ c, isSessionLive, sessionId }: { c: ConnState; isSessionLive: b
       {(isSessionLive || isLive(c)) && (
         <>
           <SubagentBar sessionId={sessionId} c={isLive(c) && c.ready ? c : null} />
-          {haaAvailable && <HaaBar sessionId={c.sessionId ?? sessionId} />}
+          <HaaBar sessionId={c.sessionId ?? sessionId} />
         </>
       )}
       {/* Ended (ccrpc exited, or the Session did): only the line above says so; nothing to type into. */}

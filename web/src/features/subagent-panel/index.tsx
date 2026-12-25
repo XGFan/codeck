@@ -10,11 +10,7 @@ import { RunStatus, useSessionLive } from "@/features/transcript/nodes/Agents";
 import { runState } from "@/features/transcript/runState";
 import { useHaa } from "@/features/haa/store";
 import { isActiveWorker, shortModelName, workerBackend } from "@/features/haa/view";
-
-export const crumbLabel = (run: SubagentRun | undefined, id: string) =>
-  run ? [run.agentType ?? run.name, run.description].filter(Boolean).join(" · ") || id : id;
-
-export const workerLabel = (name: string | null | undefined) => (name ? `haa Worker · ${name}` : "haa Worker");
+import { crumbLabel, workerLabel } from "./labels";
 
 /** Right-side panel showing either the innermost Subagent Run or a haa Worker conversation from `panelStack`. */
 export function SubagentPanel() {

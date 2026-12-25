@@ -8,10 +8,7 @@ import { isActiveWorker } from "./view";
 export { HaaBar } from "./HaaBar";
 export { useHaa } from "./store";
 
-/** haa Worker status is desktop only: not on the daemon's pages (`VITE_IPC=remote`). */
-export const haaAvailable = import.meta.env.VITE_IPC !== "remote";
-
-/** Runs the desktop haa watch while `wanted`: the open Session is Live or connected. Mount once. */
+/** Runs the haa watch while `wanted`: the open Session is Live or connected. Mount once. */
 export function HaaRoot({ wanted }: { wanted: boolean }) {
   const start = useHaa((s) => s.start);
   const setWanted = useHaa((s) => s.setWanted);
@@ -22,7 +19,7 @@ export function HaaRoot({ wanted }: { wanted: boolean }) {
 
 const NONE: readonly HaaWorker[] = [];
 
-/** The Workers `owner` dispatched, as `haa ls` reports them now (none off the desktop); the same array while unchanged. */
+/** The Workers `owner` dispatched, as `haa ls` reports them now; the same array while unchanged. */
 export function useOwnWorkers(owner: string | null): readonly HaaWorker[] {
   const workers = useHaa((s) => s.workers);
   return useMemo(() => (owner ? workers.filter((w) => w.owner === owner) : NONE), [workers, owner]);

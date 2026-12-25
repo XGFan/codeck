@@ -68,6 +68,27 @@ describe("native bridge transport", () => {
     });
   });
 
+  it("gives the Host's haa Workers: the list so far, then each new one, none while not watched", async () => {
+    const worker = (name: string) => JSON.stringify([{ id: name, owner: "s1", name, state: "running", tokens: 1 }]);
+    const postMessage = vi.fn(async () => ({ result: worker("first") }));
+    win.webkit = { messageHandlers: { codeckRpc: { postMessage } } };
+    const api = createNativeRemoteApi();
+    const got: [number, string[]][] = [];
+    await api.onHaaWorkers((id, ws) => got.push([id, ws.map((w) => w.name)]));
+    const push = (name: string) =>
+      win.codeckPage!.event!(JSON.stringify({ event: "haa-workers-event", payload: { workers: worker(name) } }));
+    push("early");
+    expect(got).toEqual([]);
+
+    await api.haaWatch(true, 3);
+    await vi.waitFor(() => expect(got).toEqual([[3, ["first"]]]));
+    push("second");
+    expect(got.at(-1)).toEqual([3, ["second"]]);
+    await api.haaWatch(false, 0);
+    push("late");
+    expect(got).toHaveLength(2);
+  });
+
   it("maps postMessage rejection and synchronous throw to code http", async () => {
     const postMessage = vi.fn(async () => {
       throw new Error("bridge disconnected");

@@ -106,7 +106,6 @@ pub fn event_channel() -> (broadcast::Sender<Utf8Bytes>, EventSink) {
                     | HostEvent::HaaWorkers { .. }
                     | HostEvent::HaaWatchEnded { .. }
                     | HostEvent::KeepAlive { .. }
-                    | HostEvent::WorkerFilesChanged { .. }
                     | HostEvent::LanDevices { .. }
             )
         {
@@ -983,6 +982,12 @@ mod tests {
             paired_offer: None,
             paired_device: None,
         });
+        sink(HostEvent::HaaWorkersLan {
+            workers: "[]".into(),
+        });
+        sink(HostEvent::WorkerFilesChanged {
+            session_ids: vec!["w1".into()],
+        });
         sink(HostEvent::CcrpcLs { ls: "[]".into() });
         sink(HostEvent::Attention {
             done: vec!["s1".into()],
@@ -996,11 +1001,15 @@ mod tests {
             [
                 "connect-state-event",
                 "connect-removed-event",
+                "haa-workers-event",
+                "worker-files-changed-event",
                 "ccrpc-ls-event",
                 "attention-event"
             ]
         );
-        assert_eq!(got[3]["payload"], json!({ "done": ["s1"] }));
+        assert_eq!(got[2]["payload"], json!({ "workers": "[]" }));
+        assert_eq!(got[3]["payload"], json!({ "sessionIds": ["w1"] }));
+        assert_eq!(got[5]["payload"], json!({ "done": ["s1"] }));
         assert_eq!(got[0]["payload"]["holderId"], "H1");
         assert_eq!(got[0]["payload"]["state"], "starting");
         assert_eq!(got[1]["payload"], json!({ "conn": "c1" }));

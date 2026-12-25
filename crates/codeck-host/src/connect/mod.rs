@@ -700,6 +700,10 @@ impl Host {
     /// One call from a client on the LAN (`remote` methods only). The desktop's front end learns from these about
     /// connections it did not start itself; its own calls never come through here.
     pub async fn remote_call(&self, method: &str, args: Value) -> CmdResult<Value> {
+        // Only for LAN clients: the desktop's window has a watch of its own (`haa_watch`).
+        if method == "haa_workers" {
+            return Ok(self.haa_lan.list().into());
+        }
         if method == "ccrpc_disconnect"
             && let Some(conn) = args["conn"].as_str()
         {

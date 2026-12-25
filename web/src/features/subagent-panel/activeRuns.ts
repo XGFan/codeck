@@ -37,6 +37,20 @@ function tasksOf(runs: readonly SubagentRun[], tasks: readonly Task[]): Map<stri
   return out;
 }
 
+/** The Runs `agentId` was launched inside, then itself: what opens it, as its card's 「进入」 would. */
+export function stackOf(runs: readonly SubagentRun[], agentId: string): string[] {
+  const parent = new Map(runs.map((r) => [r.agentId, r.parentAgentId]));
+  const stack: string[] = [];
+  for (let id: string | null | undefined = agentId; id && !stack.includes(id); id = parent.get(id)) stack.unshift(id);
+  return stack;
+}
+
+export const runName = (r: SubagentRun) =>
+  (r.teammate ? (r.name ?? r.agentType) : (r.agentType ?? r.name)) ?? "Subagent";
+
+export const runTokens = (r: SubagentRun) =>
+  r.tokens.input + r.tokens.output + r.tokens.cacheRead + r.tokens.cacheCreation;
+
 /**
  * The Subagent Runs of a main transcript that work now, or (Teammates) wait between rounds. Connected (`tasks`,
  * ccrpc's list), a background Run or Teammate is as ccrpc says, a nested one too, and one it does not list has ended;

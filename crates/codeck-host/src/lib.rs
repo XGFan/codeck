@@ -124,6 +124,7 @@ pub struct Host {
     state: Arc<AppState>,
     ccrpc: ccrpc::CcrpcState,
     haa: haa::HaaState,
+    haa_lan: haa::LanHaa,
     plan_usage: plan_usage::PlanUsageState,
     slash: slash_catalog::SlashCatalog,
     /// With `track_connect`.
@@ -215,6 +216,7 @@ impl Host {
             state,
             ccrpc,
             haa: haa::HaaState::new(),
+            haa_lan: haa::LanHaa::new(),
             plan_usage: plan_usage::PlanUsageState::new(probe_cwd.clone(), probe_pids.clone()),
             slash: slash_catalog::SlashCatalog::new(probe_cwd, probe_pids),
             connect,
@@ -246,6 +248,7 @@ impl Host {
         self.plan_usage.shutdown();
         self.slash.shutdown();
         self.haa.stop();
+        self.haa_lan.stop();
         if let Some(hub) = &self.connect {
             hub.stop();
         }

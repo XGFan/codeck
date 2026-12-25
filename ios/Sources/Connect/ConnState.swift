@@ -201,7 +201,7 @@ struct QueueItem: Decodable, Equatable, Identifiable, Sendable {
 }
 
 /// A background task (`tasks`).
-struct ConnTask: Decodable, Equatable, Identifiable, Sendable {
+struct ConnTask: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var kind: String
     var toolUseId: String?

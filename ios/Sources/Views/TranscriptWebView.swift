@@ -22,6 +22,8 @@ struct PageConnect: Encodable, Equatable {
     var codeCalls: [JSONValue] = []
     /// The main line's text the terminal showed before the transcript had it (the Host folds it).
     var pendingTexts: [JSONValue] = []
+    /// ccrpc's background tasks, which tell the page the Subagents at work; nil when not connected.
+    var tasks: [ConnTask]?
     /// Working: the page shows the progress line at the end of the conversation, as on the desktop.
     var busy = false
     /// What it is doing (Claude Code's spinner line), while busy.
@@ -45,6 +47,7 @@ struct PageConnect: Encodable, Equatable {
             forking: forking,
             codeCalls: c?.codeCalls ?? [],
             pendingTexts: c?.pendingTexts ?? [],
+            tasks: c?.tasks,
             busy: c?.state == .busy,
             progress: c?.state == .busy ? c?.progress.flatMap { $0.text ?? $0.verb } : nil,
             unindexed: unindexed,
@@ -72,6 +75,8 @@ struct TranscriptWebView: UIViewRepresentable {
     var onFork: (String) -> Void = { _ in }
     /// A Subagent Run was opened: the runs it was launched inside, then itself, and its title.
     var onOpenAgent: ([String], String) -> Void = { _, _ in }
+    /// The haa Workers and Subagents of the Session it shows, all of them each time.
+    var onAgents: ([LiveAgent]) -> Void = { _ in }
     /// The page was tapped or dragged.
     var onTouch: () -> Void = {}
 
@@ -139,6 +144,8 @@ struct TranscriptWebView: UIViewRepresentable {
         private(set) var target: URL?
         /// There is something to see.
         private(set) var shown = false
+        /// What the page last told of its Session's haa Workers and Subagents.
+        private var agents: [LiveAgent] = []
         var loadedURL: URL?
         var loadedToken = 0
         var readyFallback: Task<Void, Never>?
@@ -249,7 +256,12 @@ struct TranscriptWebView: UIViewRepresentable {
             eventBridge.resume()
             show(url, token: token)
             // Left with this conversation on it: there is something to see at once.
-            if shown { Task { parent?.onReady() } }
+            if shown {
+                Task {
+                    parent?.onReady()
+                    parent?.onAgents(agents)
+                }
+            }
         }
 
         /// Shows `url`: in the page as it is when it can, else by loading it. A new `token` loads it again.
@@ -261,6 +273,7 @@ struct TranscriptWebView: UIViewRepresentable {
             } else if target != url {
                 target = url
                 shown = false
+                agents = []
                 if ready { open(url) }
             }
         }
@@ -291,6 +304,7 @@ struct TranscriptWebView: UIViewRepresentable {
             loadedToken = token
             ready = false
             shown = false
+            agents = []
             committedURL = nil
             writtenInsets = nil
             writtenConnect = nil
@@ -396,6 +410,14 @@ struct TranscriptWebView: UIViewRepresentable {
                 if let stack = body["stack"] as? [String], let title = body["title"] as? String {
                     parent?.onOpenAgent(stack, title)
                 }
+            case "agents":
+                guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL), let target else { return }
+                let on = HostWebBridge.shown(by: target)
+                guard on.agents.isEmpty, body["sessionId"] as? String == on.sessionId,
+                      let list = LiveAgent.decode(body["agents"])
+                else { return }
+                agents = list
+                parent?.onAgents(list)
             case "copyText":
                 guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
                 if let text = body["text"] as? String { parent?.onCopy(text) }

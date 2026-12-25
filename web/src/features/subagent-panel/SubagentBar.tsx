@@ -1,6 +1,5 @@
 import { Square } from "lucide-react";
 import { useMemo } from "react";
-import type { SubagentRun } from "@/ipc/bindings";
 import type { Task } from "@/ipc/protocol/ccrpc";
 import {
   AgentRow,
@@ -20,7 +19,7 @@ import type { ConnState } from "@/features/connect/state/conn";
 import { errorKey, useConnect } from "@/features/connect/state/store";
 import { useSessionLive } from "@/features/transcript/nodes/Agents";
 import { shortModel } from "@/features/transcript/util";
-import { type ActiveRun, activeRuns } from "./activeRuns";
+import { type ActiveRun, activeRuns, runName, runTokens, stackOf } from "./activeRuns";
 
 /** `activeRuns` of the open Session (`sessionId`), from its main transcript and, Connected, ccrpc's tasks. */
 export function useActiveSubagents(sessionId: string | null, c?: ConnState | null): ActiveRun[] {
@@ -30,8 +29,6 @@ export function useActiveSubagents(sessionId: string | null, c?: ConnState | nul
   const tasks = c && c.sessionId === sessionId ? c.tasks : undefined;
   return useMemo(() => (shown ? activeRuns(shown, live, tasks) : []), [shown, live, tasks]);
 }
-
-const total = (r: SubagentRun) => r.tokens.input + r.tokens.output + r.tokens.cacheRead + r.tokens.cacheCreation;
 
 /** Stops the Run's background task: shown in place of the tokens while the pointer is on its row. */
 function StopButton({ c, task }: { c: ConnState; task: Task }) {
@@ -72,11 +69,11 @@ function SubagentRow({
 }) {
   const { run, state, task } = a;
   const running = state === "running";
-  const name = (run.teammate ? (run.name ?? run.agentType) : (run.agentType ?? run.name)) ?? "Subagent";
+  const name = runName(run);
   const since = running ? run.startedMs : run.endedMs;
   const ms = since == null ? null : Math.max(0, now - since);
   const time = ms == null ? "—" : running ? (ms < 1000 ? "0 秒" : formatDuration(ms, "detail")) : formatIdleFor(ms);
-  const tokens = total(run);
+  const tokens = runTokens(run);
   const stop = c && task && running ? <StopButton c={c} task={task} /> : null;
   return (
     <AgentRow
@@ -127,13 +124,6 @@ function SubagentRow({
 export function SubagentBar({ sessionId, c }: { sessionId: string | null; c?: ConnState | null }) {
   const runs = useActiveSubagents(sessionId, c);
   const { data } = useCurrentTranscript();
-  // A nested Run opens under its parents, as its card's 「进入」 would.
-  const stackOf = (agentId: string) => {
-    const parent = new Map(data?.subagents.map((r) => [r.agentId, r.parentAgentId]));
-    const stack: string[] = [];
-    for (let id: string | null | undefined = agentId; id && !stack.includes(id); id = parent.get(id)) stack.unshift(id);
-    return stack;
-  };
   const top = useUi((s) => s.panelStack.at(-1) ?? null);
   const setPanelStack = useUi((s) => s.setPanelStack);
   const working = runs.filter((a) => a.state === "running").length;
@@ -160,7 +150,7 @@ export function SubagentBar({ sessionId, c }: { sessionId: string | null; c?: Co
             now={now}
             c={c}
             open={top === a.run.agentId}
-            onOpen={() => setPanelStack(top === a.run.agentId ? [] : stackOf(a.run.agentId))}
+            onOpen={() => setPanelStack(top === a.run.agentId ? [] : stackOf(data?.subagents ?? [], a.run.agentId))}
           />
         ))}
       </AgentTableRows>

@@ -1,7 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { installNativeConnect, openAgentInApp, useNativeConnect } from "@/features/connect";
-import { crumbLabel, SubagentPanel, workerLabel } from "@/features/subagent-panel";
+import { HaaRoot } from "@/features/haa";
+import { SubagentPanel } from "@/features/subagent-panel";
+import { crumbLabel, workerLabel } from "@/features/subagent-panel/labels";
+import { useNativeAgents } from "@/features/subagent-panel/nativeAgents";
 import { TranscriptView } from "@/features/transcript";
 import { api } from "@/ipc";
 import type { RemoteApi } from "@/ipc/remote";
@@ -30,6 +33,7 @@ export default function TranscriptPage() {
     shownId ? { sessionId: shownId, scope: MAIN_SCOPE, branchChoices, includeHidden } : null,
   );
   const { data: detail } = useSession(sessionId);
+  useNativeAgents(inPanel ? null : sessionId);
   const titleOf = useRef((id: string) => id);
   titleOf.current = (id) => {
     const opened = parseWorkerPanelId(id);
@@ -85,6 +89,7 @@ export default function TranscriptPage() {
       data-app={inApp || undefined}
       className="transcript-page flex h-full min-h-0 flex-col bg-ground"
     >
+      <HaaRoot wanted={detail?.summary.live != null} />
       {inPanel ? <SubagentPanel /> : <TranscriptView />}
     </div>
   );

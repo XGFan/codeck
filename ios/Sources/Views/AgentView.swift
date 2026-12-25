@@ -18,6 +18,7 @@ struct AgentView: View {
     @State private var phase = SessionDetailView.Phase.loading
     @State private var reloadToken = 0
     @State private var headerBottom: CGFloat = 0
+    @State private var safeBottom: CGFloat = 0
 
     var body: some View {
         ZStack {
@@ -29,7 +30,7 @@ struct AgentView: View {
                 onReady: { phase = .ready },
                 onFailure: { phase = .failed($0) },
                 onCopy: { UIPasteboard.general.string = $0 },
-                bottomInset: 0,
+                bottomInset: safeBottom,
                 topInset: headerBottom + 8,
                 onOpenAgent: { openAgent(AgentRoute(sessionId: route.sessionId, stack: $0, title: $1)) }
             )
@@ -42,6 +43,7 @@ struct AgentView: View {
             case .ready: EmptyView()
             }
         }
+        .onGeometryChange(for: CGFloat.self, of: \.safeAreaInsets.bottom) { safeBottom = $0 }
         .toolbar(.hidden, for: .navigationBar)
         .overlay(alignment: .top) {
             FloatingHeader(title: route.title, backLabel: "返回") { Color.clear }

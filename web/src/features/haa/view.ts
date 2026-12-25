@@ -30,9 +30,13 @@ export function isActiveWorker(w: HaaWorker): boolean {
   return isActiveState(w.state);
 }
 
-/** Elapsed duration in ms: `now - startedAt` for running/asking, `now - lastActive` otherwise; `null` if missing. */
+/** What its duration counts from: `startedAt` for running/asking, `lastActive` otherwise. */
+export const workerSince = (w: HaaWorker): number | undefined =>
+  w.state === "running" || w.state === "asking" ? w.startedAt : w.lastActive;
+
+/** Elapsed duration in ms since `workerSince`; `null` if missing. */
 export function workerDurationMs(w: HaaWorker, now: number): number | null {
-  const ts = w.state === "running" || w.state === "asking" ? w.startedAt : w.lastActive;
+  const ts = workerSince(w);
   if (ts == null) return null;
   return Math.max(0, now - ts);
 }

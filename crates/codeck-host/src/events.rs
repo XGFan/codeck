@@ -47,6 +47,9 @@ pub enum HostEvent {
     HaaWorkers { id: u32, workers: String },
     /// `haa ls --all --json --watch` (instance `id`) ended by itself; `message` is why.
     HaaWatchEnded { id: u32, message: String },
+    /// The Worker list for LAN clients, from the watch the Host keeps for them (`haa::LanHaa`): they get it as
+    /// `HaaWorkers`, without an `id`; the desktop's window has its own.
+    HaaWorkersLan { workers: String },
     /// The Host starts (`active`) or ends refreshing a Session's prompt cache (`keepalive.rs`); `error` is why the
     /// refresh failed. Meanwhile the Session shows a `/btw` panel, so its Live state says waiting.
     KeepAlive {
@@ -57,8 +60,7 @@ pub enum HostEvent {
     /// The 「已完成」 Sessions changed (`attention`).
     Attention { done: Vec<String> },
     /// The files of these haa Worker conversations (agy, codex, pi; read by id, ADR-0021) changed, after a
-    /// debounced filesystem batch: a Worker panel showing one re-reads it. Only for the desktop window (the
-    /// iPhone has no Worker panel); never forwarded to LAN clients.
+    /// debounced filesystem batch: a Worker panel showing one re-reads it.
     WorkerFilesChanged { session_ids: Vec<String> },
     /// The paired LAN device list changed (a device paired or was removed). Only for the desktop window; never
     /// forwarded to LAN clients.
@@ -89,7 +91,7 @@ impl HostEvent {
             HostEvent::ConnectRemoved { .. } => "connect-removed-event",
             HostEvent::CcrpcRemoteConn { .. } => "ccrpc-remote-conn-event",
             HostEvent::CcrpcClosing { .. } => "ccrpc-closing-event",
-            HostEvent::HaaWorkers { .. } => "haa-workers-event",
+            HostEvent::HaaWorkers { .. } | HostEvent::HaaWorkersLan { .. } => "haa-workers-event",
             HostEvent::HaaWatchEnded { .. } => "haa-watch-ended-event",
             HostEvent::KeepAlive { .. } => "keep-alive-event",
             HostEvent::Attention { .. } => "attention-event",
@@ -121,6 +123,7 @@ impl HostEvent {
                 Ok(json!({ "conn": conn, "holderId": holder_id }))
             }
             HostEvent::HaaWorkers { id, workers } => Ok(json!({ "id": id, "workers": workers })),
+            HostEvent::HaaWorkersLan { workers } => Ok(json!({ "workers": workers })),
             HostEvent::HaaWatchEnded { id, message } => Ok(json!({ "id": id, "message": message })),
             HostEvent::KeepAlive {
                 session_id,

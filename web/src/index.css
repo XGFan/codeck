@@ -332,3 +332,8 @@ body {
 .transcript-page [data-testid="rewind-button"]:not([data-native]) {
   display: none;
 }
+
+/* The Worker's current step stays clear of the home indicator. */
+.transcript-page [data-testid="worker-activity"] {
+  padding-bottom: calc(var(--connect-h, 0px) + 6px);
+}

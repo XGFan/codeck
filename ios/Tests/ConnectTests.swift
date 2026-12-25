@@ -238,18 +238,18 @@ final class RewindTests: XCTestCase {
         let off = PageConnect.of(nil, rewinding: nil, rewound: nil, fork: .disabled("目录 /w 已不存在"), forking: false)
         XCTAssertEqual(off, PageConnect())
         let busy = PageConnect.of(c, rewinding: nil, rewound: nil, fork: .enabled, forking: true)
-        XCTAssertEqual(busy, PageConnect(connected: true, idle: false, canFork: true, forking: true, busy: true))
+        XCTAssertEqual(busy, PageConnect(connected: true, idle: false, canFork: true, forking: true, tasks: [], busy: true))
         c.state = .idle
         let idle = PageConnect.of(
             c, rewinding: "u2", rewound: Rewound(sessionId: "s1", uuid: "u1", withCode: true), fork: .hidden, forking: false
         )
-        XCTAssertEqual(idle, PageConnect(connected: true, idle: true, rewinding: "u2", rewound: .init(uuid: "u1", withCode: true)))
+        XCTAssertEqual(idle, PageConnect(connected: true, idle: true, rewinding: "u2", rewound: .init(uuid: "u1", withCode: true), tasks: []))
         // As the page reads it: what is not there is left out.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         XCTAssertEqual(
             String(decoding: try! encoder.encode(busy), as: UTF8.self),
-            #"{"busy":true,"canFork":true,"codeCalls":[],"connected":true,"forking":true,"idle":false,"pendingTexts":[],"unindexed":false}"#
+            #"{"busy":true,"canFork":true,"codeCalls":[],"connected":true,"forking":true,"idle":false,"pendingTexts":[],"tasks":[],"unindexed":false}"#
         )
         // Working: what it is doing, for the progress line at the end of the conversation (the verb when no text).
         c.state = .busy
@@ -272,6 +272,12 @@ final class RewindTests: XCTestCase {
         c.pendingTexts = [["messageId": "m1", "text": "Plan:\n"]]
         let shown = PageConnect.of(c, rewinding: nil, rewound: nil, fork: .hidden, forking: false)
         XCTAssertEqual(shown.pendingTexts.first?["text"], .string("Plan:\n"))
+        // And ccrpc's tasks, by its names.
+        let task = Data(#"{"id":"t1","kind":"agent","tool_use_id":"toolu_1","status":"running","idle":true}"#.utf8)
+        c.tasks = [try! JSONDecoder().decode(ConnTask.self, from: task)]
+        let listed = PageConnect.of(c, rewinding: nil, rewound: nil, fork: .hidden, forking: false)
+        XCTAssertTrue(String(decoding: try! encoder.encode(listed), as: UTF8.self)
+            .contains(#""tasks":[{"id":"t1","idle":true,"kind":"agent","status":"running","tool_use_id":"toolu_1"}]"#))
     }
 
     func testAPromptSentIsKeptUntilThePageShowsIt() {

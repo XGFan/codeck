@@ -170,7 +170,7 @@ test("在 App 里，提示词下的「回退」「Fork」按 App 给的状态显
   await setConnect({ canFork: true, connected: true, idle: true });
   await expect(page.getByTestId("rewind-button")).toHaveCount(2);
   await metas.nth(1).getByTestId("rewind-button").click();
-  expect((await posted()).filter((m) => m.type !== "ready" && m.type !== "content")).toEqual([
+  expect((await posted()).filter((m) => !["ready", "content", "agents"].includes(m.type))).toEqual([
     { type: "fork", nodeId: "91d5-u1" },
     { type: "rewind", nodeId: "91d5-u1" },
   ]);
@@ -206,7 +206,7 @@ async function inApp(page: Page, query: string) {
     posted: () =>
       page.evaluate(() =>
         (window as unknown as { __posted: { type: string }[] }).__posted.filter(
-          (m) => m.type !== "ready" && m.type !== "content",
+          (m) => !["ready", "content", "agents"].includes(m.type),
         ),
       ),
     setConnect: (c: Record<string, unknown>) => page.evaluate((c) => window.codeckPage!.setConnect(c), c),
@@ -345,4 +345,49 @@ test("在 App 里，点 haa Worker 卡片的「查看完整过程」交给 App �
   await expect(panel.getByTestId("panel-breadcrumb")).toBeHidden();
   expect((await panel.boundingBox())!.width).toBe(393);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("在 App 里，Live Session 的 haa Worker 与 Subagent 交给 App 列出；Worker 的一页显示正在做的一步", async ({
+  page,
+}) => {
+  await inApp(page, `sessionId=${RICH_ID}`);
+  await expect(page.getByTestId("prompt-meta").first()).toBeVisible();
+  const agents = () =>
+    page.evaluate(() => {
+      const posted = (window as unknown as { __posted: { type: string; agents?: Record<string, unknown>[] }[] })
+        .__posted;
+      return posted.filter((m) => m.type === "agents").at(-1)?.agents ?? [];
+    });
+  await expect.poll(() => page.evaluate(() => window.__cvHaa!.watching)).toBe(true);
+  const worker = {
+    id: "w1",
+    owner: RICH_ID,
+    name: "alpha",
+    state: "running" as const,
+    model: "codex/gpt-6.2-sol",
+    tokens: 18_400,
+    title: "修复限流边界",
+    activity: "cargo test",
+    startedAt: Date.now() - 15_000,
+    sessionId: "01a21cbf-0000-7000-8000-0000000000c1",
+  };
+  await page.evaluate((w) => window.__cvHaa!.emit([w, { ...w, id: "w2", owner: "another", name: "stranger" }]), worker);
+  await expect
+    .poll(async () => (await agents()).filter((a) => a.kind === "haa"))
+    .toEqual([
+      expect.objectContaining({
+        name: "alpha",
+        task: "修复限流边界",
+        stack: [`haa:${worker.sessionId}`],
+        active: true,
+      }),
+    ]);
+  await page.evaluate(() => window.__cvHaa!.emit([]));
+  await expect.poll(async () => (await agents()).filter((a) => a.kind === "haa")).toEqual([]);
+
+  await page.goto(`/transcript.html?sessionId=${RICH_ID}&agent=${encodeURIComponent(`haa:${worker.sessionId}`)}`);
+  await expect(page.getByTestId("worker-panel").getByTestId("panel-transcript")).toContainText("评审完成");
+  await expect.poll(() => page.evaluate(() => window.__cvHaa!.watching)).toBe(true);
+  await page.evaluate((w) => window.__cvHaa!.emit([w]), worker);
+  await expect(page.getByTestId("worker-activity")).toHaveText("正在做：cargo test");
 });

@@ -6,12 +6,27 @@ struct ConnectBarSlot: View {
     let sessionId: String
     /// For Resume (the directory the Session started in); nil while loading.
     let detail: SessionDetail?
+    /// Its haa Workers and Subagents: listed above the rest, unless a request is to be answered first.
+    let agents: [LiveAgent]
+    let onOpenAgent: ([String], String) -> Void
+    let onListAgents: () -> Void
     let panelMaxHeight: CGFloat
     @Environment(HostModel.self) private var model
+
+    private var asked: Bool {
+        let store = model.connect
+        guard let c = store.conn(for: sessionId), c.isLive else { return false }
+        return !store.requests(of: c).isEmpty
+    }
 
     var body: some View {
         // A VStack that is there even with nothing in it: the page measures it for the Transcript's bottom inset.
         VStack(spacing: 0) {
+            if !agents.isEmpty, !asked {
+                AgentsBar(agents: agents, onOpen: onOpenAgent, onList: onListAgents)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+            }
             content
             Color.clear.frame(height: 0)
         }
