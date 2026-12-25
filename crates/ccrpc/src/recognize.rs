@@ -878,7 +878,7 @@ pub fn trust_dialog(lines: &[String]) -> Option<TrustDialog> {
 }
 
 /// A starting claude has drawn nothing yet: the screen is blank, or ends with the shell's line that
-/// starts it (`ccrpc new` types `command claude …`).
+/// starts it (`command claude …`, which `toh new` types into shells other than fish).
 pub fn nothing_drawn(lines: &[String]) -> bool {
     lines
         .iter()
