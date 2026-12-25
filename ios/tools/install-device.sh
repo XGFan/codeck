@@ -36,6 +36,16 @@ if [[ "$CONFIG" != Release ]]; then
   exit 2
 fi
 
+# 只在真机里找：模拟器可能同名，devicectl 按名字找会报找不到。
+phones="$(xcrun devicectl list devices --quiet --json-output - |
+  jq -r '.result.devices[] | select(.hardwareProperties.reality == "physical") | [.hardwareProperties.udid, .deviceProperties.name] | @tsv')"
+UDID="$(awk -F'\t' -v d="$DEVICE" '$1 == d || $2 == d { print $1 }' <<<"$phones")"
+if [[ -z "$UDID" || "$UDID" == *$'\n'* ]]; then
+  echo "没有唯一一台叫「${DEVICE}」的真机，请从下面选一个 UDID：" >&2
+  echo "$phones" >&2
+  exit 1
+fi
+
 IOS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 # 先找齐证书组的描述文件、entitlements 与签名身份，缺了就不必构建。
@@ -79,7 +89,7 @@ codesign --force --sign "$SIGN" --entitlements "$ENTITLEMENTS" --timestamp=none 
 codesign --verify --deep --strict "$APP"
 echo "已用「${SIGN_NAME}」重签（证书组 ${CERT_DIR}）"
 
-if ! xcrun devicectl device install app --device "$DEVICE" "$APP"; then
+if ! xcrun devicectl device install app --device "$UDID" "$APP"; then
   echo "安装失败。手机上的 CoDeck 若是别的团队签的，先在手机上卸载再重跑。" >&2
   exit 1
 fi
