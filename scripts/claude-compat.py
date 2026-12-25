@@ -65,17 +65,39 @@ def since():
     return float(at or 0)
 
 
+def registered():
+    """Whether a name of a category is registered, by the lists the classifier itself uses."""
+    known = read("crates/transcript/src/known.rs")
+    prompt = read("crates/transcript/src/assemble/prompt.rs").split("#[cfg(test)]")[0]
+
+    def listed(source, const):
+        body = re.search(rf"const {const}: &\[&str\] = &\[(.*?)\];", source, re.S).group(1)
+        return set(re.findall(r'"([^"]+)"', re.sub(r"//.*", "", body)))
+
+    prefixes = tuple(listed(known, "ENTRY_TYPE_PREFIXES"))
+    lists = [listed(known, c) for c in ("ENTRY_TYPES", "BLOCK_TYPES", "TOOLS", "SYSTEM_SUBTYPES")]
+    kinds = listed(prompt, "KNOWN_ORIGIN_KINDS")
+
+    def is_registered(category, name):
+        if category < len(lists):
+            return name in lists[category] or (category == 0 and name.startswith(prefixes))
+        kind = name.removeprefix("origin.kind: ")
+        return kind in kinds if kind != name else f'"{name}"' in prompt
+
+    return is_registered
+
+
 def unknown_names(newest):
     heading("索引里没登记的名字")
     if not os.path.exists(INDEX):
         print(f"没有索引：{INDEX}")
         return
-    known = read("crates/transcript/src/known.rs") + read("crates/transcript/src/assemble/prompt.rs")
+    is_registered = registered()
     db = sqlite3.connect(f"file:{INDEX}?mode=ro", uri=True)
     rows = db.execute("SELECT category, name, version, sum(count) FROM diag_counts GROUP BY 1, 2, 3")
     found = collections.defaultdict(lambda: [0, set()])
     for category, name, version, count in rows:
-        if f'"{name.removeprefix("origin.kind: ")}"' in known:
+        if is_registered(category, name):
             continue
         found[category, name][0] += count
         found[category, name][1].update([version] if version else [])
