@@ -1,6 +1,7 @@
 //! Display caches: assembled Sessions and Subagent Run files kept parsed, validated by a
 //! revision over every source and sidecar file, and extended in place on appends.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -175,6 +176,18 @@ impl Engine {
 
     /// Finds a haa Worker conversation by id in the backend files.
     fn raw_worker_file(&self, sid: &str) -> Option<ScannedFile> {
+        let cached = self.worker_paths.lock().get(sid).cloned();
+        if let Some((path, source)) = cached {
+            if let Ok(md) = std::fs::metadata(&path)
+                && md.is_file()
+            {
+                return Some(scanned_worker_file(sid, path, source, &md));
+            }
+            self.worker_paths
+                .lock()
+                .remove_if(sid, |(cached_path, _)| *cached_path == path);
+        }
+
         let (path, source) = transcript::agy::find_transcript(&self.cfg.agy_root, sid)
             .map(|p| (p, FileSource::Agy))
             .or_else(|| {
@@ -186,18 +199,13 @@ impl Engine {
             })?;
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         let md = std::fs::metadata(&path).ok()?;
-        Some(ScannedFile {
-            path,
-            dev: md.dev(),
-            ino: md.ino(),
-            size: md.size(),
-            mtime_ns: scan::mtime_ns(&md),
-            source,
-            role: FileRole::Main,
-            session_id: sid.to_owned(),
-            agent_id: None,
-            workflow_run_id: None,
-        })
+        if !md.is_file() {
+            return None;
+        }
+        self.worker_paths
+            .lock()
+            .put(sid.to_owned(), (path.clone(), source));
+        Some(scanned_worker_file(sid, path, source, &md))
     }
 
     fn build_sidecar(&self, sid: &str, listing: &SessionDirListing) -> CoreResult<SessionSidecar> {
@@ -354,6 +362,35 @@ impl<K: PartialEq, V> Lru<K, V> {
     pub(super) fn take(&mut self, k: &K) -> Option<V> {
         let i = self.items.iter().position(|(key, _)| key == k)?;
         Some(self.items.remove(i).1)
+    }
+
+    pub(super) fn get<Q>(&mut self, k: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + PartialEq,
+    {
+        let i = self.items.iter().position(|(key, _)| key.borrow() == k)?;
+        if i > 0 {
+            let item = self.items.remove(i);
+            self.items.insert(0, item);
+        }
+        Some(&self.items[0].1)
+    }
+
+    pub(super) fn remove_if<Q>(&mut self, k: &Q, pred: impl FnOnce(&V) -> bool) -> bool
+    where
+        K: Borrow<Q>,
+        Q: ?Sized + PartialEq,
+    {
+        let Some(i) = self.items.iter().position(|(key, _)| key.borrow() == k) else {
+            return false;
+        };
+        if pred(&self.items[i].1) {
+            self.items.remove(i);
+            true
+        } else {
+            false
+        }
     }
 
     pub(super) fn put(&mut self, k: K, v: V) {
@@ -642,6 +679,26 @@ pub(super) fn load_main(
     Ok((states, files))
 }
 
+fn scanned_worker_file(
+    sid: &str,
+    path: PathBuf,
+    source: FileSource,
+    md: &std::fs::Metadata,
+) -> ScannedFile {
+    ScannedFile {
+        path,
+        dev: md.dev(),
+        ino: md.ino(),
+        size: md.size(),
+        mtime_ns: scan::mtime_ns(md),
+        source,
+        role: FileRole::Main,
+        session_id: sid.to_owned(),
+        agent_id: None,
+        workflow_run_id: None,
+    }
+}
+
 pub(super) fn sort_main(main: &mut [ScannedFile]) {
     main.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
 }
@@ -725,5 +782,240 @@ mod tests {
             "revised prompt"
         );
         assert_eq!(st2.lines, 3);
+    }
+
+    fn test_engine(tmp: &Path) -> Engine {
+        Engine::open(crate::EngineConfig {
+            data_root: tmp.join("claude"),
+            data_root_source: crate::model::DataRootSource::Settings,
+            agy_root: tmp.join("agy"),
+            codex_root: tmp.join("codex"),
+            pi_root: tmp.join("pi"),
+            haa_home: tmp.join("haa"),
+            cache_dir: tmp.join("cache"),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn lru_get_promotes_and_remove_if_checks_predicate() {
+        let mut l = Lru::new(2);
+        l.put("a".to_owned(), 1);
+        l.put("b".to_owned(), 2);
+        assert_eq!(l.get("a"), Some(&1));
+        // "a" was promoted to front, so inserting "c" evicts "b".
+        l.put("c".to_owned(), 3);
+        assert_eq!(l.get("b"), None);
+        assert_eq!(l.get("a"), Some(&1));
+        assert!(!l.remove_if("a", |&v| v == 99));
+        assert_eq!(l.get("a"), Some(&1));
+        assert!(l.remove_if("a", |&v| v == 1));
+        assert_eq!(l.get("a"), None);
+    }
+
+    #[test]
+    fn worker_path_cache_hits_without_rescanning_for_codex_and_pi() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = test_engine(tmp.path());
+
+        // Codex worker in an older day directory.
+        let codex_old_dir = tmp.path().join("codex/sessions/2026/01/01");
+        std::fs::create_dir_all(&codex_old_dir).unwrap();
+        let codex_old = codex_old_dir.join("rollout-2026-01-01T00-00-00-codex-1.jsonl");
+        std::fs::write(&codex_old, "{}\n").unwrap();
+        let codex_old_canon = std::fs::canonicalize(&codex_old).unwrap();
+
+        let first = engine.raw_worker_file("codex-1").unwrap();
+        assert_eq!(first.path, codex_old_canon);
+        assert_eq!(first.source, FileSource::Codex);
+
+        // Place a newer rollout with the same id that `codex::find_rollout` would prefer if it scanned.
+        let codex_new_dir = tmp.path().join("codex/sessions/2026/12/31");
+        std::fs::create_dir_all(&codex_new_dir).unwrap();
+        let codex_new = codex_new_dir.join("rollout-2026-12-31T00-00-00-codex-1.jsonl");
+        std::fs::write(&codex_new, "{}\n").unwrap();
+
+        // Second lookup must hit the cached path without running a directory walk.
+        let second = engine.raw_worker_file("codex-1").unwrap();
+        assert_eq!(second.path, codex_old_canon);
+        assert_eq!(second.source, FileSource::Codex);
+
+        // Pi worker in a later project directory.
+        let pi_dir_b = tmp.path().join("pi/sessions/proj-b");
+        std::fs::create_dir_all(&pi_dir_b).unwrap();
+        let pi_b = pi_dir_b.join("2026-01-01_pi-1.jsonl");
+        std::fs::write(&pi_b, "{}\n").unwrap();
+        let pi_b_canon = std::fs::canonicalize(&pi_b).unwrap();
+
+        let first_pi = engine.raw_worker_file("pi-1").unwrap();
+        assert_eq!(first_pi.path, pi_b_canon);
+        assert_eq!(first_pi.source, FileSource::Pi);
+
+        // Place an earlier-sorted project directory that `pi::find_session` would return first if it scanned.
+        let pi_dir_a = tmp.path().join("pi/sessions/proj-a");
+        std::fs::create_dir_all(&pi_dir_a).unwrap();
+        let pi_a = pi_dir_a.join("2026-01-01_pi-1.jsonl");
+        std::fs::write(&pi_a, "{}\n").unwrap();
+
+        let second_pi = engine.raw_worker_file("pi-1").unwrap();
+        assert_eq!(second_pi.path, pi_b_canon);
+        assert_eq!(second_pi.source, FileSource::Pi);
+    }
+
+    #[test]
+    fn worker_path_cache_invalidates_on_codex_archive_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = test_engine(tmp.path());
+
+        let day_dir = tmp.path().join("codex/sessions/2026/05/10");
+        std::fs::create_dir_all(&day_dir).unwrap();
+        let live_path = day_dir.join("rollout-2026-05-10T10-00-00-codex-arch.jsonl");
+        std::fs::write(&live_path, "{}\n").unwrap();
+        let live_canon = std::fs::canonicalize(&live_path).unwrap();
+
+        let first = engine.raw_worker_file("codex-arch").unwrap();
+        assert_eq!(first.path, live_canon);
+        assert_eq!(
+            engine.worker_paths.lock().get("codex-arch"),
+            Some(&(live_canon.clone(), FileSource::Codex))
+        );
+
+        // Simulate codex archiving and compressing the rollout into `archived_sessions/`.
+        std::fs::remove_file(&live_path).unwrap();
+        let archived_dir = tmp.path().join("codex/archived_sessions");
+        std::fs::create_dir_all(&archived_dir).unwrap();
+        let archived_path = archived_dir.join("rollout-2026-05-10T10-00-00-codex-arch.jsonl.zst");
+        std::fs::write(&archived_path, b"compressed").unwrap();
+        let archived_canon = std::fs::canonicalize(&archived_path).unwrap();
+
+        let second = engine.raw_worker_file("codex-arch").unwrap();
+        assert_eq!(second.path, archived_canon);
+        assert_eq!(second.source, FileSource::Codex);
+        assert_eq!(
+            engine.worker_paths.lock().get("codex-arch"),
+            Some(&(archived_canon, FileSource::Codex))
+        );
+    }
+
+    #[test]
+    fn worker_path_cache_evicts_deleted_and_does_not_cache_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = test_engine(tmp.path());
+
+        // Missing worker is not cached, so a newly created file is found immediately.
+        assert!(engine.raw_worker_file("pi-del").is_none());
+        assert_eq!(engine.worker_paths.lock().get("pi-del"), None);
+
+        let pi_dir = tmp.path().join("pi/sessions/proj-1");
+        std::fs::create_dir_all(&pi_dir).unwrap();
+        let pi_path = pi_dir.join("2026-05-10_pi-del.jsonl");
+        std::fs::write(&pi_path, "{}\n").unwrap();
+        let pi_canon = std::fs::canonicalize(&pi_path).unwrap();
+
+        let found = engine.raw_worker_file("pi-del").unwrap();
+        assert_eq!(found.path, pi_canon);
+        assert_eq!(
+            engine.worker_paths.lock().get("pi-del"),
+            Some(&(pi_canon, FileSource::Pi))
+        );
+
+        // Deleting the file returns None and removes the stale entry from `worker_paths`.
+        std::fs::remove_file(&pi_path).unwrap();
+        assert!(engine.raw_worker_file("pi-del").is_none());
+        assert_eq!(engine.worker_paths.lock().get("pi-del"), None);
+    }
+
+    #[test]
+    fn worker_path_cache_evicts_non_regular_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = test_engine(tmp.path());
+
+        let pi_dir = tmp.path().join("pi/sessions/proj-1");
+        std::fs::create_dir_all(&pi_dir).unwrap();
+        let pi_path = pi_dir.join("2026-05-10_pi-dir.jsonl");
+        std::fs::write(&pi_path, "{}\n").unwrap();
+
+        assert!(engine.raw_worker_file("pi-dir").is_some());
+
+        // Replace regular file with a directory at the same path.
+        std::fs::remove_file(&pi_path).unwrap();
+        std::fs::create_dir(&pi_path).unwrap();
+
+        assert!(engine.raw_worker_file("pi-dir").is_none());
+        assert_eq!(engine.worker_paths.lock().get("pi-dir"), None);
+    }
+
+    #[test]
+    #[ignore = "synthetic 6-month tree benchmark; run with --release -- --ignored --nocapture"]
+    fn worker_path_cache_benchmark_6_month_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let codex_sessions = tmp.path().join("codex/sessions");
+        let codex_archived = tmp.path().join("codex/archived_sessions");
+        let pi_sessions = tmp.path().join("pi/sessions");
+        std::fs::create_dir_all(&codex_archived).unwrap();
+
+        // 180 codex day directories with 1500 rollouts.
+        let mut rollout_idx = 0usize;
+        for day in 0..180usize {
+            let month = 1 + (day / 30);
+            let dom = 1 + (day % 30);
+            let dir = codex_sessions.join(format!("2026/{month:02}/{dom:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let count = if day < 60 { 9 } else { 8 };
+            for _ in 0..count {
+                rollout_idx += 1;
+                let file = dir.join(format!(
+                    "rollout-2026-{month:02}-{dom:02}T00-00-00-codex-{rollout_idx:04}.jsonl"
+                ));
+                std::fs::write(&file, "").unwrap();
+            }
+        }
+        assert_eq!(rollout_idx, 1500);
+
+        // 200 archived codex rollouts.
+        for i in 0..200usize {
+            let file =
+                codex_archived.join(format!("rollout-2025-12-01T00-00-00-arch-{i:04}.jsonl.zst"));
+            std::fs::write(&file, "").unwrap();
+        }
+
+        // 40 pi project directories with 400 files; target worker is in the last directory.
+        let target_sid = "pi-target-last";
+        for p in 0..40usize {
+            let dir = pi_sessions.join(format!("proj-{p:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in 0..10usize {
+                let name = if p == 39 && f == 9 {
+                    format!("2026-06-30_{target_sid}.jsonl")
+                } else {
+                    format!("2026-06-30_pi-{p:02}-{f:02}.jsonl")
+                };
+                std::fs::write(dir.join(name), "{}\n").unwrap();
+            }
+        }
+
+        let engine = test_engine(tmp.path());
+
+        // Cold lookup (uncached full scan).
+        let t0 = std::time::Instant::now();
+        let cold = engine.raw_worker_file(target_sid).unwrap();
+        let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(cold.source, FileSource::Pi);
+
+        // 100 cached repeat lookups.
+        let mut times_ms = Vec::with_capacity(100);
+        for _ in 0..100 {
+            let start = std::time::Instant::now();
+            let hit = engine.raw_worker_file(target_sid).unwrap();
+            times_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(hit.path, cold.path);
+        }
+        times_ms.sort_by(f64::total_cmp);
+        let median_ms = times_ms[times_ms.len() / 2];
+        eprintln!("cold_ms={cold_ms:.3} cached_median_ms={median_ms:.5}");
+        assert!(
+            median_ms < 0.05,
+            "expected cached median < 0.05 ms, got {median_ms:.5} ms"
+        );
     }
 }

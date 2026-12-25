@@ -40,6 +40,7 @@ use crate::model::{
     ToolDetailRequest, Transcript, TranscriptChanges, TranscriptRequest, TranscriptScope,
 };
 use crate::paths::{index_db_path, prices_cache_path, projects_dir, sessions_dir};
+use crate::scan::FileSource;
 use crate::{diag, haa, search, stats, usage};
 use changes::Fingerprint;
 use session_cache::{CachedSession, FileState, Lru};
@@ -52,6 +53,8 @@ const AGENT_CACHE_CAP: usize = 4;
 /// Transcripts clients may still have, as fingerprints (tens of KB for a long one). A working Session makes about
 /// one a second.
 const SEEN_CAP: usize = 256;
+/// Resolved haa Worker transcript paths (`agy`, `codex`, `pi`), stat-validated on each hit.
+const WORKER_PATH_CAP: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -96,6 +99,8 @@ pub struct Engine {
     agents: Mutex<Lru<(String, String), (FileState, LoadedFile)>>,
     /// By request and revision.
     seen: Mutex<Lru<(TranscriptRequest, f64), Arc<Fingerprint>>>,
+    /// Resolved haa Worker file paths by session id, stat-validated on hit.
+    worker_paths: Mutex<Lru<String, (PathBuf, FileSource)>>,
     /// Sidecar (size, mtime, session) seen by the last sync; `None` before the first one.
     sidecar_state: Mutex<Option<SidecarState>>,
     /// A sync failed: the next one scans the whole root, whatever its batch names (the sessions
@@ -219,6 +224,7 @@ impl Engine {
             sessions: Mutex::new(Lru::new(SESSION_CACHE_CAP)),
             agents: Mutex::new(Lru::new(AGENT_CACHE_CAP)),
             seen: Mutex::new(Lru::new(SEEN_CAP)),
+            worker_paths: Mutex::new(Lru::new(WORKER_PATH_CAP)),
             sidecar_state: Mutex::new(None),
             full_scan_next: AtomicBool::new(false),
             ignore_live_cwd: None,
@@ -434,6 +440,7 @@ impl Engine {
             self.index.reset()?;
             *self.sessions.lock() = Lru::new(SESSION_CACHE_CAP);
             *self.agents.lock() = Lru::new(AGENT_CACHE_CAP);
+            *self.worker_paths.lock() = Lru::new(WORKER_PATH_CAP);
             *self.sidecar_state.lock() = None;
         }
         let mut cs = self.scan_all(p)?;
