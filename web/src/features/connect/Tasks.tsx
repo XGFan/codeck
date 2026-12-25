@@ -134,11 +134,15 @@ function KindTasks({
   return (
     <Popover.Root open={shown} onOpenChange={onShown}>
       <Popover.Trigger className={footBtn} data-testid={`tasks-${kind}`} title={`后台运行中：${n} 个 ${k.label}`}>
-        <k.Icon size={14} strokeWidth={1.7} aria-hidden />
+        <k.Icon size={14} strokeWidth={1.8} aria-hidden />
         {n} {k.label}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="start" sideOffset={4} className="z-50 w-96 rounded-xl bg-ground p-2 shadow-float">
+        <Popover.Content
+          align="start"
+          sideOffset={4}
+          className="fade-in z-50 w-96 rounded-xl bg-ground p-2 shadow-float"
+        >
           <ul className="max-h-80 space-y-0.5 overflow-y-auto" data-testid="tasks-list" data-kind={kind}>
             {list.map((t) => {
               const target = open(t);

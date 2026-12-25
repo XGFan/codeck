@@ -77,7 +77,7 @@ function QuotaPopoverBody({
         onClick={onOpenStats}
         className="flex h-[30px] items-center justify-center gap-1.5 rounded-md border border-border bg-ground text-[12px] text-text hover:bg-selection focus-ring"
       >
-        <ChartColumn size={15} strokeWidth={1.7} aria-hidden />
+        <ChartColumn size={15} strokeWidth={1.6} aria-hidden />
         打开统计
       </button>
     </>
@@ -127,7 +127,7 @@ export function QuotaNavButton({ className, side = "top" }: { className?: string
           align="start"
           sideOffset={8}
           collisionPadding={8}
-          className="z-50 flex w-[296px] flex-col gap-3 rounded-xl bg-ground p-[14px] text-text shadow-float outline-none"
+          className="fade-in z-50 flex w-[296px] flex-col gap-3 rounded-xl bg-ground p-[14px] text-text shadow-float outline-none"
         >
           <QuotaPopoverBody
             usage={state.usage}

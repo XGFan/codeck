@@ -26,8 +26,8 @@ const LEVEL_BG: Record<HeatLevel, string> = {
 const HOUR_GROUPS = ["0–6 时", "6–12 时", "12–18 时", "18–24 时"] as const;
 
 const BLOCK_DENSITY = {
-  1: { blockGap: "gap-1.5", gridGap: "gap-1", cell: "h-[34px] rounded-[6px]", blank: "h-[34px]" },
-  2: { blockGap: "gap-1", gridGap: "gap-[3px]", cell: "h-[22px] rounded-[4px]", blank: "h-[22px]" },
+  1: { blockGap: "gap-1.5", gridGap: "gap-1", cell: "h-[34px] rounded-md", blank: "h-[34px]" },
+  2: { blockGap: "gap-1", gridGap: "gap-[3px]", cell: "h-[22px] rounded-sm", blank: "h-[22px]" },
   4: { blockGap: "gap-1", gridGap: "gap-[2px]", cell: "h-[12px] rounded-[2px]", blank: "h-[12px]" },
 } as const;
 
@@ -37,7 +37,7 @@ interface ScopedTip extends FreqTipTarget {
 
 function Legend({ caption }: { caption: string }) {
   return (
-    <div className="flex items-center gap-1.5 text-[10px] text-secondary">
+    <div className="flex items-center gap-1.5 text-[11px] text-secondary">
       <span>少</span>
       {([0, 1, 2, 3, 4] as const).map((lv) => (
         <i key={lv} className={cn("block size-[10px] rounded-[2px]", LEVEL_BG[lv])} aria-hidden />
@@ -66,14 +66,14 @@ function HourlyGridSection({ grid, theme }: { grid: HourlyGrid; theme: Theme }) 
         <div className="flex items-center gap-2">
           <span className="w-[26px] shrink-0" />
           {HOUR_GROUPS.map((g) => (
-            <span key={g} className="flex-1 text-[10px] text-secondary">
+            <span key={g} className="flex-1 text-[11px] text-secondary">
               {g}
             </span>
           ))}
         </div>
         {grid.rows.map((row) => (
           <div key={row.day} data-testid="freq-hour-row" className="flex items-center gap-2">
-            <span className="w-[26px] shrink-0 text-[10px] whitespace-nowrap text-secondary">{row.weekday}</span>
+            <span className="w-[26px] shrink-0 text-[11px] whitespace-nowrap text-secondary">{row.weekday}</span>
             {[0, 6, 12, 18].map((offset) => (
               <span key={offset} className="grid flex-1 grid-cols-6 gap-[2px]">
                 {row.cells
@@ -125,7 +125,7 @@ function MonthBlockCard({
     <div data-testid="freq-month-block" className={cn("flex min-w-0 flex-col", style.blockGap)}>
       <span className="text-[11px] text-secondary">{block.label}</span>
       {showWeekdays && (
-        <div data-testid="freq-weekdays" className="grid grid-cols-7 gap-1 text-center text-[10px] text-secondary">
+        <div data-testid="freq-weekdays" className="grid grid-cols-7 gap-1 text-center text-[11px] text-secondary">
           {WEEKDAYS_MON.map((w) => (
             <span key={w}>{w}</span>
           ))}
@@ -278,7 +278,7 @@ export function FrequencyPanel({
       data-testid="stats-frequency"
       data-mode={mode}
       aria-label="使用频率"
-      className="flex min-h-0 min-w-0 flex-col gap-2.5 rounded-[10px] border border-border bg-ground px-3.5 py-3"
+      className="flex min-h-0 min-w-0 flex-col gap-2.5 rounded-xl border border-border bg-ground px-3.5 py-3"
     >
       <div className="flex items-center gap-3">
         <h2 className="m-0 flex-1 text-[13px] font-semibold">使用频率</h2>

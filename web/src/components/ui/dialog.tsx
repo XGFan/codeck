@@ -7,10 +7,10 @@ export const Dialog = DialogPrimitive.Root;
 export function DialogContent({ className, children, ...props }: ComponentProps<typeof DialogPrimitive.Content>) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/25" />
+      <DialogPrimitive.Overlay className="fade-in fixed inset-0 z-50 bg-black/25" />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 w-[480px] max-w-[90vw] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-ground p-5 shadow-dialog",
+          "fade-in fixed left-1/2 top-1/2 z-50 w-[480px] max-w-[90vw] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-ground p-5 shadow-dialog",
           className,
         )}
         {...props}
@@ -33,10 +33,10 @@ export function PanelDialogContent({
 }: ComponentProps<typeof DialogPrimitive.Content> & { overlayTestId?: string }) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay data-testid={overlayTestId} className="fixed inset-0 z-50 bg-black/20" />
+      <DialogPrimitive.Overlay data-testid={overlayTestId} className="fade-in fixed inset-0 z-50 bg-black/20" />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 z-50 -translate-x-1/2 overflow-hidden rounded-2xl text-text shadow-dialog",
+          "fade-in fixed left-1/2 z-50 -translate-x-1/2 overflow-hidden rounded-2xl text-text shadow-dialog",
           className,
         )}
         {...props}
@@ -48,7 +48,7 @@ export function PanelDialogContent({
 }
 
 export function DialogTitle({ className, ...props }: ComponentProps<typeof DialogPrimitive.Title>) {
-  return <DialogPrimitive.Title className={cn("mb-3 text-[15px] font-semibold", className)} {...props} />;
+  return <DialogPrimitive.Title className={cn("mb-3 text-[16px] font-semibold", className)} {...props} />;
 }
 
 export const DialogDescription = DialogPrimitive.Description;

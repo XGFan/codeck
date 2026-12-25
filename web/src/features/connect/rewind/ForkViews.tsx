@@ -76,7 +76,7 @@ function OwnForkButton({ sessionId, nodeId }: { sessionId: string; nodeId: strin
               : "text-secondary opacity-0 group-focus-within/copy:opacity-100 group-hover/copy:opacity-100 hover:bg-selection hover:text-text focus-visible:opacity-100 disabled:hover:bg-transparent disabled:hover:text-secondary data-[state=open]:opacity-100",
           )}
         >
-          <GitFork size={11} strokeWidth={1.8} aria-hidden />
+          <GitFork size={11} strokeWidth={2} aria-hidden />
           {running ? "Fork 中…" : "Fork"}
         </button>
       </DropdownMenuTrigger>
@@ -98,10 +98,10 @@ function OwnForkButton({ sessionId, nodeId }: { sessionId: string; nodeId: strin
 function ForkItem({ label, desc }: { label: string; desc: string }) {
   return (
     <span className="flex min-w-0 items-start gap-2">
-      <GitFork size={13} strokeWidth={1.5} className="mt-[3px] shrink-0" aria-hidden />
+      <GitFork size={13} strokeWidth={1.8} className="mt-[3px] shrink-0" aria-hidden />
       <span className="flex min-w-0 flex-col">
         <span>{label}</span>
-        <span className="text-[11.5px] text-secondary">{desc}</span>
+        <span className="text-[12px] text-secondary">{desc}</span>
       </span>
     </span>
   );
@@ -118,9 +118,9 @@ export function ForkMenuItem({ sessionId }: { sessionId: string }) {
       className="data-[disabled]:text-secondary"
       onSelect={() => start(null, null)}
     >
-      <GitFork size={13} strokeWidth={1.5} aria-hidden />
+      <GitFork size={13} strokeWidth={1.8} aria-hidden />
       {forking ? "Fork 中…" : "Fork"}
-      {offer.kind === "disabled" && <span className="ml-3 text-[11.5px] text-secondary">{offer.why}</span>}
+      {offer.kind === "disabled" && <span className="ml-3 text-[12px] text-secondary">{offer.why}</span>}
     </DropdownMenuItem>
   );
 }
@@ -141,7 +141,7 @@ export function ForkPending({ sessionId }: { sessionId: string }) {
       onClick={() => target && useUi.getState().selectSession(target)}
       className={cn(pill, "disabled:opacity-60")}
     >
-      <GitFork size={13} strokeWidth={1.6} aria-hidden />
+      <GitFork size={13} strokeWidth={1.8} aria-hidden />
       Fork 中…
     </button>
   );

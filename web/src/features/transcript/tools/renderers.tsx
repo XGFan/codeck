@@ -44,7 +44,7 @@ export interface RenderProps {
   ctx: ToolCtx | null;
 }
 
-const ip = { size: 14, strokeWidth: 1.6, "aria-hidden": true } as const;
+const ip = { size: 14, strokeWidth: 1.8, "aria-hidden": true } as const;
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 const isErr = (c: ToolCall) => c.result?.isError === true;
@@ -364,7 +364,7 @@ function StatusIcon({ status }: { status: string }) {
   if (status === "completed") return <Check size={13} strokeWidth={2.2} className="text-live" aria-label="已完成" />;
   if (status === "in_progress")
     return <CircleDot size={13} strokeWidth={1.8} className="text-accent" aria-label="进行中" />;
-  return <Circle size={13} strokeWidth={1.6} className="text-secondary" aria-label="待办" />;
+  return <Circle size={13} strokeWidth={1.8} className="text-secondary" aria-label="待办" />;
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -549,7 +549,7 @@ export function SendMessageView({ nodeId, call, startMs }: RenderProps) {
       {call.result && (
         <div
           data-testid="send-status"
-          className="flex flex-wrap items-center gap-x-2 border-t border-border bg-list px-3 py-1.5 text-[11.5px] text-secondary"
+          className="flex flex-wrap items-center gap-x-2 border-t border-border bg-list px-3 py-1.5 text-[12px] text-secondary"
         >
           {failed ? (
             <span className="whitespace-pre-wrap text-error">{res?.message ?? call.result.text}</span>

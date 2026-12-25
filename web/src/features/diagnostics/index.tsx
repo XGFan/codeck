@@ -64,9 +64,9 @@ const toneClass: Record<Tone, string> = {
 
 function Card({ label, value, tone, testId }: { label: string; value: string; tone: Tone; testId: string }) {
   return (
-    <div data-testid={testId} className={`rounded-[10px] border px-3 py-2.5 ${toneClass[tone]}`}>
-      <div className={`text-xs ${tone === "neutral" ? "text-secondary" : ""}`}>{label}</div>
-      <div className="text-xl font-semibold tabular-nums">{value}</div>
+    <div data-testid={testId} className={`rounded-xl border px-3 py-2.5 ${toneClass[tone]}`}>
+      <div className={`text-[12px] ${tone === "neutral" ? "text-secondary" : ""}`}>{label}</div>
+      <div className="text-[16px] font-semibold tabular-nums">{value}</div>
     </div>
   );
 }
@@ -98,7 +98,7 @@ function NameCountSection({ title, rows, testId }: { title: string; rows: NameCo
         {rows.map((r) => (
           <div
             key={r.name}
-            className="grid gap-3 border-b border-border px-3 py-1.5 text-xs last:border-b-0"
+            className="grid gap-3 border-b border-border px-3 py-1.5 text-[12px] last:border-b-0"
             style={{ gridTemplateColumns: "2fr 1fr 1fr" }}
           >
             <code className="truncate font-mono">{r.name}</code>
@@ -146,8 +146,10 @@ export function DiagnosticsContent() {
   };
 
   if (error)
-    return <div className="px-8 pt-[52px] text-xs text-error select-text">诊断数据读取失败：{errorText(error)}</div>;
-  if (!d) return <div className="px-8 pt-[52px] text-xs text-secondary">正在读取诊断数据…</div>;
+    return (
+      <div className="px-8 pt-[52px] text-[12px] text-error select-text">诊断数据读取失败：{errorText(error)}</div>
+    );
+  if (!d) return <div className="px-8 pt-[52px] text-[12px] text-secondary">正在读取诊断数据…</div>;
 
   const busy = phase === "scanning" || phase === "indexingText" || rescan.isPending;
   const flagged = d.versions
@@ -173,7 +175,7 @@ export function DiagnosticsContent() {
       }
     >
       {actionError && (
-        <div role="alert" className="text-xs text-error">
+        <div role="alert" className="text-[12px] text-error">
           {actionError}
         </div>
       )}
@@ -218,7 +220,7 @@ export function DiagnosticsContent() {
 
       <section data-testid="diag-versions" className="flex flex-col gap-1.5">
         <h3 className="m-0 text-[13px] font-semibold">Claude Code 版本</h3>
-        <div data-testid="diag-versions-summary" className="text-xs text-secondary">
+        <div data-testid="diag-versions-summary" className="text-[12px] text-secondary">
           {versionSummary(
             d.versions.map((v) => v.version),
             flagged.length,
@@ -231,7 +233,7 @@ export function DiagnosticsContent() {
               <div
                 key={v.version}
                 data-testid="diag-version-row"
-                className="grid gap-3 border-b border-border px-3 py-1.5 text-xs tabular-nums last:border-b-0"
+                className="grid gap-3 border-b border-border px-3 py-1.5 text-[12px] tabular-nums last:border-b-0"
                 style={{ gridTemplateColumns: "2fr repeat(4, 1fr)" }}
               >
                 <code className="font-mono">{v.version}</code>
@@ -248,13 +250,13 @@ export function DiagnosticsContent() {
       <section data-testid="diag-failures" className="flex flex-col gap-1.5">
         <h3 className="m-0 text-[13px] font-semibold">解析失败的文件</h3>
         {d.filesWithFailures.length === 0 ? (
-          <div className="text-xs text-secondary">没有解析失败的文件</div>
+          <div className="text-[12px] text-secondary">没有解析失败的文件</div>
         ) : (
           <div className="overflow-hidden rounded-lg border border-border">
             {d.filesWithFailures.map((f) => (
               <div
                 key={f.path}
-                className="flex flex-wrap items-center gap-3 border-b border-border px-3 py-1.5 text-xs last:border-b-0"
+                className="flex flex-wrap items-center gap-3 border-b border-border px-3 py-1.5 text-[12px] last:border-b-0"
               >
                 <code className="min-w-60 flex-[3] truncate font-mono text-[11px]" title={f.path}>
                   {f.path}
@@ -270,7 +272,7 @@ export function DiagnosticsContent() {
         )}
       </section>
 
-      <div data-testid="diag-integrity" className="flex gap-6 text-xs text-secondary">
+      <div data-testid="diag-integrity" className="flex gap-6 text-[12px] text-secondary">
         <span>
           重复 uuid <b className="tabular-nums text-text">{formatCount(d.duplicateUuids)}</b>
         </span>

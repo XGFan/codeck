@@ -170,7 +170,7 @@ export function ModelPicker({ c }: { c: ConnState }) {
               <button
                 type="submit"
                 disabled={!other.trim()}
-                className={cn("h-7 shrink-0 rounded-md bg-accent px-2.5 text-[12.5px] text-white disabled:opacity-40")}
+                className={cn("h-7 shrink-0 rounded-md bg-accent px-2.5 text-[13px] text-white disabled:opacity-40")}
               >
                 切换
               </button>

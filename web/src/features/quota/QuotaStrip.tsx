@@ -18,7 +18,7 @@ export function QuotaStrip({ now }: { now: Date }) {
         data-testid="quota-strip"
         data-state="loading"
         aria-label="订阅额度"
-        className="flex flex-col gap-3 rounded-[10px] border border-border bg-ground px-[14px] py-[12px] @2xl:flex-row @2xl:items-stretch @2xl:gap-5"
+        className="flex flex-col gap-3 rounded-xl border border-border bg-ground px-[14px] py-[12px] @2xl:flex-row @2xl:items-stretch @2xl:gap-5"
       >
         <div className="flex shrink-0 flex-col justify-center gap-1.5 @2xl:w-[96px]">
           <h2 className="m-0 text-[13px] font-semibold">额度</h2>
@@ -38,7 +38,7 @@ export function QuotaStrip({ now }: { now: Date }) {
         data-testid="quota-strip"
         data-state="failed"
         aria-label="订阅额度"
-        className="flex flex-col gap-2 rounded-[10px] border border-border bg-ground px-[14px] py-[12px] @2xl:flex-row @2xl:items-stretch @2xl:gap-5"
+        className="flex flex-col gap-2 rounded-xl border border-border bg-ground px-[14px] py-[12px] @2xl:flex-row @2xl:items-stretch @2xl:gap-5"
       >
         <div className="flex shrink-0 flex-col justify-center gap-1.5 @2xl:w-[96px]">
           <h2 className="m-0 text-[13px] font-semibold">额度</h2>
@@ -78,7 +78,7 @@ export function QuotaStrip({ now }: { now: Date }) {
       data-testid="quota-strip"
       data-state="ok"
       aria-label="订阅额度"
-      className="flex flex-col gap-3 rounded-[10px] border border-border bg-ground px-[14px] py-[12px] @2xl:flex-row @2xl:items-stretch @2xl:gap-5"
+      className="flex flex-col gap-3 rounded-xl border border-border bg-ground px-[14px] py-[12px] @2xl:flex-row @2xl:items-stretch @2xl:gap-5"
     >
       <div className="flex shrink-0 flex-row items-center gap-2 @2xl:w-[96px] @2xl:flex-col @2xl:items-start @2xl:justify-center @2xl:gap-1.5">
         <h2 className="m-0 text-[13px] font-semibold">额度</h2>

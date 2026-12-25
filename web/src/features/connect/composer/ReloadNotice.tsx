@@ -53,7 +53,7 @@ export function ReloadNotice({
       {names && (c.state === "idle" || reloading) && (
         <NoticeCard
           testId="slash-changed"
-          icon={<RefreshCw size={17} strokeWidth={1.7} />}
+          icon={<RefreshCw size={18} strokeWidth={1.6} />}
           title="检测到插件有改动"
           desc={
             names
@@ -76,7 +76,7 @@ export function ReloadNotice({
       {done && !names && (
         <NoticeCard
           testId="slash-reloaded"
-          icon={<RefreshCw size={17} strokeWidth={1.7} />}
+          icon={<RefreshCw size={18} strokeWidth={1.6} />}
           title="已提交 Reload"
           onClose={() => setDone(false)}
         />

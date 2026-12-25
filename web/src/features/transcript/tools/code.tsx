@@ -56,7 +56,7 @@ export function CodeRunView({ nodeId, call, startMs }: RenderProps) {
           {description ? (
             <span className="min-w-0 truncate">{description}</span>
           ) : (
-            <Mono className="text-[11.5px]">{code.split("\n", 1)[0]}</Mono>
+            <Mono className="text-[12px]">{code.split("\n", 1)[0]}</Mono>
           )}
           <span className="shrink-0">· {lines} 行</span>
         </>

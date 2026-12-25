@@ -67,7 +67,7 @@ export function FreqTip({ tip, theme, onDismiss }: { tip: FreqTipTarget | null; 
         boxShadow: "0 4px 14px rgba(0,0,0,.18)",
         visibility: "hidden",
       }}
-      className="pointer-events-none fixed top-0 left-0 z-60 rounded-[6px] border px-[9px] py-[6px] text-[12px] leading-[1.5] whitespace-nowrap"
+      className="pointer-events-none fixed top-0 left-0 z-60 rounded-md border px-[9px] py-[6px] text-[12px] leading-[1.5] whitespace-nowrap"
     >
       <div className="font-semibold">{tip.title}</div>
       <div className="tabular-nums">{formatCount(tip.requests)} 次请求</div>

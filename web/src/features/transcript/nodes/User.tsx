@@ -56,7 +56,7 @@ export function UserPromptView({ node, body, branch }: { node: Node; body: UserB
         {o.kind === "command" ? (
           <>
             {/* Like the terminal: the command token stands out, its arguments read as prose. */}
-            <code data-testid="command-name" className="font-mono text-[12.5px] font-semibold text-accent">
+            <code data-testid="command-name" className="font-mono text-[13px] font-semibold text-accent">
               {o.name}
             </code>
             {/* `!` shell commands read as typed: `!git status`. */}
@@ -76,7 +76,7 @@ export function UserPromptView({ node, body, branch }: { node: Node; body: UserB
       <div
         data-testid="prompt-meta"
         className={cn(
-          "flex items-center gap-1.5 text-[11.5px] text-secondary select-none",
+          "flex items-center gap-1.5 text-[12px] text-secondary select-none",
           fresh && "prompt-arrive-meta",
           // Room for the buttons its own entry brings (`NATIVE_ACTION`).
           node.id === SENT_PROMPT_NODE && "min-h-[30px]",
@@ -154,7 +154,7 @@ function PromptText({ text, node, body }: { text: string; node: Node; body: User
     p.kind === "text" ? (
       words(p.text, i)
     ) : p.kind === "code" ? (
-      <code key={i} data-testid="prompt-code" className="rounded bg-code px-[5px] py-px font-mono text-[12.5px]">
+      <code key={i} data-testid="prompt-code" className="rounded bg-code px-[5px] py-px font-mono text-[13px]">
         {p.text}
       </code>
     ) : (
@@ -211,7 +211,7 @@ export function NotificationRow({ node, body }: { node: Node; body: UserBody }) 
       nodeId={node.id}
       className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 px-3 text-[12px] text-secondary"
     >
-      <Clock size={13} strokeWidth={1.5} className="shrink-0" aria-hidden />
+      <Clock size={13} strokeWidth={1.8} className="shrink-0" aria-hidden />
       <span data-testid="task-notification" className="min-w-0 max-w-full text-center">
         {n.kind}{" "}
         {n.name && (
@@ -323,7 +323,7 @@ function MessageCard({
   children: ReactNode;
 }) {
   return (
-    <div data-testid={testId} className="flex flex-col gap-1.5 rounded-[10px] border border-border px-3 py-2.5">
+    <div data-testid={testId} className="flex flex-col gap-1.5 rounded-xl border border-border px-3 py-2.5">
       <div className="flex items-center gap-2 text-[12px] text-secondary">
         <Dot color={color} />
         <span className="font-semibold text-text">{who}</span>
@@ -441,9 +441,9 @@ function TeammateDone({
             className="flex min-w-0 items-center gap-1.5 text-left text-[12px] text-secondary hover:text-text"
           >
             {open ? (
-              <ChevronDown size={12} strokeWidth={1.8} className="shrink-0" aria-hidden />
+              <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
             ) : (
-              <ChevronRight size={12} strokeWidth={1.8} className="shrink-0" aria-hidden />
+              <ChevronRight size={12} strokeWidth={2} className="shrink-0" aria-hidden />
             )}
             <span className="shrink-0">报告</span>
             <span className="min-w-0 truncate">{previewOf(r)}</span>

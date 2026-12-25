@@ -124,7 +124,7 @@ export function UsagePanel({
     <section
       data-testid="stats-usage"
       aria-label="用量"
-      className="flex min-h-0 min-w-0 flex-col gap-3 rounded-[10px] border border-border bg-ground px-3.5 py-3"
+      className="flex min-h-0 min-w-0 flex-col gap-3 rounded-xl border border-border bg-ground px-3.5 py-3"
     >
       <div className="flex items-center gap-3">
         <h2 className="m-0 flex-1 text-[13px] font-semibold">用量</h2>
@@ -190,7 +190,7 @@ export function UsagePanel({
                 color: theme.ink,
                 boxShadow: "0 4px 14px rgba(0,0,0,.18)",
               }}
-              className="pointer-events-none absolute top-full right-0 z-10 flex flex-col gap-0.5 rounded-[6px] border px-[9px] py-[6px] text-left text-[12px] leading-[1.5] whitespace-nowrap"
+              className="pointer-events-none absolute top-full right-0 z-10 flex flex-col gap-0.5 rounded-md border px-[9px] py-[6px] text-left text-[12px] leading-[1.5] whitespace-nowrap"
             >
               <div className="font-semibold">输入构成</div>
               {INPUT_PARTS.map((p) => (

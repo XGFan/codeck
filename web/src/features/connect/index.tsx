@@ -319,7 +319,7 @@ function Panel({ c, isSessionLive, sessionId }: { c: ConnState; isSessionLive: b
         <NoticeCard
           tone="error"
           testId="proc-exit"
-          icon={<Unplug size={18} strokeWidth={1.7} />}
+          icon={<Unplug size={18} strokeWidth={1.6} />}
           title={`ccrpc 已退出（${c.procExit.code == null ? "被信号终止" : `退出码 ${c.procExit.code}`}）`}
           desc={c.fatal ?? (c.procExit.stderr ? lastLine(c.procExit.stderr) : undefined)}
           action={
@@ -334,7 +334,7 @@ function Panel({ c, isSessionLive, sessionId }: { c: ConnState; isSessionLive: b
         <NoticeCard
           key={n.id}
           testId="notice"
-          icon={<Info size={18} strokeWidth={1.7} />}
+          icon={<Info size={18} strokeWidth={1.6} />}
           title={n.text}
           onClose={() => dismiss(c.conn, n.id)}
         />
@@ -373,7 +373,7 @@ function SessionExited({ c }: { c: ConnState }) {
   return (
     <NoticeCard
       testId="session-exit"
-      icon={<Unplug size={18} strokeWidth={1.7} />}
+      icon={<Unplug size={18} strokeWidth={1.6} />}
       title="Session 已结束"
       action={
         offer && offer.kind !== "hidden" && sessionId && d?.cwd

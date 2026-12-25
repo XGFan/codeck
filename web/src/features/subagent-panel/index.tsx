@@ -89,7 +89,7 @@ function WorkerPanel({ ownerSessionId, workerSessionId }: { ownerSessionId: stri
             onClick={close}
             className="flex size-[26px] items-center justify-center rounded-md text-text/80 hover:bg-selection"
           >
-            <X size={12} strokeWidth={1.8} aria-hidden />
+            <X size={12} strokeWidth={2} aria-hidden />
           </button>
         </nav>
         <div data-testid="panel-meta" className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-secondary">
@@ -219,7 +219,7 @@ function Panel({ sessionId, stack }: { sessionId: string; stack: string[] }) {
             onClick={close}
             className="flex size-[26px] items-center justify-center rounded-md text-text/80 hover:bg-selection"
           >
-            <X size={12} strokeWidth={1.8} aria-hidden />
+            <X size={12} strokeWidth={2} aria-hidden />
           </button>
         </nav>
         <div data-testid="panel-meta" className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-secondary">

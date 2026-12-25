@@ -50,10 +50,7 @@ function RoleLine({ role }: { role: RoleInfo }) {
 /** Under a turn's answer: copy all of it, and when it was written. */
 function AnswerActions({ text, timeMs }: { text: string; timeMs: number | null }) {
   return (
-    <div
-      data-testid="answer-actions"
-      className="-mt-1 flex items-center gap-2 text-[11.5px] text-secondary select-none"
-    >
+    <div data-testid="answer-actions" className="-mt-1 flex items-center gap-2 text-[12px] text-secondary select-none">
       <CopyButton text={text} className="opacity-100" />
       <span>{clock(timeMs)}</span>
     </div>
@@ -148,7 +145,7 @@ function ToolGroup({ row }: { row: Extract<Row, { kind: "group" }> }) {
         )}
         {failed && (
           <span className="flex shrink-0 items-center gap-1 text-error">
-            <CircleX size={12} strokeWidth={1.8} aria-hidden />
+            <CircleX size={12} strokeWidth={2} aria-hidden />
             {row.failedCount} 失败
           </span>
         )}
@@ -222,21 +219,21 @@ function Thinking({ nodeId, text }: { nodeId: string; text: string }) {
         onClick={() => toggle(key)}
         className="flex min-h-7 items-center gap-2 text-[13px] text-secondary hover:text-text"
       >
-        <Lightbulb size={14} strokeWidth={1.6} className="shrink-0" aria-hidden />
+        <Lightbulb size={14} strokeWidth={1.8} className="shrink-0" aria-hidden />
         <span>思考</span>
         <span data-testid="thinking-lines" className="text-[12px]">
           {lines} 行
         </span>
         {open ? (
-          <ChevronDown size={12} strokeWidth={1.8} className="shrink-0" aria-hidden />
+          <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
         ) : (
-          <ChevronRight size={12} strokeWidth={1.8} className="shrink-0" aria-hidden />
+          <ChevronRight size={12} strokeWidth={2} className="shrink-0" aria-hidden />
         )}
       </button>
       {open && (
         <div
           data-testid="thinking-text"
-          className="mt-0.5 mb-1 ml-[22px] rounded-lg bg-list px-3 py-2 text-[12.5px] leading-[1.6] whitespace-pre-wrap text-secondary"
+          className="mt-0.5 mb-1 ml-[22px] rounded-lg bg-list px-3 py-2 text-[13px] leading-[1.6] whitespace-pre-wrap text-secondary"
         >
           {body}
         </div>

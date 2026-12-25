@@ -125,12 +125,12 @@ function SessionDetails({ d }: { d: SessionDetail }) {
         aria-label="更多统计"
         className="flex size-7 items-center justify-center rounded-lg text-text hover:bg-selection focus-ring"
       >
-        <Info size={14} strokeWidth={1.6} aria-hidden />
+        <Info size={14} strokeWidth={1.8} aria-hidden />
       </button>
       <span
         role="tooltip"
         data-testid="session-details"
-        className="invisible absolute top-full right-0 z-20 mt-1.5 flex w-max flex-col gap-2 rounded-xl bg-ground px-3 py-2.5 tabular-nums shadow-float group-focus-within/info:visible group-hover/info:visible"
+        className="invisible absolute top-full right-0 z-20 mt-1.5 flex w-max flex-col gap-2 rounded-xl bg-ground px-3 py-2.5 tabular-nums opacity-0 shadow-float transition-opacity duration-150 group-focus-within/info:visible group-focus-within/info:opacity-100 group-hover/info:visible group-hover/info:opacity-100"
       >
         <span data-testid="session-cost" className={DETAIL_GRID}>
           {row("Cost（按 API 单价估算，含 Subagent）", `${formatCost(s.cost)}${s.unpricedMessages > 0 ? "+" : ""}`)}
@@ -221,7 +221,7 @@ function MoreMenu({ sessionId, resumeCommand }: { sessionId: string; resumeComma
           aria-label="更多操作"
           className="flex size-7 shrink-0 items-center justify-center rounded-lg text-text hover:bg-selection data-[state=open]:bg-selection focus-ring"
         >
-          <Ellipsis size={14} strokeWidth={1.6} aria-hidden />
+          <Ellipsis size={14} strokeWidth={1.8} aria-hidden />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" data-testid="header-menu">
@@ -234,21 +234,21 @@ function MoreMenu({ sessionId, resumeCommand }: { sessionId: string; resumeComma
             <DropdownMenuSeparator />
             <ForkMenuItem sessionId={sessionId} />
             <DropdownMenuItem onSelect={() => void api.copyText(resumeCommand)}>
-              <Copy size={13} strokeWidth={1.5} aria-hidden />
+              <Copy size={13} strokeWidth={1.8} aria-hidden />
               复制 Resume 命令
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => void api.copyText(sessionId)}>
-              <Copy size={13} strokeWidth={1.5} aria-hidden />
+              <Copy size={13} strokeWidth={1.8} aria-hidden />
               复制 Session ID
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => void api.revealSessionFile(sessionId, null)}>
-              <FolderOpen size={13} strokeWidth={1.5} aria-hidden />在 Finder 中显示
+              <FolderOpen size={13} strokeWidth={1.8} aria-hidden />在 Finder 中显示
             </DropdownMenuItem>
           </>
         )}
         {debug && (
           <DropdownMenuItem onSelect={() => void api.copyText(debug)}>
-            <Bug size={13} strokeWidth={1.5} aria-hidden />
+            <Bug size={13} strokeWidth={1.8} aria-hidden />
             复制排查信息
           </DropdownMenuItem>
         )}

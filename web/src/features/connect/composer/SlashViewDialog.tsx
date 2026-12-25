@@ -46,20 +46,20 @@ export function SlashViewDialog({ c, name, onClose }: { c: ConnState; name: stri
       >
         <DialogTitle className="font-mono">/{name}</DialogTitle>
         {own && <Section s={own} />}
-        {isPending && <p className="m-0 text-[12.5px] text-secondary">读取中…</p>}
+        {isPending && <p className="m-0 text-[13px] text-secondary">读取中…</p>}
         {error && (
-          <p role="alert" className="m-0 text-[12.5px] text-error">
+          <p role="alert" className="m-0 text-[13px] text-error">
             读取失败：{errorText(error)}
           </p>
         )}
         {data && read.length === 0 && (
-          <p data-testid="slash-view-empty" className="m-0 text-[12.5px] text-secondary">
+          <p data-testid="slash-view-empty" className="m-0 text-[13px] text-secondary">
             没有内容
           </p>
         )}
         {read.length > 0 && (
           <>
-            <p className="m-0 mt-1 text-[11.5px] text-secondary">以下由后台的 claude 在这个目录里读取</p>
+            <p className="m-0 mt-1 text-[12px] text-secondary">以下由后台的 claude 在这个目录里读取</p>
             {read.map((s, i) => (
               <Section key={i} s={s} />
             ))}
@@ -76,7 +76,7 @@ function Section({ s }: { s: SlashViewSection }) {
       <h3 className="m-0 mb-1 text-[12px] font-semibold text-secondary">{s.title}</h3>
       <ul className="m-0 flex list-none flex-col gap-1 p-0 select-text">
         {s.rows.map((r, i) => (
-          <li key={i} className="flex items-baseline gap-3 text-[12.5px]">
+          <li key={i} className="flex items-baseline gap-3 text-[13px]">
             {r.label && (
               <span className="w-36 shrink-0 truncate font-mono" title={r.label}>
                 {r.label}

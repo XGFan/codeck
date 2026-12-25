@@ -257,7 +257,7 @@ export function SearchOverlay() {
               onCompositionStart={() => setComposing(true)}
               onCompositionEnd={() => setComposing(false)}
               placeholder={scopeName ? `在 ${scopeName} 中搜索` : "搜索 Session、Project 或对话内容"}
-              className="min-w-0 flex-1 bg-transparent text-[17px] outline-none placeholder:text-secondary"
+              className="min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-secondary"
             />
             <span className="shrink-0 text-[12px] text-secondary">esc 关闭</span>
           </div>

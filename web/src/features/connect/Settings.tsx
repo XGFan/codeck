@@ -411,7 +411,7 @@ function LaunchRulesForm({ saved }: { saved: LaunchRule[] }) {
             onClick={() => setRules((rs) => rs.filter((_, j) => j !== i))}
             data-testid="launch-rule-remove"
           >
-            <X size={14} strokeWidth={1.6} aria-hidden />
+            <X size={14} strokeWidth={1.8} aria-hidden />
           </Button>
         </div>
       ))}

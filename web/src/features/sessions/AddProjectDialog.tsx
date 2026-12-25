@@ -175,7 +175,7 @@ export function AddProjectDialog({
         </div>
         <div className="flex items-center gap-2 border-t border-border bg-list px-[18px] py-2.5">
           <button type="button" onClick={() => void pickOther()} className={BUTTON}>
-            <FolderSearch size={13} strokeWidth={1.7} aria-hidden />
+            <FolderSearch size={13} strokeWidth={1.8} aria-hidden />
             选择其他目录…
           </button>
           <span className="flex-1" />

@@ -62,7 +62,7 @@ export function SubagentCard({ run, call, node }: { run: SubagentRun; call?: Too
       testId="subagent-card"
       attrs={{ "data-agent-id": run.agentId }}
       active={active}
-      icon={<Network size={14} strokeWidth={1.5} className={active ? "text-accent" : "text-text/80"} aria-hidden />}
+      icon={<Network size={14} strokeWidth={1.8} className={active ? "text-accent" : "text-text/80"} aria-hidden />}
       title={run.agentType ?? run.name ?? "Subagent"}
       tags={
         <>
@@ -112,7 +112,7 @@ export function SubagentCard({ run, call, node }: { run: SubagentRun; call?: Too
     />
   );
   return node && call ? (
-    <Anchor nodeId={node.id} toolUseId={call.toolUseId} className="w-full rounded-[10px]">
+    <Anchor nodeId={node.id} toolUseId={call.toolUseId} className="w-full rounded-xl">
       {body}
     </Anchor>
   ) : (
@@ -171,13 +171,13 @@ export function WorkflowCard({ run, node, call }: { run: WorkflowRun; node: Node
   const failed = FAILED.has(run.status ?? "");
 
   return (
-    <Anchor nodeId={node.id} toolUseId={call.toolUseId} className="w-full rounded-[10px]">
+    <Anchor nodeId={node.id} toolUseId={call.toolUseId} className="w-full rounded-xl">
       <div
         data-testid="workflow-card"
-        className="flex w-full flex-col gap-2 rounded-[10px] border border-border px-3 py-2.5"
+        className="flex w-full flex-col gap-2 rounded-xl border border-border px-3 py-2.5"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <Workflow size={14} strokeWidth={1.5} className="text-text/80" aria-hidden />
+          <Workflow size={14} strokeWidth={1.8} className="text-text/80" aria-hidden />
           <span className="font-semibold">Workflow</span>
           <span className="min-w-[120px] flex-1 truncate">
             {[run.name, run.summary].filter(Boolean).join(" · ") || run.runId}
@@ -219,7 +219,7 @@ export function WorkflowCard({ run, node, call }: { run: WorkflowRun; node: Node
 export function OrphanHeader({ count }: { count: number }) {
   return (
     <div className="flex items-center gap-2.5 pt-2 text-[12px] text-secondary">
-      <Unlink size={13} strokeWidth={1.5} aria-hidden />
+      <Unlink size={13} strokeWidth={1.8} aria-hidden />
       <span>未关联的 Subagent · {count}</span>
     </div>
   );

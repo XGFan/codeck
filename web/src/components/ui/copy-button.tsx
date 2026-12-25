@@ -29,7 +29,7 @@ export function CopyButton({ text, label = "复制", className }: { text: string
         className,
       )}
     >
-      {done ? <Check size={11} strokeWidth={2} aria-hidden /> : <Copy size={11} strokeWidth={1.6} aria-hidden />}
+      {done ? <Check size={11} strokeWidth={2} aria-hidden /> : <Copy size={11} strokeWidth={2} aria-hidden />}
       {done ? "已复制" : label}
     </button>
   );

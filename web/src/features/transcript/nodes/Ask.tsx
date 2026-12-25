@@ -101,7 +101,7 @@ export function AskCard({ call, code }: { call: ToolCall; code?: { nodeId: strin
       )}
     >
       <div className="flex items-center gap-2 border-b border-border bg-list px-2.5 py-1.5 text-[12px] text-text/80">
-        <MessageCircleQuestionMark size={14} strokeWidth={1.6} className="text-accent" aria-hidden />
+        <MessageCircleQuestionMark size={14} strokeWidth={1.8} className="text-accent" aria-hidden />
         <span className="font-semibold">向你提问</span>
         {questions.length > 1 && <span className="text-secondary">{questions.length} 个问题</span>}
         {code && (
@@ -112,12 +112,12 @@ export function AskCard({ call, code }: { call: ToolCall; code?: { nodeId: strin
             data-testid="ask-code"
             className="flex items-center gap-1 rounded px-1 text-[11px] text-secondary hover:text-text"
           >
-            <CodeXml size={12} strokeWidth={1.6} aria-hidden />
+            <CodeXml size={12} strokeWidth={2} aria-hidden />
             代码
             {codeOpen ? (
-              <ChevronDown size={11} strokeWidth={1.8} aria-hidden />
+              <ChevronDown size={11} strokeWidth={2} aria-hidden />
             ) : (
-              <ChevronRight size={11} strokeWidth={1.8} aria-hidden />
+              <ChevronRight size={11} strokeWidth={2} aria-hidden />
             )}
           </button>
         )}

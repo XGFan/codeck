@@ -171,7 +171,7 @@ export function TerminalPage({ holderId }: { holderId: string }) {
         <div ref={host} className="h-full w-full overflow-hidden" data-testid="terminal-screen" />
       </div>
       <div
-        className="flex shrink-0 items-center gap-3 border-t border-[#38383b] px-3 text-[11.5px] text-[#a1a1a6]"
+        className="flex shrink-0 items-center gap-3 border-t border-[#38383b] px-3 text-[12px] text-[#a1a1a6]"
         style={{ height: BAR }}
         data-testid="terminal-bar"
       >

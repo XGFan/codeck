@@ -103,14 +103,14 @@ export function ConnectButton({
   if (resuming)
     return (
       <span data-testid="resume-pending" className={cn(pill, "opacity-60")}>
-        <RotateCcw size={13} strokeWidth={1.6} aria-hidden />
+        <RotateCcw size={13} strokeWidth={1.8} aria-hidden />
         Resume 中…
       </span>
     );
   if (connecting)
     return (
       <span data-testid="connect-pending" className={cn(pill, "opacity-60")}>
-        <ShipWheel size={13} strokeWidth={1.6} aria-hidden />
+        <ShipWheel size={13} strokeWidth={1.8} aria-hidden />
         Connect 中…
       </span>
     );
@@ -135,7 +135,7 @@ export function ConnectButton({
           onClick={() => resume?.cwd && void startResume(sessionId, resume.cwd)}
           className={cn(pill, "bg-text/5")}
         >
-          <RotateCcw size={13} strokeWidth={1.6} aria-hidden />
+          <RotateCcw size={13} strokeWidth={1.8} aria-hidden />
           Resume
         </button>
       </>
@@ -175,7 +175,7 @@ export function ConnectMenuItems({ sessionId, separated = true }: { sessionId: s
           title="Disconnect 后 Session 照常运行"
           onSelect={() => void disconnect(live.conn)}
         >
-          <Unlink size={13} strokeWidth={1.5} aria-hidden />
+          <Unlink size={13} strokeWidth={1.8} aria-hidden />
           Disconnect
         </DropdownMenuItem>
       )}
@@ -187,10 +187,10 @@ export function ConnectMenuItems({ sessionId, separated = true }: { sessionId: s
           className="data-[disabled]:text-secondary"
           onSelect={() => void connect(entry.holder_id, sessionId)}
         >
-          <ShipWheel size={13} strokeWidth={1.5} aria-hidden />
+          <ShipWheel size={13} strokeWidth={1.8} aria-hidden />
           Connect
           {!entry.plugin && (
-            <span className="ml-3 text-[11.5px] text-secondary">ccrpc 插件未加载，重启 claude 后可用</span>
+            <span className="ml-3 text-[12px] text-secondary">ccrpc 插件未加载，重启 claude 后可用</span>
           )}
         </DropdownMenuItem>
       )}
@@ -206,9 +206,9 @@ export function ConnectMenuItems({ sessionId, separated = true }: { sessionId: s
           onSelect={() => void setPaneHidden(pane.holder, sessionId, !pane.hidden)}
         >
           {pane.hidden ? (
-            <Eye size={13} strokeWidth={1.5} aria-hidden />
+            <Eye size={13} strokeWidth={1.8} aria-hidden />
           ) : (
-            <EyeOff size={13} strokeWidth={1.5} aria-hidden />
+            <EyeOff size={13} strokeWidth={1.8} aria-hidden />
           )}
           {pane.hidden ? "在 ToH 打开" : "在 ToH 隐藏"}
         </DropdownMenuItem>
@@ -223,7 +223,7 @@ export function ConnectMenuItems({ sessionId, separated = true }: { sessionId: s
             )
           }
         >
-          <Terminal size={13} strokeWidth={1.5} aria-hidden />
+          <Terminal size={13} strokeWidth={1.8} aria-hidden />
           显示 Terminal
         </DropdownMenuItem>
       )}
@@ -279,7 +279,7 @@ function ConnectClose({ c }: { c: ConnState }) {
         className={pill}
         title="Disconnect，并结束 Session、关闭它的 Pane"
       >
-        <Power size={13} strokeWidth={1.6} aria-hidden />
+        <Power size={13} strokeWidth={1.8} aria-hidden />
         {closing ? "关闭中…" : "关闭"}
       </button>
       <Dialog open={confirming} onOpenChange={setConfirming}>
@@ -361,7 +361,7 @@ export function ConnectFooter({ c, children }: { c: ConnState; children?: React.
     if (!r.success) setError(errorKey(c), `切换权限模式失败：${r.error?.message ?? ""}`);
   };
   return (
-    <div data-testid="connect-controls" className="flex min-w-0 flex-1 items-center gap-1 text-[12.5px] text-secondary">
+    <div data-testid="connect-controls" className="flex min-w-0 flex-1 items-center gap-1 text-[13px] text-secondary">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -370,7 +370,7 @@ export function ConnectFooter({ c, children }: { c: ConnState; children?: React.
             disabled={!live || !(c.state === "idle" || c.state === "busy")}
             className={cn(footBtn, RISKY.has(c.mode ?? "") && "text-live-waiting")}
           >
-            <ShieldCheck size={14} strokeWidth={1.7} aria-hidden />
+            <ShieldCheck size={14} strokeWidth={1.8} aria-hidden />
             {mode?.label ?? (c.mode === "bypass" ? BYPASS_LABEL : c.mode) ?? "权限模式"}
             <ChevronDown size={11} className="opacity-60" aria-hidden />
           </button>

@@ -176,11 +176,11 @@ export function PairDeviceDialog({ open, onOpenChange }: { open: boolean; onOpen
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-testid="lan-pair-dialog" aria-describedby={undefined} className="w-[420px] p-5">
-        <DialogTitle className="mb-3 text-[15px] font-semibold">配对新设备</DialogTitle>
+        <DialogTitle className="mb-3 text-[16px] font-semibold">配对新设备</DialogTitle>
         <DialogDescription className="sr-only">扫描二维码或使用配对链接将 iPhone 与这台 Mac 配对</DialogDescription>
 
         {pairedName != null ? (
-          <div data-testid="lan-pair-success" className="py-8 text-center text-[15px] font-medium text-text">
+          <div data-testid="lan-pair-success" className="py-8 text-center text-[16px] font-medium text-text">
             已配对 {pairedName}
           </div>
         ) : (

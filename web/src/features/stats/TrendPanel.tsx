@@ -113,7 +113,7 @@ export function TrendPanel({
       data-ymax={yMax}
       data-estimate={estimate ? estimate.estimatedCost.toFixed(2) : undefined}
       aria-label="用量走势"
-      className="flex min-h-0 min-w-0 flex-col gap-2 rounded-[10px] border border-border bg-ground px-3.5 py-3"
+      className="flex min-h-0 min-w-0 flex-col gap-2 rounded-xl border border-border bg-ground px-3.5 py-3"
     >
       <div className="flex items-center gap-3">
         <h2 className={cn("m-0 text-[13px] font-semibold", isDay ? "shrink-0" : "flex-1")}>用量走势</h2>
@@ -128,7 +128,7 @@ export function TrendPanel({
             role="group"
             aria-label="对照"
             data-testid="day-compare"
-            className="flex shrink-0 overflow-hidden rounded-[6px] border border-border bg-ground"
+            className="flex shrink-0 overflow-hidden rounded-md border border-border bg-ground"
           >
             {DAY_COMPARE_OPTIONS.map((opt, idx) => {
               const active = dayCompare === opt.key;
@@ -163,7 +163,7 @@ export function TrendPanel({
         option={option}
       />
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-secondary">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-secondary">
         <span className="inline-flex items-center gap-1">
           <i className="block h-[2px] w-[14px] rounded-[1px] bg-accent" aria-hidden />
           {labels.current}

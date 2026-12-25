@@ -47,7 +47,7 @@ export function NoticeCard({
         </span>
         <div className={cn("flex min-w-0 flex-1 flex-col", tone === "error" && "select-text")}>
           <span className={cn("truncate text-[13px] font-semibold", tone === "error" && "text-error")}>{title}</span>
-          {desc && <span className="truncate text-[12.5px] text-secondary">{desc}</span>}
+          {desc && <span className="truncate text-[13px] text-secondary">{desc}</span>}
         </div>
         {action && (
           <>
@@ -59,7 +59,7 @@ export function NoticeCard({
               title={action.title}
               data-testid={action.testId}
               className={cn(
-                "h-7 shrink-0 rounded-full px-3 text-[12.5px] disabled:opacity-40",
+                "h-7 shrink-0 rounded-full px-3 text-[13px] disabled:opacity-40",
                 action.primary ? "bg-text text-ground hover:opacity-90" : "border border-border hover:bg-selection/60",
               )}
             >
@@ -74,7 +74,7 @@ export function NoticeCard({
             onClick={onClose}
             className="flex size-6 shrink-0 items-center justify-center rounded-md text-secondary hover:bg-selection/60 hover:text-text"
           >
-            <X size={14} aria-hidden />
+            <X size={14} strokeWidth={1.8} aria-hidden />
           </button>
         )}
       </div>
@@ -91,7 +91,7 @@ export function ErrorNotice({ text, onClose }: { text: string; onClose: () => vo
     <NoticeCard
       tone="error"
       testId="connect-error"
-      icon={<CircleAlert size={18} strokeWidth={1.7} />}
+      icon={<CircleAlert size={18} strokeWidth={1.6} />}
       title={title}
       desc={desc || undefined}
       onClose={onClose}

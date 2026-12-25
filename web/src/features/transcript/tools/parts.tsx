@@ -122,15 +122,13 @@ export function Shell({
               失败
             </span>
           ) : null)}
-        {dur != null && (
-          <span className="shrink-0 text-[11.5px] text-secondary/80">{formatDuration(dur, "detail")}</span>
-        )}
+        {dur != null && <span className="shrink-0 text-[12px] text-secondary/80">{formatDuration(dur, "detail")}</span>}
         {open ? (
-          <ChevronDown size={12} strokeWidth={1.8} className="shrink-0" aria-hidden />
+          <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
         ) : (
           <ChevronRight
             size={12}
-            strokeWidth={1.8}
+            strokeWidth={2}
             // Shown on hover; a finger has none, so always.
             className="shrink-0 opacity-0 group-hover/tool:opacity-100 pointer-coarse:opacity-100"
             aria-hidden
@@ -198,7 +196,7 @@ export function Label({ children }: { children: ReactNode }) {
 export function Spinner({ text }: { text: string }) {
   return (
     <div className="flex items-center gap-2 px-3 py-2 text-[12px] text-secondary select-none" role="status">
-      <Loader2 size={13} className="animate-spin" aria-hidden />
+      <Loader2 size={13} strokeWidth={1.8} className="animate-spin" aria-hidden />
       {text}
     </div>
   );
@@ -401,7 +399,7 @@ export function ImageThumb({ image, ctx }: { image: ImageRef; ctx: ToolCtx | nul
         ) : q.isError ? (
           <span className="px-2 text-[11px] text-secondary">图片不可用</span>
         ) : (
-          <Loader2 size={14} className="animate-spin text-secondary" aria-hidden />
+          <Loader2 size={14} strokeWidth={1.8} className="animate-spin text-secondary" aria-hidden />
         )}
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
@@ -417,7 +415,7 @@ export function ImageThumb({ image, ctx }: { image: ImageRef; ctx: ToolCtx | nul
             onClick={() => setOpen(false)}
             className="absolute top-2 right-2 rounded bg-black/50 p-1 text-white"
           >
-            <X size={14} />
+            <X size={14} strokeWidth={1.8} />
           </button>
         </DialogContent>
       </Dialog>
@@ -480,11 +478,11 @@ export function ImageMarker({
         onClick={() => image && setOpen(true)}
         // Drawn as the input box draws its image blocks: in the line's own font and height, so its words sit on the
         // line with the words around it.
-        className="mx-[4px] rounded-[5px] bg-code px-[3px] text-text shadow-[0_0_0_1px_var(--color-border)] hover:text-accent hover:shadow-[0_0_0_1px_var(--color-accent-border)]"
+        className="mx-[4px] rounded bg-code px-[3px] text-text shadow-[0_0_0_1px_var(--color-border)] hover:text-accent hover:shadow-[0_0_0_1px_var(--color-accent-border)]"
       >
         <ImageIcon
           size={12}
-          strokeWidth={1.8}
+          strokeWidth={2}
           className="mr-[3px] inline-block align-[-1.5px] text-secondary"
           aria-hidden
         />
@@ -496,7 +494,7 @@ export function ImageMarker({
           data-testid="prompt-image-preview"
           data-below={below || undefined}
           className={cn(
-            "pointer-events-none absolute left-0 z-30 flex w-[240px] flex-col gap-1 rounded-xl bg-ground p-2 text-[11px] text-secondary shadow-float",
+            "fade-in pointer-events-none absolute left-0 z-30 flex w-[240px] flex-col gap-1 rounded-xl bg-ground p-2 text-[11px] text-secondary shadow-float",
             below ? "top-full mt-1.5" : "bottom-full mb-1.5",
           )}
         >
@@ -505,7 +503,7 @@ export function ImageMarker({
           ) : q.isError ? (
             <span>图片不可用</span>
           ) : (
-            <Loader2 size={14} className="animate-spin" aria-hidden />
+            <Loader2 size={14} strokeWidth={1.8} className="animate-spin" aria-hidden />
           )}
           <span>{label}</span>
         </span>
@@ -519,7 +517,7 @@ export function ImageMarker({
           ) : q.isError ? (
             <span className="px-3 py-2 text-[12px] text-secondary">图片不可用</span>
           ) : (
-            <Loader2 size={16} className="m-4 animate-spin text-secondary" aria-hidden />
+            <Loader2 size={16} strokeWidth={1.6} className="m-4 animate-spin text-secondary" aria-hidden />
           )}
         </DialogContent>
       </Dialog>

@@ -26,7 +26,7 @@ export function DaySessionsPanel({
     <section
       data-testid="day-sessions"
       aria-label="Session"
-      className="flex min-h-0 min-w-0 flex-col gap-2 rounded-[10px] border border-border bg-ground px-3.5 py-3"
+      className="flex min-h-0 min-w-0 flex-col gap-2 rounded-xl border border-border bg-ground px-3.5 py-3"
     >
       <div className="flex items-center gap-3">
         <h2 className="m-0 flex-1 text-[13px] font-semibold">Session</h2>
@@ -43,12 +43,12 @@ export function DaySessionsPanel({
         <div className="flex flex-col gap-1">
           <div className={`-mx-1.5 px-1.5 ${LANE_GRID}`}>
             <span />
-            <div className="grid grid-cols-4 text-[10px] text-secondary">
+            <div className="grid grid-cols-4 text-[11px] text-secondary">
               {HOUR_TICKS.map((t) => (
                 <span key={t}>{t}</span>
               ))}
             </div>
-            <span className="text-right text-[10px] text-secondary">Cost</span>
+            <span className="text-right text-[11px] text-secondary">Cost</span>
           </div>
 
           {view.rows.map((row) => (

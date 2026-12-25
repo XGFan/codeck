@@ -74,7 +74,7 @@ export function AgentCardFrame({
       {...attrs}
       data-active={active || undefined}
       className={cn(
-        "flex w-full flex-col gap-1.5 rounded-[10px] border px-3 py-2.5",
+        "flex w-full flex-col gap-1.5 rounded-xl border px-3 py-2.5",
         active
           ? "border-accent bg-accent-soft/40 shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_12%,transparent)]"
           : "border-border bg-ground",

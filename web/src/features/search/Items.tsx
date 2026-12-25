@@ -47,7 +47,7 @@ export function ProjectItem({ p, terms, onFilter }: { p: ProjectSummary; terms: 
     <Command.Item value={`p:${p.id}`} onSelect={onFilter} data-testid="search-project" className={cn(ITEM, "py-2")}>
       <Folder
         size={15}
-        strokeWidth={1.5}
+        strokeWidth={1.6}
         className="shrink-0 text-secondary group-data-[selected=true]:text-accent"
         aria-hidden
       />
@@ -100,7 +100,7 @@ export function SessionItem({
           </span>
           {s.gitBranch && (
             <span className="flex min-w-0 shrink-0 items-center gap-[3px]">
-              <GitBranch size={11} strokeWidth={1.5} className="shrink-0" aria-hidden />
+              <GitBranch size={11} strokeWidth={2} className="shrink-0" aria-hidden />
               <span className="max-w-[200px] truncate">
                 <Marked text={s.gitBranch} terms={terms} />
               </span>

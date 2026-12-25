@@ -27,7 +27,7 @@ export function OptionPreview({ options, active }: { options: readonly PreviewOp
           key={`${i}|${o.label}`}
           aria-hidden={i !== active || undefined}
           className={cn(
-            "col-start-1 row-start-1 m-0 font-mono text-[11.5px] leading-[1.25] text-text/80",
+            "col-start-1 row-start-1 m-0 font-mono text-[12px] leading-[1.25] text-text/80",
             i !== active && "invisible",
           )}
         >

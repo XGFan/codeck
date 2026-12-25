@@ -48,7 +48,7 @@ export function Requests({ c }: { c: ConnState }) {
         <NoticeCard
           testId="rewinding"
           tone="wait"
-          icon={<RotateCcw size={18} strokeWidth={1.7} />}
+          icon={<RotateCcw size={18} strokeWidth={1.6} />}
           title="正在准备回退…"
         />
       );
@@ -116,7 +116,7 @@ function ScreenCard({ r, c }: { r: Extract<Request, { type: "dialog" | "unrecogn
   };
   return (
     <Shell
-      icon={<MonitorDot size={14} strokeWidth={1.6} />}
+      icon={<MonitorDot size={14} strokeWidth={1.8} />}
       title={r.type === "dialog" ? "Claude Code 停在一个 ccrpc 认不出的界面" : `认不出的屏幕（${r.context}）`}
       status={r.type === "dialog" && r.analyzing ? "正在识别界面…" : "等待处理"}
       testid="screen-card"
@@ -154,7 +154,7 @@ function BtwCard({ r, c }: { r: BtwEvent; c: ConnState }) {
   };
   return (
     <Shell
-      icon={<MessageCircleQuestionMark size={14} strokeWidth={1.6} />}
+      icon={<MessageCircleQuestionMark size={14} strokeWidth={1.8} />}
       title={`/btw ${r.question}`}
       status={r.answering ? "回答中" : "已回答"}
       testid="btw-card"
@@ -239,7 +239,7 @@ function Shell({
         )}
         <span className="ml-auto shrink-0 text-live-waiting">{status}</span>
       </div>
-      <div className="flex flex-col gap-2 bg-ground px-3 py-2.5 text-[12.5px]">{children}</div>
+      <div className="flex flex-col gap-2 bg-ground px-3 py-2.5 text-[13px]">{children}</div>
     </section>
   );
 }
@@ -299,7 +299,7 @@ function OptionRow({
 /** Under a card's answers: the number keys hint, an error, and `children` at the right. */
 function CardFoot({ error, children }: { error?: string | null; children?: React.ReactNode }) {
   return (
-    <div className="flex min-h-6 items-center gap-2 text-[11.5px] text-secondary">
+    <div className="flex min-h-6 items-center gap-2 text-[12px] text-secondary">
       <span className="shrink-0">按数字键作答</span>
       {error && <span className="min-w-0 text-[12px] text-error select-text">{error}</span>}
       {children && <span className="ml-auto flex shrink-0 items-center">{children}</span>}
@@ -355,7 +355,7 @@ function PermissionCard({ r, c, focus }: { r: PermissionRequestEvent; c: ConnSta
   let n = 0;
   return (
     <Shell
-      icon={<ShieldQuestionMark size={14} strokeWidth={1.6} />}
+      icon={<ShieldQuestionMark size={14} strokeWidth={1.8} />}
       title={`允许 ${r.tool_name}？`}
       status="等待审批"
       source={r.layout_source}
@@ -484,7 +484,7 @@ function QuestionHint({ r }: { r: QuestionEvent }) {
     <NoticeCard
       testId="question-hint"
       tone="wait"
-      icon={<MessageCircleQuestionMark size={18} strokeWidth={1.7} />}
+      icon={<MessageCircleQuestionMark size={18} strokeWidth={1.6} />}
       title="Claude 在问你"
       desc={
         qs.length
@@ -518,7 +518,7 @@ function QuestionCard({ r, c }: { r: QuestionEvent; c: ConnState }) {
       className="flex min-h-[140px] w-full flex-col overflow-hidden rounded-xl border border-live-waiting/60 shadow-sm"
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border bg-list px-2.5 py-1.5 text-[12px] text-text/80">
-        <MessageCircleQuestionMark size={14} strokeWidth={1.6} className="text-accent" aria-hidden />
+        <MessageCircleQuestionMark size={14} strokeWidth={1.8} className="text-accent" aria-hidden />
         <span className="font-semibold">向你提问</span>
         {qs.length > 1 && <span className="text-secondary">{qs.length} 个问题</span>}
         {r.agent_id && (
@@ -542,7 +542,7 @@ function ChoiceCard({ r, c, focus }: { r: ChoiceEvent; c: ConnState; focus: bool
   );
   return (
     <Shell
-      icon={<ListChecks size={14} strokeWidth={1.6} />}
+      icon={<ListChecks size={14} strokeWidth={1.8} />}
       title={r.title}
       status="等待选择"
       source={r.layout_source}
@@ -616,7 +616,7 @@ function RewindCard({ r, c, focus }: { r: RewindRequest; c: ConnState; focus: bo
   return (
     <div ref={box} tabIndex={-1} className="outline-none" data-testid="rewind-card-box">
       <Shell
-        icon={<RotateCcw size={14} strokeWidth={1.6} />}
+        icon={<RotateCcw size={14} strokeWidth={1.8} />}
         title="回退到这条提示词之前"
         status="等待确认"
         testid="rewind-card"

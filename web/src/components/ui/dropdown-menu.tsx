@@ -15,7 +15,7 @@ export function DropdownMenuContent({
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
         sideOffset={sideOffset}
-        className={cn("z-50 min-w-36 rounded-xl bg-ground p-[5px] shadow-float", className)}
+        className={cn("fade-in z-50 min-w-36 rounded-xl bg-ground p-[5px] shadow-float", className)}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>
@@ -50,7 +50,7 @@ export function DropdownMenuCheckboxItem({
     >
       <span className="flex size-[13px] items-center justify-center">
         <DropdownMenuPrimitive.ItemIndicator>
-          <Check size={13} strokeWidth={2} aria-hidden />
+          <Check size={13} strokeWidth={1.8} aria-hidden />
         </DropdownMenuPrimitive.ItemIndicator>
       </span>
       {children}
@@ -75,7 +75,7 @@ export function DropdownMenuSubTrigger({
       {...props}
     >
       {children}
-      <ChevronRight size={13} className="ml-auto text-secondary" aria-hidden />
+      <ChevronRight size={13} strokeWidth={1.8} className="ml-auto text-secondary" aria-hidden />
     </DropdownMenuPrimitive.SubTrigger>
   );
 }
@@ -87,7 +87,7 @@ export function DropdownMenuSubContent({
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.SubContent
-        className={cn("z-50 min-w-36 rounded-xl bg-ground p-[5px] shadow-float", className)}
+        className={cn("fade-in z-50 min-w-36 rounded-xl bg-ground p-[5px] shadow-float", className)}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>
@@ -97,10 +97,7 @@ export function DropdownMenuSubContent({
 /** A small grey heading inside a menu. */
 export function DropdownMenuLabel({ className, ...props }: ComponentProps<typeof DropdownMenuPrimitive.Label>) {
   return (
-    <DropdownMenuPrimitive.Label
-      className={cn("px-2 pt-1 pb-0.5 text-[11.5px] text-secondary", className)}
-      {...props}
-    />
+    <DropdownMenuPrimitive.Label className={cn("px-2 pt-1 pb-0.5 text-[12px] text-secondary", className)} {...props} />
   );
 }
 

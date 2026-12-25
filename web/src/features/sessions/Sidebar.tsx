@@ -779,7 +779,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
           {lifted && (
             <div
               aria-hidden
-              className="pointer-events-none absolute right-1 left-2 flex h-[30px] -rotate-1 items-center gap-1.5 rounded-[7px] border border-border bg-ground px-2 font-semibold shadow-[0_8px_24px_rgba(0,0,0,0.16),0_1px_3px_rgba(0,0,0,0.08)]"
+              className="pointer-events-none absolute right-1 left-2 flex h-[30px] -rotate-1 items-center gap-1.5 rounded-md border border-border bg-ground px-2 font-semibold shadow-[0_8px_24px_rgba(0,0,0,0.16),0_1px_3px_rgba(0,0,0,0.08)]"
               style={{ top: drag.pad + drag.y - 15 }}
             >
               <GripVertical size={12} strokeWidth={2} className="text-secondary" />
@@ -803,7 +803,7 @@ const WHEN = "hidden group-hover/row:inline group-data-[state=open]/row:inline";
 /** A row whose context menu is open stays lit, as under the pointer. */
 const MENU_OPEN = "data-[state=open]:bg-black/[0.04] dark:data-[state=open]:bg-white/[0.05]";
 const ICON =
-  "flex size-[24px] shrink-0 items-center justify-center rounded-[5px] text-secondary hover:bg-text/8 focus-ring-inset";
+  "flex size-[24px] shrink-0 items-center justify-center rounded text-secondary hover:bg-text/8 focus-ring-inset";
 /** A focused list is framed only while none of its rows is selected: the selected row already shows where ↑↓ start. */
 export const LIST_FOCUS = "outline-none not-has-[[aria-selected=true]]:focus-ring-inset";
 export const SECTION =
@@ -1025,7 +1025,7 @@ export function Row({
               }}
               className="flex shrink-0 items-center gap-[3px] rounded px-1 py-0.5 text-[11px] font-medium text-agy tabular-nums hover:bg-agy-bg focus-ring"
             >
-              <Bot size={12} strokeWidth={1.8} aria-hidden />
+              <Bot size={12} strokeWidth={2} aria-hidden />
               {s.workers.length}
             </button>
           )}
@@ -1091,7 +1091,7 @@ function RenameItem({ s }: { s: SideSession }) {
       onSelect={() => setRenaming({ id: s.id, title: s.pending ? "" : s.title })}
     >
       重命名
-      {why && <span className="ml-3 text-[11.5px] text-secondary">{why}</span>}
+      {why && <span className="ml-3 text-[12px] text-secondary">{why}</span>}
     </ContextMenuItem>
   );
 }

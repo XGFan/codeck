@@ -215,6 +215,10 @@
 .prompt-arrive-meta {
   animation: fade-in 200ms ease-out;
 }
+/* Menus, dialogs and what else floats over the window. Opacity only: where it lies does not move. */
+.fade-in {
+  animation: fade-in 150ms ease-out;
+}
 @keyframes pending-in {
   from {
     opacity: 0;
@@ -257,7 +261,8 @@
   .pending-in,
   .typing-dot,
   .prompt-arrive,
-  .prompt-arrive-meta {
+  .prompt-arrive-meta,
+  .fade-in {
     animation: none;
   }
   .shimmer-text {

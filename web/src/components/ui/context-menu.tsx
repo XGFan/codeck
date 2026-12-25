@@ -9,7 +9,7 @@ export function ContextMenuContent({ className, ...props }: ComponentProps<typeo
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
-        className={cn("z-50 min-w-36 rounded-xl bg-ground p-[5px] shadow-float", className)}
+        className={cn("fade-in z-50 min-w-36 rounded-xl bg-ground p-[5px] shadow-float", className)}
         {...props}
       />
     </ContextMenuPrimitive.Portal>

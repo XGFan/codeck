@@ -27,6 +27,15 @@ const noViews = {
   ],
   message: "connect/state 在界面之下，不引用对话记录、终端窗口与 Connect 的组件。",
 };
+// One type scale. Tailwind's named sizes are in rem, and ours is 13px: `text-xs` would be 9.75px.
+const fontSize = "字号只用 11 / 12 / 13 / 14 / 16 / 20 / 24px，写成 text-[12px]。";
+const offScale =
+  "/(^|[\\s:])text-(\\[(?!(11|12|13|14|16|20|24)px)[\\d.]+(px|rem)\\]|(xs|sm|base|lg|[2-9]?xl)(?![\\w-]))/";
+const everywhere = [
+  { selector: "Literal[value=/prefers-color-scheme/]", message: "配色按 <html> 的 data-theme（lib/theme.ts）。" },
+  { selector: `Literal[value=${offScale}]`, message: fontSize },
+  { selector: `TemplateElement[value.raw=${offScale}]`, message: fontSize },
+];
 const restrict = (...patterns) => ({ "no-restricted-imports": ["error", { patterns }] });
 
 export default tseslint.config(
@@ -49,10 +58,7 @@ export default tseslint.config(
     files: ["src/**/*.{ts,tsx}"],
     ignores: ["src/lib/theme.ts"],
     rules: {
-      "no-restricted-syntax": [
-        "error",
-        { selector: "Literal[value=/prefers-color-scheme/]", message: "配色按 <html> 的 data-theme（lib/theme.ts）。" },
-      ],
+      "no-restricted-syntax": ["error", ...everywhere],
     },
   },
   {
@@ -61,7 +67,7 @@ export default tseslint.config(
     rules: {
       "no-restricted-syntax": [
         "error",
-        { selector: "Literal[value=/prefers-color-scheme/]", message: "配色按 <html> 的 data-theme（lib/theme.ts）。" },
+        ...everywhere,
         { selector: "MemberExpression[property.name='viaCode']", message: "Code Mode 的格式只在 codeMode.ts 里读。" },
       ],
     },

@@ -108,9 +108,9 @@ function FilteredList({ sel }: { sel: Selection }) {
         {projectIds.length > 0 && (
           <span
             data-testid="project-chip"
-            className="flex h-5 min-w-0 items-center gap-1 rounded-[5px] bg-accent-soft pr-0.5 pl-1.5 font-semibold text-accent"
+            className="flex h-5 min-w-0 items-center gap-1 rounded bg-accent-soft pr-0.5 pl-1.5 font-semibold text-accent"
           >
-            <Folder size={12} strokeWidth={1.8} className="shrink-0" aria-hidden />
+            <Folder size={12} strokeWidth={2} className="shrink-0" aria-hidden />
             <span data-testid="list-title" className="truncate">
               {projectIds.map((id) => names.get(id) ?? id).join("、")}
             </span>
@@ -127,7 +127,7 @@ function FilteredList({ sel }: { sel: Selection }) {
         {drill && (
           <span
             data-testid="drill-chip"
-            className="flex h-5 min-w-0 items-center gap-1 rounded-[5px] bg-accent-soft pr-0.5 pl-1.5 font-semibold text-accent"
+            className="flex h-5 min-w-0 items-center gap-1 rounded bg-accent-soft pr-0.5 pl-1.5 font-semibold text-accent"
           >
             <span className="truncate">{drillLabel(drill)}</span>
             <button

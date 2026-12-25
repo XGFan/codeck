@@ -166,7 +166,7 @@ function OwnRewindButton({ nodeId }: { nodeId: string }) {
           : "text-secondary opacity-0 group-focus-within/copy:opacity-100 group-hover/copy:opacity-100 hover:bg-selection hover:text-text focus-visible:opacity-100 disabled:hover:bg-transparent disabled:hover:text-secondary",
       )}
     >
-      <RotateCcw size={11} strokeWidth={1.8} aria-hidden />
+      <RotateCcw size={11} strokeWidth={2} aria-hidden />
       {running ? "回退中…" : "回退"}
     </button>
   );
@@ -175,8 +175,8 @@ function OwnRewindButton({ nodeId }: { nodeId: string }) {
 /** The line above the rewound prompt. */
 export function RewoundDivider({ label }: { label: string }) {
   return (
-    <div data-testid="rewound-divider" className="mb-3 flex items-center gap-2 text-[12.5px] text-accent select-none">
-      <RotateCcw size={13} strokeWidth={1.9} className="shrink-0" aria-hidden />
+    <div data-testid="rewound-divider" className="mb-3 flex items-center gap-2 text-[13px] text-accent select-none">
+      <RotateCcw size={13} strokeWidth={1.8} className="shrink-0" aria-hidden />
       <span className="min-w-0">{label}</span>
       <span className="h-px flex-1 bg-accent-border" />
     </div>
@@ -208,7 +208,7 @@ export function RewindPickNotice({ c }: { c: ConnState }) {
   return (
     <NoticeCard
       testId="rewind-pick"
-      icon={<RotateCcw size={18} strokeWidth={1.7} />}
+      icon={<RotateCcw size={18} strokeWidth={1.6} />}
       title="选一条提示词，回退到它之前"
       desc="点提示词下方的「回退」 · Esc 取消"
       action={{ label: "取消", onClick: leave, testId: "rewind-pick-cancel" }}

@@ -114,7 +114,7 @@ function FeedbackDraftNotice({
   return (
     <NoticeCard
       testId="feedback-draft"
-      icon={<MessageSquareText size={18} strokeWidth={1.7} />}
+      icon={<MessageSquareText size={18} strokeWidth={1.6} />}
       title={`Claude 起草了一条产品反馈：${draft.title}`}
       desc="草稿只存在本机，在终端里按 2 才会发送"
       action={{
@@ -127,7 +127,7 @@ function FeedbackDraftNotice({
       }}
     >
       {details && (
-        <div className="mt-1 pl-[30px] text-[12.5px]">
+        <div className="mt-1 pl-[30px] text-[13px]">
           <button
             type="button"
             className="text-accent hover:underline"
@@ -141,7 +141,7 @@ function FeedbackDraftNotice({
               data-testid="feedback-draft-details"
               className="mt-1 max-h-56 overflow-auto text-secondary select-text"
             >
-              <Markdown text={details} className="text-[12.5px] leading-relaxed" />
+              <Markdown text={details} className="text-[13px] leading-relaxed" />
             </div>
           )}
         </div>
@@ -657,7 +657,7 @@ export function Composer({ c }: { c: ConnState }) {
         {c.queue.length > 0 && (
           <NoticeCard
             testId="queue"
-            icon={<Clock size={18} strokeWidth={1.7} />}
+            icon={<Clock size={18} strokeWidth={1.6} />}
             title={`排队 ${c.queue.length} 条`}
             desc={c.queue.map((q, i) => (
               <span key={q.id} className="group/queued">
@@ -698,7 +698,7 @@ export function Composer({ c }: { c: ConnState }) {
           <NoticeCard
             testId="slash-refused"
             icon={
-              refused.terminal ? <SquareTerminal size={18} strokeWidth={1.7} /> : <Info size={18} strokeWidth={1.7} />
+              refused.terminal ? <SquareTerminal size={18} strokeWidth={1.6} /> : <Info size={18} strokeWidth={1.6} />
             }
             title={refused.text}
             onClose={() => setRefused(null)}
@@ -728,7 +728,7 @@ export function Composer({ c }: { c: ConnState }) {
         {matches.length > 0 && (
           <div
             data-testid="slash-menu"
-            className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-xl bg-ground shadow-float"
+            className="fade-in absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-xl bg-ground shadow-float"
           >
             <ul id={slashListboxId} role="listbox" aria-label="斜杠命令" className="max-h-72 overflow-y-auto py-1">
               {matches.map((m, idx) => {
@@ -796,7 +796,7 @@ export function Composer({ c }: { c: ConnState }) {
         {pathMatches.length > 0 && (
           <div
             data-testid="path-menu"
-            className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-xl bg-ground shadow-float"
+            className="fade-in absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-xl bg-ground shadow-float"
           >
             <ul id={pathListboxId} role="listbox" aria-label="路径" className="max-h-72 overflow-y-auto py-1">
               {pathMatches.map((d, idx) => (
@@ -827,9 +827,9 @@ export function Composer({ c }: { c: ConnState }) {
                   )}
                 >
                   {d.endsWith("/") ? (
-                    <Folder size={13} strokeWidth={1.7} className="shrink-0 text-secondary" aria-hidden />
+                    <Folder size={13} strokeWidth={1.8} className="shrink-0 text-secondary" aria-hidden />
                   ) : (
-                    <File size={13} strokeWidth={1.7} className="shrink-0 text-secondary" aria-hidden />
+                    <File size={13} strokeWidth={1.8} className="shrink-0 text-secondary" aria-hidden />
                   )}
                   <span className="min-w-0 truncate">{d}</span>
                 </li>

@@ -125,7 +125,7 @@ export function AgentRow({
       }
       className={cn(
         AGENT_GRID,
-        "h-[24px] overflow-hidden rounded-[5px] px-1.5",
+        "h-[24px] overflow-hidden rounded px-1.5",
         onOpen &&
           "cursor-pointer hover:bg-selection/60 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent",
         open && "bg-selection hover:bg-selection",

@@ -24,7 +24,7 @@ export function InheritedBanner({
   return (
     <div
       data-testid="fork-banner"
-      className="flex flex-wrap items-center gap-2.5 rounded-[10px] border border-accent/30 bg-accent-soft/50 px-3.5 py-2.5"
+      className="flex flex-wrap items-center gap-2.5 rounded-xl border border-accent/30 bg-accent-soft/50 px-3.5 py-2.5"
     >
       <GitFork size={16} strokeWidth={1.6} className="shrink-0 text-accent" aria-hidden />
       <span className="min-w-[200px] flex-1">

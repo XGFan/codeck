@@ -57,7 +57,7 @@ export function CompactRow({ boundary, summary }: { boundary: Node; summary: Nod
     <Anchor nodeId={boundary.id} className="flex flex-col gap-2">
       <div data-testid="compact-divider" className="flex items-center gap-2.5 text-[12px] text-secondary select-none">
         <span className="h-px flex-1 bg-border" />
-        <Minimize2 size={13} strokeWidth={1.5} aria-hidden />
+        <Minimize2 size={13} strokeWidth={1.8} aria-hidden />
         <span>
           上下文已压缩 · {clock(boundary.timestampMs)}
           {pre != null && <span> · 压缩前 {formatTokens(pre)}</span>}
@@ -98,7 +98,7 @@ export function CompactSummaryCard({ node, body }: { node: Node; body: Body<"com
         onClick={() => toggle(key)}
         className="flex w-full items-center gap-2 bg-list px-2.5 py-1.5 text-left text-[12px] text-text/80"
       >
-        {open ? <ChevronDown size={12} strokeWidth={1.8} /> : <ChevronRight size={12} strokeWidth={1.8} />}
+        {open ? <ChevronDown size={12} strokeWidth={2} /> : <ChevronRight size={12} strokeWidth={2} />}
         <span className="font-semibold">上下文摘要</span>
       </button>
       {open && <Markdown text={body.text} className="border-t border-border px-3 py-2 text-[12px]" />}
@@ -168,9 +168,9 @@ export function ApiRetryRow({ nodes, recovered, stateKey }: { nodes: Node[]; rec
         )}
       >
         {open ? (
-          <ChevronDown size={12} strokeWidth={1.8} className="shrink-0" aria-hidden />
+          <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
         ) : (
-          <ChevronRight size={12} strokeWidth={1.8} className="shrink-0" aria-hidden />
+          <ChevronRight size={12} strokeWidth={2} className="shrink-0" aria-hidden />
         )}
         <TriangleAlert size={13} strokeWidth={1.8} className="shrink-0" aria-hidden />
         <span className="min-w-0">

@@ -129,7 +129,7 @@ export function NewSessionDialog({ sidebar, projects }: { sidebar: Sidebar | nul
                   data-testid="new-session-target"
                   className={ITEM}
                 >
-                  <Folder size={15} strokeWidth={1.5} className="shrink-0 text-secondary" aria-hidden />
+                  <Folder size={15} strokeWidth={1.6} className="shrink-0 text-secondary" aria-hidden />
                   <span className="flex min-w-0 flex-1 flex-col gap-px">
                     <span className="font-semibold">
                       {t.name}
@@ -153,7 +153,7 @@ export function NewSessionDialog({ sidebar, projects }: { sidebar: Sidebar | nul
             </Command.Group>
             <div className="my-1 h-px bg-border" />
             <Command.Item value="other" onSelect={() => start()} data-testid="new-session-other" className={ITEM}>
-              <FolderSearch size={15} strokeWidth={1.5} className="shrink-0 text-secondary" aria-hidden />
+              <FolderSearch size={15} strokeWidth={1.6} className="shrink-0 text-secondary" aria-hidden />
               <span className="flex-1">选择其他目录…</span>
               <span className="shrink-0 text-[11px] text-secondary">⌘O</span>
             </Command.Item>

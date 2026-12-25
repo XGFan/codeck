@@ -60,14 +60,14 @@ export function MirrorText({
         className={cn(
           // Room inside the block, taken back by the margins: the letters stay where the textarea has them (the
           // padding reaches into the gaps around the block).
-          "relative -mx-[3px] rounded-[5px] bg-code px-[3px] text-text shadow-[0_0_0_1px_var(--color-border)]",
+          "relative -mx-[3px] rounded bg-code px-[3px] text-text shadow-[0_0_0_1px_var(--color-border)]",
           selected === t.n && "bg-accent-soft text-accent shadow-[0_0_0_1.5px_var(--color-accent)]",
         )}
       >
         {"\u3000"}
         <ImageIcon
           size={12}
-          strokeWidth={1.8}
+          strokeWidth={2}
           className="pointer-events-none absolute top-1/2 left-[4px] -translate-y-1/2 text-secondary"
           aria-hidden
         />
@@ -285,10 +285,7 @@ export function ChipLayer({
           }}
           onPointerLeave={hideSoon}
           onPointerDown={(e) => start(c, e)}
-          className={cn(
-            "absolute z-10 cursor-grab rounded-[5px]",
-            drag?.tok.n === c.tok.n && "bg-ground/60 cursor-grabbing",
-          )}
+          className={cn("absolute z-10 cursor-grab rounded", drag?.tok.n === c.tok.n && "bg-ground/60 cursor-grabbing")}
           style={{ left: c.left, top: c.top, width: c.width, height: c.height }}
         />
       ))}
@@ -337,7 +334,7 @@ export function ChipLayer({
       {drag && (
         <span
           aria-hidden
-          className="pointer-events-none fixed z-50 flex -rotate-2 items-center gap-1 rounded-[6px] border border-border bg-ground px-1.5 py-0.5 text-[12.5px] text-text shadow-[0_8px_20px_rgba(0,0,0,0.18),0_1px_3px_rgba(0,0,0,0.1)]"
+          className="pointer-events-none fixed z-50 flex -rotate-2 items-center gap-1 rounded-md border border-border bg-ground px-1.5 py-0.5 text-[13px] text-text shadow-[0_8px_20px_rgba(0,0,0,0.18),0_1px_3px_rgba(0,0,0,0.1)]"
           style={{ left: drag.x + 8, top: drag.y - 12 }}
         >
           <ImageIcon size={13} strokeWidth={1.8} className="text-secondary" aria-hidden />
@@ -373,7 +370,7 @@ function Preview({
       onPointerLeave={onLeave}
       // Not a click into the box below: the caret stays where it is.
       onPointerDown={(e) => e.preventDefault()}
-      className="absolute z-30 flex w-[280px] flex-col gap-1.5 rounded-xl bg-ground p-2 shadow-float"
+      className="fade-in absolute z-30 flex w-[280px] flex-col gap-1.5 rounded-xl bg-ground p-2 shadow-float"
       style={{ left: Math.max(0, chip.left - 20), bottom: `calc(100% - ${chip.top}px + 6px)` }}
     >
       <button

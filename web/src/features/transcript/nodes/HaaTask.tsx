@@ -42,7 +42,7 @@ export function HaaTaskCard({ card, node, call }: { card: HaaCard; node?: Node; 
       testId="haa-task-card"
       attrs={{ "data-worker": card.worker ?? undefined, "data-session-id": card.sessionId ?? undefined }}
       active={active}
-      icon={<Bot size={14} strokeWidth={1.5} className="shrink-0 text-agy" aria-hidden />}
+      icon={<Bot size={14} strokeWidth={1.8} className="shrink-0 text-agy" aria-hidden />}
       title={card.worker ?? "haa Worker"}
       tags={
         <span className="rounded border border-agy/35 px-1 font-mono text-[11px] leading-[16px] text-agy">haa</span>
@@ -67,7 +67,7 @@ export function HaaTaskCard({ card, node, call }: { card: HaaCard; node?: Node; 
     />
   );
   return node && call ? (
-    <Anchor nodeId={node.id} toolUseId={call.toolUseId} className="w-full rounded-[10px]">
+    <Anchor nodeId={node.id} toolUseId={call.toolUseId} className="w-full rounded-xl">
       {body}
     </Anchor>
   ) : (
