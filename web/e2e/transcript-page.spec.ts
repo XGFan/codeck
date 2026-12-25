@@ -391,3 +391,26 @@ test("在 App 里，Live Session 的 haa Worker 与 Subagent 交给 App 列出�
   await page.evaluate((w) => window.__cvHaa!.emit([w]), worker);
   await expect(page.getByTestId("worker-activity")).toHaveText("正在做：cargo test");
 });
+
+test("在 App 里，查找由 App 的查找栏驱动，提示词目录可以跳到一条", async ({ page }) => {
+  await inApp(page, `sessionId=${RICH_ID}`);
+  await expect(page.getByTestId("prompt-meta").first()).toBeVisible();
+  const last = () =>
+    page.evaluate(() => {
+      const posted = (window as unknown as { __posted: { type: string }[] }).__posted;
+      return posted.filter((m) => m.type === "find").at(-1);
+    });
+  await page.evaluate(() => window.codeckPage!.find!("the"));
+  await expect.poll(async () => (await last()) as object).toMatchObject({ query: "the", index: 0, error: null });
+  const total = ((await last()) as unknown as { total: number }).total;
+  expect(total).toBeGreaterThan(1);
+  await page.evaluate(() => window.codeckPage!.findStep!(-1));
+  await expect.poll(last).toMatchObject({ index: total - 1 });
+  await expect(page.getByTestId("find")).toHaveCount(0);
+  await page.evaluate(() => window.codeckPage!.find!(null));
+
+  const { turns } = await page.evaluate(() => window.codeckPage!.turns!());
+  expect(turns.length).toBeGreaterThan(1);
+  await page.evaluate((id) => window.codeckPage!.goToTurn!(id), turns[0]!.nodeId);
+  await expect.poll(() => page.evaluate(() => window.codeckPage!.turns!().current)).toBe(turns[0]!.turn);
+});

@@ -26,6 +26,11 @@ struct SessionDetailView: View {
     /// The Session's haa Workers and Subagents, as its page tells them.
     @State private var agents: [LiveAgent] = []
     @State private var showingAgents = false
+    @State private var control = PageControl()
+    @State private var finding = false
+    @State private var findState: FindState?
+    @State private var showingTurns = false
+    @State private var showHidden = false
 
     enum Phase: Equatable {
         case loading, ready
@@ -79,12 +84,13 @@ struct SessionDetailView: View {
             fork: forkOffer,
             forking: store.isForking(sessionId),
             unindexed: unindexed,
+            showHidden: showHidden,
             pending: c.flatMap { store.sentPrompts[$0.conn] }
         )
     }
 
     /// How much of the screen, keyboard included, the bottom floats cover.
-    private var bottomInset: CGFloat { slotTop.map { max(0, screen.maxY - $0) } ?? 0 }
+    private var bottomInset: CGFloat { max(0, screen.maxY - (finding ? visibleBottom : slotTop ?? screen.maxY)) }
 
     var body: some View {
         ZStack {
@@ -108,6 +114,8 @@ struct SessionDetailView: View {
                     onFork: { forkAt = $0 },
                     onOpenAgent: open,
                     onAgents: { agents = $0 },
+                    onFind: { findState = $0 },
+                    control: control,
                     onTouch: hideKeyboard
                 )
                 .id(model.generation)
@@ -147,8 +155,23 @@ struct SessionDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
-                FloatingHeader(title: title, status: headerStatus) {
-                    ConnectMenu(sessionId: sessionId, detail: detail, title: summary?.title) { showingInfo = true }
+                Group {
+                    if finding {
+                        FindBar(control: control, state: findState) { finding = false }
+                    } else {
+                        FloatingHeader(title: title, status: headerStatus) {
+                            ConnectMenu(
+                                sessionId: sessionId, detail: detail, title: summary?.title,
+                                showHidden: blank ? nil : $showHidden,
+                                onFind: {
+                                    findState = nil
+                                    finding = true
+                                },
+                                onTurns: { showingTurns = true },
+                                onInfo: { showingInfo = true }
+                            )
+                        }
+                    }
                 }
                 .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).maxY }, action: { headerBottom = $0 })
                 if showingCopied {
@@ -171,6 +194,10 @@ struct SessionDetailView: View {
                 panelMaxHeight: RequestPanel.heightLimit(screen: screen.height, belowHeader: visibleBottom - headerBottom - 8)
             )
             .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minY }, action: { slotTop = $0 })
+            // Finding takes its place; kept underneath, with what is typed and a photo being uploaded.
+            .opacity(finding ? 0 : 1)
+            .allowsHitTesting(!finding)
+            .accessibilityHidden(finding)
         }
         .sensoryFeedback(.success, trigger: copied)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
@@ -190,6 +217,7 @@ struct SessionDetailView: View {
         .sheet(isPresented: $showingInfo) {
             if let detail { SessionInfoSheet(detail: detail, project: model.project(of: detail.summary)) }
         }
+        .sheet(isPresented: $showingTurns) { TurnsSheet(control: control) }
         .sheet(isPresented: $showingAgents) {
             AgentsSheet(agents: agents, conn: model.connect.liveConn(for: sessionId), onOpen: open)
         }
@@ -217,6 +245,8 @@ struct SessionDetailView: View {
         }
         .onChange(of: sessionId) { old, new in
             agents = []
+            finding = false
+            showHidden = false
             model.connect.pageClosed(old)
             model.connect.pageOpened(new)
             reportViewing()
@@ -234,6 +264,7 @@ struct SessionDetailView: View {
             if needs {
                 showingInfo = false
                 showingAgents = false
+                showingTurns = false
                 forkAt = nil
             }
         }

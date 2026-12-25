@@ -35,6 +35,8 @@ struct Composer<Footer: View>: View {
     @State private var picking: Picking?
     @State private var viewing: Viewed?
     @State private var exported: Exported?
+    /// What the Host last offered for the path being typed.
+    @State private var paths: [String] = []
 
     private struct Viewed: Identifiable { let id: String }
     private struct Exported: Identifiable {
@@ -53,6 +55,8 @@ struct Composer<Footer: View>: View {
     /// The box holds a `/` and a name without whitespace: it calls up the commands.
     private var slashTyped: Bool { live && text.hasPrefix("/") && !text.contains(where: \.isWhitespace) }
 
+    private var pathTyped: PathTyped? { live ? PathTyped(text) : nil }
+
     /// What the menu above the box lists, from the list the store keeps for this Connect.
     private var menuMatches: [SlashCommand] {
         guard slashTyped, let commands = model.connect.slashLists[c.conn] else { return [] }
@@ -64,11 +68,18 @@ struct Composer<Footer: View>: View {
             let matches = menuMatches
             if !matches.isEmpty {
                 SlashMenu(commands: matches, busy: c.isBusy) { text = "/\($0.name) " }
+            } else if let typed = pathTyped, case let fitting = typed.fitting(paths), !fitting.isEmpty {
+                PathMenu(paths: fitting) { text = typed.apply($0, to: text) }
             }
             card
         }
         // Again once the Session has its directory.
         .task(id: c.cwd) { _ = await model.connect.fetchSlashCommands(c) }
+        .task(id: pathTyped) {
+            guard let typed = pathTyped, let client = model.client else { return paths = [] }
+            let found = try? await client.completePaths(cwd: c.cwd, typed.partial, files: typed.files)
+            if !Task.isCancelled { paths = found ?? [] }
+        }
         .onChange(of: slashTyped) { _, typed in
             let store = model.connect
             if typed, Date().timeIntervalSince(store.slashFetchedAt[c.conn] ?? .distantPast) > 15 || store.slashLists[c.conn] == nil {
@@ -419,6 +430,35 @@ struct ComposerImage: Identifiable {
             image.draw(in: CGRect(origin: .zero, size: target))
         }
         return out.jpegData(compressionQuality: 0.85)
+    }
+}
+
+/// The paths an `@` (or `/add-dir`) calls up above the input box; a directory picked lists what is in it.
+private struct PathMenu: View {
+    let paths: [String]
+    let pick: (String) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(paths, id: \.self) { path in
+                    Button { pick(path) } label: {
+                        Label {
+                            Text(path).lineLimit(1).truncationMode(.head)
+                        } icon: {
+                            Image(systemName: path.hasSuffix("/") ? "folder" : "doc").foregroundStyle(.secondary)
+                        }
+                        .font(.footnote.monospaced())
+                        .padding(.horizontal, 14)
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .frame(height: CGFloat(min(paths.count, 6)) * 36)
+        .glass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 

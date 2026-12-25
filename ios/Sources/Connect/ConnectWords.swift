@@ -223,6 +223,39 @@ struct SlashCommand: Decodable, Equatable, Sendable {
     }
 }
 
+/// A path being typed at the end of the box (composer/slash.ts `pathAt`): the argument of `/add-dir` (directories), or an
+/// `@path` word (files too). SwiftUI's text field does not say where its caret is, so only the end is looked at.
+struct PathTyped: Equatable {
+    var partial: String
+    var files: Bool
+
+    init(partial: String, files: Bool) {
+        self.partial = partial
+        self.files = files
+    }
+
+    init?(_ text: String) {
+        if let m = text.wholeMatch(of: #/\/add-dir +([^\n]*)/#) {
+            self.init(partial: String(m.1), files: false)
+        } else if let m = text.firstMatch(of: #/(?:^|\s)@([^\s@]*)$/#) {
+            self.init(partial: String(m.1), files: true)
+        } else {
+            return nil
+        }
+    }
+
+    /// `text` with the path completed; a file is followed by a space.
+    func apply(_ path: String, to text: String) -> String {
+        text.dropLast(partial.count) + path + (files && !path.hasSuffix("/") ? " " : "")
+    }
+
+    /// Those of `paths` (kept from the last answer while a new one loads) that still fit and are not typed already.
+    func fitting(_ paths: [String]) -> [String] {
+        let p = partial.lowercased()
+        return paths.filter { $0.lowercased().hasPrefix(p) && $0.lowercased() != p }
+    }
+}
+
 /// What to do with a message typed in the box.
 enum SlashDecision: Equatable {
     /// As typed, to the terminal.

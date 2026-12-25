@@ -1,11 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { installNativeConnect, openAgentInApp, useNativeConnect } from "@/features/connect";
+import { NativeFind } from "@/features/find/NativeFind";
 import { HaaRoot } from "@/features/haa";
+import { goTo } from "@/features/outline";
 import { SubagentPanel } from "@/features/subagent-panel";
 import { crumbLabel, workerLabel } from "@/features/subagent-panel/labels";
 import { useNativeAgents } from "@/features/subagent-panel/nativeAgents";
 import { TranscriptView } from "@/features/transcript";
+import { useReading } from "@/features/transcript/reading";
 import { api } from "@/ipc";
 import type { RemoteApi } from "@/ipc/remote";
 import { useSession, useTranscript } from "@/queries";
@@ -58,7 +61,17 @@ export default function TranscriptPage() {
     const params = new URLSearchParams(window.location.search);
     open(params.get("sessionId"), params.getAll("agent"));
     installNativeConnect();
-    if (window.codeckPage) window.codeckPage.open = open;
+    if (window.codeckPage) {
+      window.codeckPage.open = open;
+      window.codeckPage.turns = () => {
+        const { turns, current } = useReading.getState();
+        return { turns, current };
+      };
+      window.codeckPage.goToTurn = (nodeId) => {
+        const turn = useReading.getState().turns.find((t) => t.nodeId === nodeId);
+        if (turn) goTo(turn);
+      };
+    }
     // Signal ready only after subscriptions (including onResync) and setConnect are installed.
     tellApp({ type: "ready" });
     if (!useNativeConnect.getState().c) return;
@@ -89,6 +102,7 @@ export default function TranscriptPage() {
       data-app={inApp || undefined}
       className="transcript-page flex h-full min-h-0 flex-col bg-ground"
     >
+      <NativeFind />
       <HaaRoot wanted={detail?.summary.live != null} />
       {inPanel ? <SubagentPanel /> : <TranscriptView />}
     </div>

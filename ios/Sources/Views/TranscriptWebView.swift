@@ -30,13 +30,15 @@ struct PageConnect: Encodable, Equatable {
     var progress: String?
     /// Connected and not indexed yet: its transcript appears with the first prompt.
     var unindexed = false
+    /// 「显示系统消息」.
+    var showHidden = false
     /// A prompt just sent: the page holds its place until the transcript has it.
     var pending: SentPrompt?
 
     /// `c`: the Session's Connect while it takes commands.
     static func of(
         _ c: ConnState?, rewinding: String?, rewound: CoDeck.Rewound?, fork: StartOffer, forking: Bool,
-        unindexed: Bool = false, pending: SentPrompt? = nil
+        unindexed: Bool = false, showHidden: Bool = false, pending: SentPrompt? = nil
     ) -> PageConnect {
         PageConnect(
             connected: c != nil,
@@ -51,6 +53,7 @@ struct PageConnect: Encodable, Equatable {
             busy: c?.state == .busy,
             progress: c?.state == .busy ? c?.progress.flatMap { $0.text ?? $0.verb } : nil,
             unindexed: unindexed,
+            showHidden: showHidden,
             pending: pending
         )
     }
@@ -77,6 +80,10 @@ struct TranscriptWebView: UIViewRepresentable {
     var onOpenAgent: ([String], String) -> Void = { _, _ in }
     /// The haa Workers and Subagents of the Session it shows, all of them each time.
     var onAgents: ([LiveAgent]) -> Void = { _ in }
+    /// Where finding stands.
+    var onFind: (FindState) -> Void = { _ in }
+    /// Takes the page, to ask things of it.
+    var control: PageControl?
     /// The page was tapped or dragged.
     var onTouch: () -> Void = {}
 
@@ -87,6 +94,7 @@ struct TranscriptWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> Holder {
         let page = context.coordinator
         page.parent = self
+        control?.web = page.web
         page.appear(url, token: reloadToken)
         return Holder(page.web)
     }
@@ -418,6 +426,9 @@ struct TranscriptWebView: UIViewRepresentable {
                 else { return }
                 agents = list
                 parent?.onAgents(list)
+            case "find":
+                guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
+                if let state = FindState(body) { parent?.onFind(state) }
             case "copyText":
                 guard HostWebBridge.matchesPageURL(frame.request.url, expected: committedURL) else { return }
                 if let text = body["text"] as? String { parent?.onCopy(text) }

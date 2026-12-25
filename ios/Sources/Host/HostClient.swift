@@ -167,14 +167,21 @@ struct HostClient: Sendable {
         try await call("complete_paths", args: CompletePaths(partial: partial))
     }
 
+    /// Paths completing one typed in a Session's input box, relative to its `cwd`.
+    func completePaths(cwd: String?, _ partial: String, files: Bool) async throws -> [String] {
+        try await call("complete_paths", args: CompletePaths(cwd: cwd, partial: partial, files: files))
+    }
+
     private struct CompletePaths: Encodable, Sendable {
+        var cwd: String?
         var partial: String
+        var files = false
         enum CodingKeys: String, CodingKey { case cwd, partial, files }
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encodeNil(forKey: .cwd)
+            try c.encode(cwd, forKey: .cwd)
             try c.encode(partial, forKey: .partial)
-            try c.encode(false, forKey: .files)
+            try c.encode(files, forKey: .files)
         }
     }
 

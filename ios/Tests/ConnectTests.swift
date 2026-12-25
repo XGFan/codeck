@@ -249,7 +249,7 @@ final class RewindTests: XCTestCase {
         encoder.outputFormatting = .sortedKeys
         XCTAssertEqual(
             String(decoding: try! encoder.encode(busy), as: UTF8.self),
-            #"{"busy":true,"canFork":true,"codeCalls":[],"connected":true,"forking":true,"idle":false,"pendingTexts":[],"tasks":[],"unindexed":false}"#
+            #"{"busy":true,"canFork":true,"codeCalls":[],"connected":true,"forking":true,"idle":false,"pendingTexts":[],"showHidden":false,"tasks":[],"unindexed":false}"#
         )
         // Working: what it is doing, for the progress line at the end of the conversation (the verb when no text).
         c.state = .busy

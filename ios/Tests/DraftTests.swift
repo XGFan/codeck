@@ -64,6 +64,26 @@ final class DraftTests: XCTestCase {
         XCTAssertEqual(s.sentImages.count, 1)
     }
 
+    func testThePathBeingTyped() {
+        XCTAssertEqual(PathTyped("看看 @src/ma"), PathTyped(partial: "src/ma", files: true))
+        XCTAssertEqual(PathTyped("@"), PathTyped(partial: "", files: true))
+        XCTAssertEqual(PathTyped("/add-dir ../in"), PathTyped(partial: "../in", files: false))
+        for none in ["/add-dir", "me@host", "@src next", ""] { XCTAssertNil(PathTyped(none), none) }
+        let typed = PathTyped("看 @sr")!
+        XCTAssertEqual(typed.apply("src/", to: "看 @sr"), "看 @src/")
+        XCTAssertEqual(typed.apply("src.rs", to: "看 @sr"), "看 @src.rs ")
+        XCTAssertEqual(typed.fitting(["src/", "Sr", "docs/"]), ["src/"])
+    }
+
+    func testWhereFindingStands() {
+        XCTAssertNil(FindState(["total": 3]))
+        let some = FindState(["query": "限流", "total": 14, "index": 1])
+        XCTAssertEqual(some?.count(for: "限流"), "2 / 14")
+        XCTAssertEqual(some?.count(for: "限流器"), "", "typed on: that answer is for the text before")
+        XCTAssertEqual(FindState(["query": "x", "total": 0, "index": -1])?.count(for: "x"), "无结果")
+        XCTAssertEqual(FindState(["query": "x", "total": NSNull(), "index": -1])?.count(for: "x"), "")
+    }
+
     func testContextUse() {
         XCTAssertEqual([0, 999, 48_300, 200_000, 999_999, 1_210_000].map(ConnectWords.tokens), ["0", "999", "48.3K", "200K", "1M", "1.21M"])
         var c = conn(sid)

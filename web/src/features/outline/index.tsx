@@ -6,7 +6,7 @@ import { scrollToNode } from "../transcript/Transcript";
 
 const main = () => document.querySelector<HTMLElement>('[data-scope="main"]');
 
-function goTo(t: TurnInfo) {
+export function goTo(t: TurnInfo) {
   setCurrentTurn(t.turn, true);
   scrollToNode({ scope: { kind: "main" }, nodeId: t.nodeId, flashMs: 1200 });
 }

@@ -9,6 +9,12 @@ declare global {
       setConnect(c: unknown): void;
       /** Shows this Session (or the last of `agents`, a Subagent Run and the runs it was launched inside). */
       open?: (sessionId: string, agents: string[]) => void;
+      /** Finds this text in the conversation, null to stop; `findStep` goes to the next match or the one before. */
+      find?: (query: string | null) => void;
+      findStep?: (d: 1 | -1) => void;
+      /** The prompts of the conversation, and the turn being read. */
+      turns?: () => { turns: { turn: number; nodeId: string; text: string }[]; current: number };
+      goToTurn?: (nodeId: string) => void;
     };
     webkit?: {
       messageHandlers?: {

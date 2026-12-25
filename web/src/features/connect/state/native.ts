@@ -2,6 +2,7 @@
 // app tells it what the buttons under a prompt show (`window.codeckPage.setConnect`), and a button hands its prompt
 // to the app, which asks and acts natively.
 import { create } from "zustand";
+import { useUi } from "@/state/ui";
 import type { Task } from "@/ipc/protocol/ccrpc";
 import type { CodeCall, PendingText } from "./conn";
 import type { SentPrompt } from "./sentPrompt";
@@ -32,6 +33,8 @@ export interface NativeConnect {
   progress: string | null;
   /** Connected and not in the index yet: its transcript appears with the first prompt. */
   unindexed: boolean;
+  /** 「显示系统消息」. */
+  showHidden: boolean;
   /** A prompt just sent, until the page says the transcript has it (`promptShown`). */
   pending: SentPrompt | null;
 }
@@ -52,6 +55,7 @@ const NONE: NativeConnect = {
   busy: false,
   progress: null,
   unindexed: false,
+  showHidden: false,
   pending: null,
 };
 
@@ -63,7 +67,9 @@ export function installNativeConnect() {
   if (!app()) return;
   const page = (window.codeckPage ??= {} as NonNullable<Window["codeckPage"]>);
   page.setConnect = (value) => {
-    useNativeConnect.setState({ c: { ...NONE, ...(value as Partial<NativeConnect>) } });
+    const c = { ...NONE, ...(value as Partial<NativeConnect>) };
+    useNativeConnect.setState({ c });
+    if (useUi.getState().showHidden !== c.showHidden) useUi.getState().setShowHidden(c.showHidden);
   };
 }
 

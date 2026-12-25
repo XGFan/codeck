@@ -30,6 +30,7 @@
 		589F596FEB50247162E105A5 /* SessionLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC575FDE41C04FA866B361C1 /* SessionLinkTests.swift */; };
 		58E081E12BE11800F2E6DE74 /* DecodingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F6DCC3466DE3237F6142193 /* DecodingTests.swift */; };
 		5A0F8257EBE43F5C54C72647 /* ConnectTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9DAE950D6CAF44134BFBB79 /* ConnectTests.swift */; };
+		5F025975BE583DEB24B2237A /* PageControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB24690E90E8623381E436AC /* PageControl.swift */; };
 		61F7CC48219D1232073DF280 /* ConnectStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6F1E62237A295E4696664E7 /* ConnectStore.swift */; };
 		6585EC801F1F50C5AA4550C8 /* ConnectStore+Start.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB9EC7C10D41DE246EA93EF1 /* ConnectStore+Start.swift */; };
 		6639357C0536C36E290D5EF7 /* SessionRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABF4984C94385CD578038FDA /* SessionRow.swift */; };
@@ -144,6 +145,7 @@
 		C79F1256815348AAE120A702 /* PairingLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingLink.swift; sourceTree = "<group>"; };
 		C8195217CFB4E4A08344A079 /* HostModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostModel.swift; sourceTree = "<group>"; };
 		CAAD043A299AD7F01E40C86D /* JSONValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JSONValue.swift; sourceTree = "<group>"; };
+		CB24690E90E8623381E436AC /* PageControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageControl.swift; sourceTree = "<group>"; };
 		CE92D985DB0C10C16B0CB9F9 /* StartFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StartFlowTests.swift; sourceTree = "<group>"; };
 		DC575FDE41C04FA866B361C1 /* SessionLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionLinkTests.swift; sourceTree = "<group>"; };
 		E6F1E62237A295E4696664E7 /* ConnectStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectStore.swift; sourceTree = "<group>"; };
@@ -254,6 +256,7 @@
 				BDC28B44B483AAE488BC4B91 /* FloatingHeader.swift */,
 				0C7FBC29DA188FF58022DCE2 /* HostSchemeHandler.swift */,
 				81170205CCD09EBB56974A68 /* HostSetupView.swift */,
+				CB24690E90E8623381E436AC /* PageControl.swift */,
 				16C345364174C6DE2463EC18 /* PendingCards.swift */,
 				0A41E420E96A6EFF75128589 /* ProjectView.swift */,
 				3EDFBE184AD03BCDA8211627 /* QRScannerView.swift */,
@@ -479,6 +482,7 @@
 				301F216B4D3F836851D20AB3 /* JSONValue.swift in Sources */,
 				A89D03ACBD53EC4BCFA3E4A3 /* LiveAgent.swift in Sources */,
 				8234AD7DE8066ED5013A81B0 /* NewSessionSheet.swift in Sources */,
+				5F025975BE583DEB24B2237A /* PageControl.swift in Sources */,
 				E1A123D772DA5AD37D632C56 /* PairingLink.swift in Sources */,
 				83DCECE5F50177CE9F664138 /* PendingCards.swift in Sources */,
 				D7F1B96203FFF08A0F9E82D3 /* PinnedSession.swift in Sources */,

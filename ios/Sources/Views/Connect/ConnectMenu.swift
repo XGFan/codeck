@@ -8,6 +8,10 @@ struct ConnectMenu: View {
     /// For Fork (the directory to start in); nil while loading or not indexed.
     let detail: SessionDetail?
     let title: String?
+    /// 「显示系统消息」; nil while there is no conversation, which then has nothing to find either.
+    let showHidden: Binding<Bool>?
+    let onFind: () -> Void
+    let onTurns: () -> Void
     let onInfo: () -> Void
     @Environment(HostModel.self) private var model
     @State private var flow = CloseFlow()
@@ -19,6 +23,13 @@ struct ConnectMenu: View {
         let c = model.connect.conn(for: sessionId).flatMap { $0.isLive && !model.connect.isResuming(sessionId) ? $0 : nil }
         let fork = forkOffer
         Menu {
+            if let showHidden {
+                Section {
+                    Button("在对话中查找", systemImage: "magnifyingglass", action: onFind)
+                    Button("提示词目录", systemImage: "list.bullet", action: onTurns)
+                    Toggle("显示系统消息", systemImage: "gearshape", isOn: showHidden)
+                }
+            }
             Section {
                 Button("Session 详情", systemImage: "info.circle", action: onInfo)
                     .disabled(detail == nil)
