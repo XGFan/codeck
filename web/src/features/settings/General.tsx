@@ -83,7 +83,7 @@ function ConvWidthRow() {
           onChange={(e) => setWidth(Number(e.target.value))}
           className="w-40 accent-accent"
         />
-        <span data-testid="conv-width-value" className="w-14 text-right tabular-nums">
+        <span data-testid="conv-width-value" className="w-[60px] text-right whitespace-nowrap tabular-nums">
           {width} px
         </span>
         <Button variant="outline" disabled={width === CONV_WIDTH.default} onClick={() => setWidth(CONV_WIDTH.default)}>

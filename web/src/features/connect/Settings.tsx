@@ -147,7 +147,7 @@ function AnalyzerRecordsList() {
         <ul className="m-0 flex list-none flex-col gap-1 p-0">
           {data.records.slice(0, RECORDS_SHOWN).map((r) => (
             <li key={r.file} data-testid="analyzer-record" className="flex gap-2">
-              <span className="w-[92px] shrink-0 tabular-nums text-secondary">
+              <span className="w-[104px] shrink-0 whitespace-nowrap tabular-nums text-secondary">
                 {format(new Date(r.at), "M月d日 HH:mm")}
               </span>
               <span className={cn("w-8 shrink-0", r.learned ? "text-text" : "text-error")}>
