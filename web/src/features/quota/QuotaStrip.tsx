@@ -45,7 +45,7 @@ export function QuotaStrip({ now }: { now: Date }) {
         </div>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
           <span className="text-[12px] text-text">读不到订阅额度</span>
-          <span data-testid="quota-error" className="min-w-0 text-[11px] text-secondary">
+          <span data-testid="quota-error" className="min-w-0 text-[11px] text-secondary select-text">
             {state.error}
           </span>
         </div>

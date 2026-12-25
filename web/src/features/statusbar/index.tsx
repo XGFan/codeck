@@ -26,7 +26,11 @@ export function StatusBar() {
       className="flex h-9 shrink-0 items-center gap-3 border-t border-border px-1.5 text-[11px] text-secondary"
     >
       {actions}
-      {s.phase === "error" && <span className="text-error">索引失败{s.error ? ` · ${s.error}` : ""}</span>}
+      {s.phase === "error" && (
+        <span data-tauri-drag-region="false" className="text-error select-text">
+          索引失败{s.error ? ` · ${s.error}` : ""}
+        </span>
+      )}
     </div>
   );
 }

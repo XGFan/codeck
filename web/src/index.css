@@ -78,6 +78,27 @@
     outline: 2px solid var(--color-accent);
     outline-offset: 1px;
   }
+
+  /* As in a native app, a drag or ⌘A selects content, not the interface: nothing is selectable but these and what says
+     `select-text` (a conversation, an error's reason). A control inside such content is still not. */
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  input,
+  textarea,
+  code,
+  pre,
+  [role="alert"] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  button,
+  button *,
+  label {
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 
 /* Not `outline-none focus-visible:outline-2`: in Tailwind v4 `outline-none` also turns off the style of that outline. */

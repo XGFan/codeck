@@ -189,7 +189,7 @@ export function QuestionForm({ r, c, fit = false }: { r: QuestionEvent; c: ConnS
             {unanswered} 题未作答
           </span>
         )}
-        {error && <span className="text-[12px] text-error">{error}</span>}
+        {error && <span className="text-[12px] text-error select-text">{error}</span>}
       </div>
     </div>
   );

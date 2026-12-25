@@ -144,7 +144,7 @@ export function DiagnosticsContent() {
     }
   };
 
-  if (error) return <div className="p-6 text-xs text-error">诊断数据读取失败：{errorText(error)}</div>;
+  if (error) return <div className="p-6 text-xs text-error select-text">诊断数据读取失败：{errorText(error)}</div>;
   if (!d) return <div className="p-6 text-xs text-secondary">正在读取诊断数据…</div>;
 
   const busy = phase === "scanning" || phase === "indexingText" || rescan.isPending;
@@ -260,7 +260,7 @@ export function DiagnosticsContent() {
                   {f.path}
                 </code>
                 <span className="w-16 text-right tabular-nums">{formatCount(f.failedLines)} 行</span>
-                <span className="min-w-40 flex-[2] text-error">{f.firstError}</span>
+                <span className="min-w-40 flex-[2] text-error select-text">{f.firstError}</span>
                 <button type="button" className="text-accent hover:underline" onClick={() => void copy(f.path, f.path)}>
                   {copied === f.path ? "已复制" : "复制路径"}
                 </button>

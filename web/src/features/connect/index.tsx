@@ -489,7 +489,7 @@ function PendingBubble() {
 function Progress({ text }: { text: string | null | undefined }) {
   return (
     // Grey with a passing highlight (as in Codex): Claude's clay reads as an error here.
-    <div className="flex items-center gap-2 pt-[18px] text-[13px] text-secondary" data-testid="progress">
+    <div className="flex items-center gap-2 pt-[18px] text-[13px] text-secondary select-none" data-testid="progress">
       <span
         className="size-3 shrink-0 animate-spin rounded-full border-2 border-secondary/25 border-t-secondary"
         aria-hidden
@@ -511,12 +511,12 @@ function LastTurn({ ev }: { ev: TurnEndEvent }) {
     <div
       data-testid="turn-end"
       data-prompt-id={ev.prompt_id ?? ""}
-      className="flex flex-wrap items-center gap-x-3 pt-3 text-[11px] text-secondary"
+      className="flex flex-wrap items-center gap-x-3 pt-3 text-[11px] text-secondary select-none"
     >
       <span>上一轮</span>
       {parts.length > 0 && <span>{parts.join(" · ")}</span>}
       {ev.aborted && <span className="font-semibold">已中止</span>}
-      {ev.error && <span className="text-error">{ev.error.message}</span>}
+      {ev.error && <span className="text-error select-text">{ev.error.message}</span>}
     </div>
   );
 }

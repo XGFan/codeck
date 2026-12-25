@@ -57,7 +57,7 @@ export function InheritedBanner({
 
 export function InheritedDivider() {
   return (
-    <div data-testid="fork-divider" className="flex items-center gap-2.5 text-[12px] text-secondary">
+    <div data-testid="fork-divider" className="flex items-center gap-2.5 text-[12px] text-secondary select-none">
       <span className="h-px flex-1 bg-border" />
       <span>以下为本 Session 新增内容</span>
       <span className="h-px flex-1 bg-border" />

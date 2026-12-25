@@ -56,7 +56,7 @@ export function CcrpcSettings() {
       </Row>
       <Row label="ccrpc doctor" testId="set-doctor">
         {info ? (
-          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[13px]">
+          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[13px] select-text">
             {info.doctor.map((d) => {
               const [, name, ...rest] = d.text.split("\t");
               return (
@@ -124,7 +124,7 @@ function AnalyzerRecordsList() {
       setOpenError(errorText(e));
     }
   };
-  if (error) return <div className="text-[13px] text-error">{error}</div>;
+  if (error) return <div className="text-[13px] text-error select-text">{error}</div>;
   if (!data) return "…";
   return (
     <div className="flex flex-col gap-2 text-[13px]">
@@ -140,7 +140,7 @@ function AnalyzerRecordsList() {
               <span className={cn("w-8 shrink-0", r.learned ? "text-text" : "text-error")}>
                 {r.learned ? "学会" : "失败"}
               </span>
-              <span className="min-w-0 break-words">
+              <span className="min-w-0 break-words select-text">
                 {[r.title, r.learned ? null : r.error].filter(Boolean).join(" · ")}
               </span>
             </li>
@@ -159,7 +159,7 @@ function AnalyzerRecordsList() {
         </Button>
         <code className="min-w-0 break-all font-mono text-[12px] text-secondary">{data.dir}</code>
       </div>
-      {openError && <div className="text-[12px] text-error">{openError}</div>}
+      {openError && <div className="text-[12px] text-error select-text">{openError}</div>}
       <div className="text-[12px] text-secondary">
         ccrpc 每次分析留一个文件，含当时的屏幕、送出的工具输入与模型回复，只留最近 200 条
         {data.records.length > RECORDS_SHOWN ? `；这里列出最近 ${RECORDS_SHOWN} 条，共 ${data.records.length} 条` : ""}
@@ -295,7 +295,9 @@ function AnalyzerForm({ a }: { a: AnalyzerInfo }) {
           </Button>
         )}
         {result && (
-          <span className={cn("text-[12px]", result.ok ? "text-secondary" : "text-error")}>{result.text}</span>
+          <span className={cn("text-[12px]", result.ok ? "text-secondary" : "text-error select-text")}>
+            {result.text}
+          </span>
         )}
       </div>
       <div className="text-[12px] text-secondary">
@@ -349,7 +351,7 @@ function HideNewPanes({ saved }: { saved: boolean }) {
         {opt(false, "显示")}
         {opt(true, "隐藏")}
       </div>
-      {error && <span className="text-[12px] text-error">{error}</span>}
+      {error && <span className="text-[12px] text-error select-text">{error}</span>}
       <div className="text-[12px] text-secondary">
         新建与 Resume 的 Session 在 clay 里新开一个 Pane。选「隐藏」时它收进 ToH Mac 的隐藏窗口，iOS 与 web
         照常显示；之后可在标题栏切换。
@@ -439,7 +441,9 @@ function LaunchRulesForm({ saved }: { saved: LaunchRule[] }) {
           保存
         </Button>
         {result && (
-          <span className={cn("text-[12px]", result.ok ? "text-secondary" : "text-error")}>{result.text}</span>
+          <span className={cn("text-[12px]", result.ok ? "text-secondary" : "text-error select-text")}>
+            {result.text}
+          </span>
         )}
       </div>
       <div className="text-[12px] text-secondary">

@@ -48,7 +48,7 @@ export function NoticeCard({
         >
           {icon}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className={cn("flex min-w-0 flex-1 flex-col", tone === "error" && "select-text")}>
           <span className={cn("truncate text-[13px] font-semibold", tone === "error" && "text-error")}>{title}</span>
           {desc && <span className="truncate text-[12.5px] text-secondary">{desc}</span>}
         </div>

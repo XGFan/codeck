@@ -134,7 +134,7 @@ function ScreenCard({ r, c }: { r: Extract<Request, { type: "dialog" | "unrecogn
             在终端窗口中处理
           </Button>
         )}
-        {error && <span className="text-[12px] text-error">{error}</span>}
+        {error && <span className="text-[12px] text-error select-text">{error}</span>}
       </div>
     </Shell>
   );
@@ -178,7 +178,7 @@ function BtwCard({ r, c }: { r: BtwEvent; c: ConnState }) {
         >
           关闭（Esc）
         </Button>
-        {error && <span className="text-[12px] text-error">{error}</span>}
+        {error && <span className="text-[12px] text-error select-text">{error}</span>}
       </div>
     </Shell>
   );
@@ -301,7 +301,7 @@ function CardFoot({ error, children }: { error?: string | null; children?: React
   return (
     <div className="flex min-h-6 items-center gap-2 text-[11.5px] text-secondary">
       <span className="shrink-0">按数字键作答</span>
-      {error && <span className="min-w-0 text-[12px] text-error">{error}</span>}
+      {error && <span className="min-w-0 text-[12px] text-error select-text">{error}</span>}
       {children && <span className="ml-auto flex shrink-0 items-center">{children}</span>}
     </div>
   );
@@ -526,7 +526,7 @@ function QuestionCard({ r, c }: { r: QuestionEvent; c: ConnState }) {
         )}
         <span className="ml-auto text-live-waiting">等待回答</span>
       </div>
-      <div className="flex min-h-0 flex-col bg-ground px-3 py-2.5">
+      <div className="flex min-h-0 flex-col bg-ground px-3 py-2.5 select-text">
         <QuestionForm r={r} c={c} fit />
       </div>
     </section>
@@ -549,7 +549,7 @@ function ChoiceCard({ r, c, focus }: { r: ChoiceEvent; c: ConnState; focus: bool
       testid="choice-card"
     >
       {r.detail && (
-        <p className="m-0 text-secondary" data-testid="choice-detail">
+        <p className="m-0 text-secondary select-text" data-testid="choice-detail">
           {r.detail}
         </p>
       )}
@@ -623,7 +623,7 @@ function RewindCard({ r, c, focus }: { r: RewindRequest; c: ConnState; focus: bo
       >
         <p
           data-testid="rewind-quote"
-          className="m-0 line-clamp-3 border-l-2 border-border pl-2.5 break-words whitespace-pre-wrap text-text/80"
+          className="m-0 line-clamp-3 border-l-2 border-border pl-2.5 break-words whitespace-pre-wrap text-text/80 select-text"
         >
           {r.text}
         </p>

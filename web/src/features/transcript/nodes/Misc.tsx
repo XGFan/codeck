@@ -55,7 +55,7 @@ export function CompactRow({ boundary, summary }: { boundary: Node; summary: Nod
   const pre = boundary.body.kind === "compactBoundary" ? boundary.body.preTokens : null;
   return (
     <Anchor nodeId={boundary.id} className="flex flex-col gap-2">
-      <div data-testid="compact-divider" className="flex items-center gap-2.5 text-[12px] text-secondary">
+      <div data-testid="compact-divider" className="flex items-center gap-2.5 text-[12px] text-secondary select-none">
         <span className="h-px flex-1 bg-border" />
         <Minimize2 size={13} strokeWidth={1.5} aria-hidden />
         <span>

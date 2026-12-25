@@ -76,7 +76,7 @@ export function UserPromptView({ node, body, branch }: { node: Node; body: UserB
       <div
         data-testid="prompt-meta"
         className={cn(
-          "flex items-center gap-1.5 text-[11.5px] text-secondary",
+          "flex items-center gap-1.5 text-[11.5px] text-secondary select-none",
           fresh && "prompt-arrive-meta",
           // Room for the buttons its own entry brings (`NATIVE_ACTION`).
           node.id === SENT_PROMPT_NODE && "min-h-[30px]",

@@ -196,17 +196,17 @@ function LanAccessField() {
       />
       <div className={note}>开启后，配对过的设备可以经局域网连接这台 Mac 并操作 Session；关闭窗口不退出应用。</div>
       {status?.enabled && (status.addresses.length > 0 || !status.error) && (
-        <div data-testid="lan-addresses" className={note}>
+        <div data-testid="lan-addresses" className={cn(note, "select-text")}>
           {status.addresses.length > 0 ? `地址：${status.addresses.join("、")}` : "没有可用的局域网地址。"}
         </div>
       )}
       {status?.error && (
-        <div data-testid="lan-error" className="text-[12px] text-error">
+        <div data-testid="lan-error" className="text-[12px] text-error select-text">
           {status.error}
         </div>
       )}
       {toggle.error && (
-        <div data-testid="lan-toggle-error" className="text-[12px] text-error">
+        <div data-testid="lan-toggle-error" className="text-[12px] text-error select-text">
           {errorText(toggle.error)}
         </div>
       )}
@@ -252,7 +252,7 @@ function KeepAliveField() {
       <div className="text-[12px] text-secondary">
         ToH 里的 Session 空闲这么久、缓存还没过期（1 小时）时，自动发一条 /btw 续上缓存；/btw 不进对话记录。
       </div>
-      {save.error && <div className="text-[12px] text-error">{errorText(save.error)}</div>}
+      {save.error && <div className="text-[12px] text-error select-text">{errorText(save.error)}</div>}
     </div>
   );
 }
@@ -278,7 +278,7 @@ function AutoContinueField() {
         testId="auto-continue"
       />
       <div className="text-[12px] text-secondary">回复中途断线时自动发一次 continue；这一轮又断了就不再发。</div>
-      {save.error && <div className="text-[12px] text-error">{errorText(save.error)}</div>}
+      {save.error && <div className="text-[12px] text-error select-text">{errorText(save.error)}</div>}
     </div>
   );
 }
@@ -332,7 +332,7 @@ function NotifyField({
         testId={testId}
       />
       <div className="text-[12px] text-secondary">{hint}</div>
-      {save.error && <div className="text-[12px] text-error">{errorText(save.error)}</div>}
+      {save.error && <div className="text-[12px] text-error select-text">{errorText(save.error)}</div>}
     </div>
   );
 }
@@ -415,15 +415,15 @@ function BarkField() {
         {result && (
           <span
             data-testid="bark-test-result"
-            className={cn("text-[12px]", result.ok ? "text-secondary" : "text-error")}
+            className={cn("text-[12px]", result.ok ? "text-secondary" : "text-error select-text")}
           >
             {result.text}
           </span>
         )}
       </div>
-      {save.error && <div className="text-[12px] text-error">{errorText(save.error)}</div>}
+      {save.error && <div className="text-[12px] text-error select-text">{errorText(save.error)}</div>}
       {failed && (
-        <div data-testid="bark-last-error" className="text-[12px] text-error">
+        <div data-testid="bark-last-error" className="text-[12px] text-error select-text">
           最近一次推送失败：{failed.message} · {timeOf(failed.at)}
         </div>
       )}
@@ -641,7 +641,7 @@ function DataTab() {
       </Row>
       <Row label="索引" testId="set-index">
         <div className="flex items-center gap-3">
-          <span data-testid="set-index-status" className={status?.phase === "error" ? "text-error" : ""}>
+          <span data-testid="set-index-status" className={status?.phase === "error" ? "text-error select-text" : ""}>
             {statusText}
           </span>
           <Button

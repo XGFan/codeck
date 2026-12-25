@@ -35,7 +35,7 @@ function RoleLine({ role }: { role: RoleInfo }) {
   const apiError = b.kind === "assistant" && b.isApiError;
   if (!role.branch && !apiError) return null;
   return (
-    <div data-testid="role-line" className="flex items-center gap-1.5 text-[11px] text-secondary">
+    <div data-testid="role-line" className="flex items-center gap-1.5 text-[11px] text-secondary select-none">
       {role.branch && <BranchSwitcher point={role.branch} />}
       {apiError && (
         <span data-testid="api-error" className="font-semibold text-error">
@@ -50,7 +50,10 @@ function RoleLine({ role }: { role: RoleInfo }) {
 /** Under a turn's answer: copy all of it, and when it was written. */
 function AnswerActions({ text, timeMs }: { text: string; timeMs: number | null }) {
   return (
-    <div data-testid="answer-actions" className="-mt-1 flex items-center gap-2 text-[11.5px] text-secondary">
+    <div
+      data-testid="answer-actions"
+      className="-mt-1 flex items-center gap-2 text-[11.5px] text-secondary select-none"
+    >
       <CopyButton text={text} className="opacity-100" />
       <span>{clock(timeMs)}</span>
     </div>

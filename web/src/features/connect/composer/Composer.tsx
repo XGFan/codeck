@@ -137,7 +137,10 @@ function FeedbackDraftNotice({
             {open ? "收起" : "查看全文"}
           </button>
           {open && (
-            <div data-testid="feedback-draft-details" className="mt-1 max-h-56 overflow-auto text-secondary">
+            <div
+              data-testid="feedback-draft-details"
+              className="mt-1 max-h-56 overflow-auto text-secondary select-text"
+            >
               <Markdown text={details} className="text-[12.5px] leading-relaxed" />
             </div>
           )}

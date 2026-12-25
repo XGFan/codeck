@@ -297,7 +297,7 @@ export function TranscriptList({
           onKeyDown={onKeyDown}
           data-testid={testId}
           data-scope={inPanel && scope.kind === "main" ? undefined : scope.kind === "main" ? "main" : scope.agentId}
-          className="no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-6"
+          className="no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 select-text"
         >
           <div className="relative mx-auto max-w-(--conv-w)" style={{ height: total + 40 }}>
             {virtualizer.getVirtualItems().map((v) => {

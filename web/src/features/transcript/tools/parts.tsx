@@ -140,7 +140,10 @@ export function Shell({
       {open && (
         <div
           data-testid="tool-body"
-          className={cn("ml-[22px] overflow-hidden rounded-lg border", failed ? "border-error/30" : "border-border")}
+          className={cn(
+            "ml-[22px] overflow-hidden rounded-lg border select-text",
+            failed ? "border-error/30" : "border-border",
+          )}
         >
           {children}
           <AgyOriginal nodeId={nodeId} call={call} />
@@ -194,7 +197,7 @@ export function Label({ children }: { children: ReactNode }) {
 
 export function Spinner({ text }: { text: string }) {
   return (
-    <div className="flex items-center gap-2 px-3 py-2 text-[12px] text-secondary" role="status">
+    <div className="flex items-center gap-2 px-3 py-2 text-[12px] text-secondary select-none" role="status">
       <Loader2 size={13} className="animate-spin" aria-hidden />
       {text}
     </div>

@@ -74,7 +74,7 @@ function Section({ s }: { s: SlashViewSection }) {
   return (
     <section data-testid="slash-view-section" className="mt-2">
       <h3 className="m-0 mb-1 text-[12px] font-semibold text-secondary">{s.title}</h3>
-      <ul className="m-0 flex list-none flex-col gap-1 p-0">
+      <ul className="m-0 flex list-none flex-col gap-1 p-0 select-text">
         {s.rows.map((r, i) => (
           <li key={i} className="flex items-baseline gap-3 text-[12.5px]">
             {r.label && (

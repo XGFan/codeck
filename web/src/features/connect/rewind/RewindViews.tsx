@@ -175,7 +175,7 @@ function OwnRewindButton({ nodeId }: { nodeId: string }) {
 /** The line above the rewound prompt. */
 export function RewoundDivider({ label }: { label: string }) {
   return (
-    <div data-testid="rewound-divider" className="mb-3 flex items-center gap-2 text-[12.5px] text-accent">
+    <div data-testid="rewound-divider" className="mb-3 flex items-center gap-2 text-[12.5px] text-accent select-none">
       <RotateCcw size={13} strokeWidth={1.9} className="shrink-0" aria-hidden />
       <span className="min-w-0">{label}</span>
       <span className="h-px flex-1 bg-accent-border" />
