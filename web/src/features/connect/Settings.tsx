@@ -24,7 +24,7 @@ export function CcrpcSettings() {
 
   const stopped = infoError ?? lsError;
   return (
-    <SettingsPage title="ccrpc" desc="CoDeck 经它 Connect Session：发提示词、作答审批、切换模式。">
+    <SettingsPage title="ccrpc">
       {stopped && (
         <div
           role="alert"
@@ -68,7 +68,7 @@ export function CcrpcSettings() {
           hint={
             <>
               <code className="font-mono break-all text-text">{info?.ccrpcPath ?? (infoError ? "-" : "…")}</code>
-              <div>依次取登录 shell 环境变量 CODECK_CCRPC、~/.local/bin/ccrpc、PATH 里的 ccrpc。</div>
+              <div>可用环境变量 CODECK_CCRPC 指定。</div>
             </>
           }
         />
@@ -168,9 +168,7 @@ function AnalyzerRecordsList() {
       </div>
       {openError && <div className="text-[12px] text-error select-text">{openError}</div>}
       <div className="text-[12px] text-secondary">
-        ccrpc 每次分析留一个文件，含当时的屏幕、送出的工具输入与模型回复，只留最近 200 条
-        {data.records.length > RECORDS_SHOWN ? `；这里列出最近 ${RECORDS_SHOWN} 条，共 ${data.records.length} 条` : ""}
-        。
+        保留最近 200 条{data.records.length > RECORDS_SHOWN ? `，这里列出最近 ${RECORDS_SHOWN} 条` : ""}
       </div>
     </div>
   );
@@ -180,8 +178,7 @@ function AnalyzerRecordsList() {
 const DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic";
 const DEFAULT_MODEL = "deepseek-flash";
 
-const ANALYZER_HINT =
-  "Anthropic Messages 协议（POST Endpoint/v1/messages），留空的项用登录 shell 的 CCRPC_ANALYZER_* 或 ccrpc 的默认值。Key 存在本机设置文件，仅本人可读。「测试」用框里的值（Key 留空用已有的）让分析器识别一个内置对话框，不保存。";
+const ANALYZER_HINT = "使用 Anthropic Messages 协议；留空的项取登录 shell 的 CCRPC_ANALYZER_* 或默认值。";
 
 /**
  * The analyzer ccrpc hands unrecognized dialogs to: key, endpoint and model saved here go over the login shell's
@@ -337,7 +334,7 @@ function HideNewPanes({ saved }: { saved: boolean | null }) {
     <Row
       label="新开的 Pane"
       testId="set-hide-new-panes"
-      hint="新建与 Resume 的 Session 在 clay 里新开一个 Pane。选「隐藏」时它收进 ToH Mac 的隐藏窗口，iOS 与 web 照常显示；之后可在标题栏切换。"
+      hint="隐藏时收进 ToH Mac 的隐藏窗口，iOS 与 web 照常显示。"
       below={error && <RowError>{error}</RowError>}
     >
       <Segmented
@@ -352,8 +349,7 @@ function HideNewPanes({ saved }: { saved: boolean | null }) {
   );
 }
 
-const LAUNCH_HINT =
-  "在目录或其子目录里新建 Session 时，把参数追加给 claude；多个目录都包含它时用最深的那个。参数按 shell 规则拆分，~ 与 $VAR 按登录 shell 的环境展开（单引号里的不展开）；参数为空的目录保存时去掉。";
+const LAUNCH_HINT = "在这些目录及其子目录里新建 Session 时追加给 claude，取最深的一个目录；支持 ~ 与 $VAR。";
 
 /**
  * Extra claude arguments by directory for 「新建 Session」 (like a shell wrapper adding `--add-dir` by working

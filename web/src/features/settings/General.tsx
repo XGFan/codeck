@@ -29,11 +29,9 @@ function WeeklyResetRow() {
       testId="set-cycle"
       hint={
         <>
-          统计页的「本周期」从最近一次重置算起，按本机时区。
+          统计里「本周期」的起点。
           {anchorMs != null && (
-            <div data-testid="set-cycle-plan-note">
-              已跟随订阅的每周重置（{formatAnchorReset(anchorMs)}）；读不到额度时用这里的设置
-            </div>
+            <div data-testid="set-cycle-plan-note">已跟随订阅的每周重置（{formatAnchorReset(anchorMs)}）</div>
           )}
         </>
       }
@@ -71,7 +69,7 @@ function ConvWidthRow() {
   const width = useUi((s) => s.convWidth);
   const setWidth = useUi((s) => s.setConvWidth);
   return (
-    <Row label="对话宽度" testId="set-conv-width" hint="对话记录与输入区的宽度，居中显示；窗口窄时随之变窄。">
+    <Row label="对话宽度" testId="set-conv-width" hint="窗口较窄时随之变窄。">
       <div className="flex items-center gap-2.5">
         <input
           type="range"
@@ -106,7 +104,7 @@ function KeepAliveRow() {
     <Row
       label="缓存保活"
       testId="set-keep-alive"
-      hint="ToH 里的 Session 空闲这么久、缓存还没过期（1 小时）时，自动发一条 /btw 续上缓存；/btw 不进对话记录。"
+      hint="Session 空闲到设定时长时，自动发一条 /btw 续上缓存。"
       below={save.error && <RowError>{errorText(save.error)}</RowError>}
     >
       <Segmented
@@ -135,7 +133,7 @@ function AutoContinueRow() {
     <Row
       label="断线自动继续"
       testId="set-auto-continue"
-      hint="回复中途断线时自动发一次 continue；这一轮又断了就不再发。"
+      hint="回复中途断线时，自动发一次 continue。"
       below={save.error && <RowError>{errorText(save.error)}</RowError>}
     >
       <Switch label="断线自动继续" on={on ?? null} onChange={(v) => save.mutate(v)} testId="auto-continue" />
@@ -153,17 +151,13 @@ export function GeneralPage() {
   return (
     <SettingsPage title="通用">
       <Section title="外观">
-        <Row label="界面主题" testId="set-theme" hint="「自动」跟随系统的外观设置。">
+        <Row label="界面主题" testId="set-theme">
           <Segmented label="界面主题" value={theme} options={THEMES} onChange={setThemePref} testId="theme" />
         </Row>
         <ConvWidthRow />
       </Section>
       <Section title="Session">
-        <Row
-          label="自动 Connect"
-          testId="set-auto-connect"
-          hint="打开可以 Connect 的 Session 时自动 Connect；Disconnect 后要再次打开才会再连。"
-        >
+        <Row label="自动 Connect" testId="set-auto-connect" hint="打开 Session 时自动 Connect。">
           <Switch label="自动 Connect" on={autoConnect} onChange={setAutoConnect} testId="auto-connect" />
         </Row>
         {notifyAvailable && (
@@ -175,11 +169,7 @@ export function GeneralPage() {
       </Section>
       <Section title="额度与统计">
         {PLAN_ENABLED && (
-          <Row
-            label="自动刷新额度"
-            testId="set-quota-refresh"
-            hint="开启时，有 Session 在工作才每 5 分钟读一次订阅额度；关闭后只在点开额度时读。"
-          >
+          <Row label="自动刷新额度" testId="set-quota-refresh" hint="有 Session 在工作时，每 5 分钟读一次。">
             <Switch label="自动刷新额度" on={quotaAuto} onChange={setQuotaAuto} testId="quota-auto-refresh" />
           </Row>
         )}

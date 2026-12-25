@@ -29,7 +29,7 @@ function LanAccessRow() {
     <Row
       label="局域网访问"
       testId="set-lan-access"
-      hint="开启后，配对过的设备可以经局域网连接这台 Mac 并操作 Session；关闭窗口不退出应用。"
+      hint="已配对的设备可以连接这台 Mac 并操作 Session。"
       below={
         <>
           {status?.enabled && (status.addresses.length > 0 || !status.error) && (
@@ -67,7 +67,7 @@ function LanAccessRow() {
 
 export function IphonePage() {
   return (
-    <SettingsPage title="iPhone" desc="在 iPhone 上的 CoDeck 里查看和操作这台 Mac 的 Session。">
+    <SettingsPage title="iPhone">
       <Section>
         <LanAccessRow />
       </Section>

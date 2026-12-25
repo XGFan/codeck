@@ -112,6 +112,7 @@ function HeaderBar({ title, inset, children }: { title: string; inset: string | 
 function SessionDetails({ d }: { d: SessionDetail }) {
   const s = d.summary;
   const t = s.tokens;
+  const perModel = d.modelCosts.length > 1 ? d.modelCosts : [];
   const row = (label: string, value: string) => (
     <>
       <span>{label}</span>
@@ -133,8 +134,9 @@ function SessionDetails({ d }: { d: SessionDetail }) {
         className="invisible absolute top-full right-0 z-20 mt-1.5 flex w-max flex-col gap-2 rounded-xl bg-ground px-3 py-2.5 tabular-nums opacity-0 shadow-float transition-opacity duration-150 group-focus-within/info:visible group-focus-within/info:opacity-100 group-hover/info:visible group-hover/info:opacity-100"
       >
         <span data-testid="session-cost" className={DETAIL_GRID}>
-          {row("Cost（按 API 单价估算，含 Subagent）", `${formatCost(s.cost)}${s.unpricedMessages > 0 ? "+" : ""}`)}
-          {d.modelCosts.map((m) => (
+          {row("Cost", `${formatCost(s.cost)}${s.unpricedMessages > 0 ? "+" : ""}`)}
+          {/* One model is all of it: the row 「模型」 below names it. */}
+          {perModel.map((m) => (
             <Fragment key={m.model}>
               <span className="pl-3 text-tertiary">{m.model}</span>
               <span className="text-right">{m.unpricedMessages > 0 ? "无价格" : formatCost(m.cost)}</span>
@@ -149,7 +151,7 @@ function SessionDetails({ d }: { d: SessionDetail }) {
           {row("消息", `${s.messageCount} 条`)}
           {row("工具调用", `${s.toolCallCount} 次`)}
           {s.subagentCount > 0 && row("Subagent", `${s.subagentCount} 个`)}
-          {s.primaryModel && row("模型", s.primaryModel)}
+          {perModel.length === 0 && s.primaryModel && row("模型", s.primaryModel)}
           {row("输出", formatTokens(t.output))}
           {/* Two rows, no brackets: a full-width bracket's built-in space throws off the right-aligned column. */}
           {row("输入", formatTokens(t.input + t.cacheRead + t.cacheCreation))}

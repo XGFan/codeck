@@ -160,19 +160,19 @@ function BarkForm() {
 
 export function NotifyPage() {
   return (
-    <SettingsPage title="通知" desc="Session 等待作答或一轮结束后，先通知 Mac，没人处理再推到 iPhone。">
+    <SettingsPage title="通知">
       <Section title="Mac">
         <NotifyRow
           field="waitingMinutes"
           label="等待作答通知"
-          hint="Session 等待作答这么久、期间没在 Mac 或 iPhone 上看过它时，发通知。"
+          hint="等待作答到设定时长仍未查看时通知。"
           options={DELAYS}
           testId="notify-waiting"
         />
         <NotifyRow
           field="doneMinutes"
           label="已完成通知"
-          hint="Session 一轮结束这么久、期间没在 Mac 或 iPhone 上看过它时，发通知。"
+          hint="一轮结束到设定时长仍未查看时通知。"
           options={DELAYS}
           testId="notify-done"
         />
@@ -181,14 +181,14 @@ export function NotifyPage() {
         <NotifyRow
           field="escalateMinutes"
           label="补推到 iPhone"
-          hint="Mac 有人在用时先发 Mac 通知；离开 Mac 或过了这么久还没处理，再推到 iPhone。"
+          hint="Mac 通知到设定时长仍未处理时，再推到 iPhone。"
           options={ESCALATE}
           testId="notify-escalate"
         />
         <Row
           label="iPhone 推送（Bark）"
           testId="set-notify-bark"
-          hint="Mac 没人在用时，通知推到 iPhone 上的 Bark，点开进入 CoDeck 的这个 Session；不填 Device Key 就不推。要在 iPhone 的设置里给 Bark 打开「后台 App 刷新」，处理完的通知才会从手机上删掉。"
+          hint="需在 iPhone 上为 Bark 打开「后台 App 刷新」，已处理的通知才会自动删除。"
           below={<BarkForm />}
         />
       </Section>

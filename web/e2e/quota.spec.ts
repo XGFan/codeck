@@ -201,9 +201,7 @@ test("周期跟随订阅的每周重置（含设置说明行），切换为 none
   await page.getByRole("tab", { name: "通用" }).click();
   await page.getByLabel("重置日").selectOption("2");
   await page.getByLabel("重置时间").fill("09:00");
-  await expect(page.getByTestId("set-cycle-plan-note")).toHaveText(
-    "已跟随订阅的每周重置（周一 14:00）；读不到额度时用这里的设置",
-  );
+  await expect(page.getByTestId("set-cycle-plan-note")).toHaveText("已跟随订阅的每周重置（周一 14:00）");
   await page.keyboard.press("Escape");
 
   // 统计页「本周期」跟随订阅的每周重置，且 localStorage 保存的是四舍五入到分钟的稳定锚值。

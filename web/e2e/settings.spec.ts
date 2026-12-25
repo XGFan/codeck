@@ -27,9 +27,7 @@ test("局域网访问：默认关闭，打开后显示地址，再关闭；切�
   await openIphone(page);
   const addresses = page.getByTestId("lan-addresses");
   await expect(page.getByTestId("lan-access")).toHaveAttribute("aria-checked", "false");
-  await expect(page.getByTestId("set-lan-access")).toContainText(
-    "开启后，配对过的设备可以经局域网连接这台 Mac 并操作 Session；关闭窗口不退出应用。",
-  );
+  await expect(page.getByTestId("set-lan-access")).toContainText("已配对的设备可以连接这台 Mac 并操作 Session。");
   await expect(addresses).toHaveCount(0);
 
   await page.getByTestId("lan-access").click();

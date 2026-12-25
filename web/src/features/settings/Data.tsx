@@ -63,7 +63,7 @@ export function DataPage() {
           : `已索引 ${formatCount(status.sessionsTotal)} 个 Session${status.textReady ? "" : " · 搜索索引未完成"}`;
 
   return (
-    <SettingsPage title="数据" desc="CoDeck 从哪里读 Claude Code 的记录，索引存在哪里。">
+    <SettingsPage title="数据">
       <Section>
         <Row
           label="数据目录"
