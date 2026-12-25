@@ -7,7 +7,7 @@ import {
   Sparkles,
   Terminal,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { anchorKey } from "@/features/transcript/grouping";
@@ -273,7 +273,7 @@ function OptionRow({
       data-testid={testid}
       data-card-answer
       className={cn(
-        "group flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12px] outline-none focus-visible:border-accent/50 focus-visible:bg-selection disabled:opacity-60",
+        "group flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12px] focus-ring disabled:opacity-60",
         primary ? "border-accent/50 bg-selection" : "border-border hover:bg-selection/60",
       )}
     >
@@ -339,6 +339,7 @@ function ToolInput({ r, sessionId }: { r: PermissionRequestEvent; sessionId: str
 
 function PermissionCard({ r, c, focus }: { r: PermissionRequestEvent; c: ConnState; focus: boolean }) {
   const { busy, error, send } = useAnswer(c);
+  const denyId = useId();
   const [feedback, setFeedback] = useState("");
   const always = r.options?.find((o) => o.meaning === "allow_always");
   const label = (meaning: string, fallback: string) => permissionLabel(r, meaning, fallback);
@@ -394,8 +395,11 @@ function PermissionCard({ r, c, focus }: { r: PermissionRequestEvent; c: ConnSta
             if (feedback.trim() && !busy) void answer("deny", feedback.trim());
           }}
         >
-          <span className="shrink-0 text-secondary">拒绝，并告诉 Claude：</span>
+          <label htmlFor={denyId} className="shrink-0 text-secondary">
+            拒绝，并告诉 Claude：
+          </label>
           <input
+            id={denyId}
             value={feedback}
             onChange={(e) => setFeedback(e.target.value)}
             placeholder="要 Claude 怎么改（本轮继续），回车发送"

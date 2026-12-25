@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { connectTo, disableAutoConnect, send, state, TOOLS } from "./connect-helpers";
 import { openApp, openStats } from "./helpers";
 
 interface FocusInfo {
@@ -126,4 +127,46 @@ test("鼠标点击按钮不会残留持续焦点轮廓", async ({ page }) => {
   });
   expect(style.matchesFocusVisible).toBe(false);
   expect(style.outlineStyle).toBe("none");
+});
+
+async function readOutline(locator: Locator) {
+  return locator.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      outlineStyle: cs.outlineStyle,
+      outlineWidth: parseFloat(cs.outlineWidth) || 0,
+      outlineColor: cs.outlineColor,
+    };
+  });
+}
+
+async function readAccentRgb(page: Page) {
+  return page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--color-accent)";
+    document.body.appendChild(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+}
+
+test("审批卡片：键盘焦点落在「允许」上时有焦点框，拒绝输入框由文字标签命名", async ({ page }) => {
+  await disableAutoConnect(page);
+  await connectTo(page, TOOLS);
+  await expect(state(page)).toContainText("空闲");
+  const accent = await readAccentRgb(page);
+
+  await send(page, "MOCK-TOOL please");
+  const card = page.getByTestId("permission-card");
+  const allow = card.getByTestId("allow");
+  await expect(allow).toBeVisible();
+  expect((await readOutline(allow)).outlineStyle).toBe("none");
+
+  await page.getByTestId("connect-input").press("Enter");
+  await expect(allow).toBeFocused();
+  expect(await readOutline(allow)).toMatchObject({ outlineStyle: "solid", outlineWidth: 2, outlineColor: accent });
+
+  await card.getByText("拒绝，并告诉 Claude：").click();
+  await expect(card.getByRole("textbox", { name: /^拒绝，并告诉 Claude：/ })).toBeFocused();
 });
