@@ -170,14 +170,17 @@ struct ChoiceRequest: Decodable, Equatable, Sendable {
 
     var requestId: String
     var title: String
+    /// What the dialog says above its menu when its numbers matter (tokens, share of the usage limit).
+    var detail: String?
     var options: [Option]
 
-    enum CodingKeys: String, CodingKey { case requestId = "request_id", title, options }
+    enum CodingKeys: String, CodingKey { case requestId = "request_id", title, detail, options }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         requestId = try c.decode(String.self, forKey: .requestId)
         title = c.lenient(String.self, .title) ?? ""
+        detail = c.lenient(String.self, .detail)
         options = c.lenient(Lossy<Option>.self, .options)?.items ?? []
     }
 }

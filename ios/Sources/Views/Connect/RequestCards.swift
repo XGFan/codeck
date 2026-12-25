@@ -159,6 +159,9 @@ private struct ChoiceCard: View {
 
     var body: some View {
         CardShell(title: r.title, status: "等待选择") {
+            if let detail = r.detail, !detail.isEmpty {
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
             ForEach(Array(r.options.enumerated()), id: \.element.id) { i, o in
                 Button {
                     let cmd: JSONValue = ["type": "answer_choice", "request_id": .string(r.requestId), "option_id": .string(o.id)]

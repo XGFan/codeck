@@ -65,6 +65,10 @@ pub struct Layout {
     /// The question line of the dialog, trimmed, exactly as shown (when the screen wraps it over
     /// several rows, the rows joined).
     pub title: String,
+    /// The fixed start of a paragraph above the menu whose numbers matter to the choice (how much of
+    /// the usage limit resuming takes): callers get that paragraph as it stands on the screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Select::is_number")]
     pub select: Select,
     /// The tool that draws this dialog itself while it runs (computer use's grant:
@@ -218,6 +222,16 @@ impl Layout {
     /// layout must offer allow and deny.
     pub fn match_screen(&self, lines: &[String]) -> Option<Vec<ScreenOption>> {
         self.menu(lines).map(|(_, opts)| opts)
+    }
+
+    /// The paragraph [`Self::detail`] starts, its rows joined.
+    pub fn detail_on(&self, lines: &[String]) -> Option<String> {
+        let start = self.detail.as_deref()?;
+        let (menu, _) = self.menu(lines)?;
+        lines[..menu]
+            .split(|l| l.trim().trim_matches('─').is_empty())
+            .map(|p| p.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" "))
+            .rfind(|p| p.starts_with(start))
     }
 
     /// [`Self::match_screen`] with the row the menu starts on.
@@ -532,6 +546,7 @@ mod tests {
             ],
             source: String::new(),
             claude_version: None,
+            detail: None,
             learned_at: None,
             screen: vec![],
         }
@@ -599,6 +614,7 @@ mod tests {
                 .collect(),
             source: String::new(),
             claude_version: None,
+            detail: None,
             learned_at: None,
             screen: vec![],
         };
@@ -666,6 +682,7 @@ mod tests {
             .collect(),
             source: String::new(),
             claude_version: None,
+            detail: None,
             learned_at: None,
             screen: vec![],
         };
@@ -845,6 +862,62 @@ mod tests {
         let mut longer = narrow.clone();
         longer[2] = "   execute. Would you like to proceed? Not quite".into();
         assert!(plan().match_screen(&longer).is_none());
+    }
+
+    #[test]
+    fn the_resume_dialogs_give_their_current_numbers() {
+        let library = builtin();
+        let on = |screen: &[&str]| {
+            let screen = lines(screen);
+            let l = library.iter().find(|l| l.match_screen(&screen).is_some());
+            l.expect("a layout").detail_on(&screen)
+        };
+        // Wrapped on a narrow screen; the conversation above is not taken along.
+        assert_eq!(
+            on(&[
+                "⏺ This conversation has been inactive, you said.",
+                "",
+                "────────────────────",
+                "  Resume this conversation?",
+                "",
+                "  This conversation has been inactive for 2d 1h and is",
+                "  120.5k tokens long. Resuming it will use about 3% of",
+                "  your 5-hour usage limit.",
+                "",
+                "  ❯ 1. Resume",
+                "    2. Start a new conversation",
+            ])
+            .as_deref(),
+            Some(
+                "This conversation has been inactive for 2d 1h and is 120.5k tokens long. Resuming it will use about 3% of your 5-hour usage limit."
+            )
+        );
+        // Right under the rule.
+        assert_eq!(
+            on(&[
+                "────────────────────",
+                "  This session is 3h old and 210k tokens.",
+                "",
+                "  Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.",
+                "",
+                "  ❯ 1. Resume from summary (instant, recommended)",
+                "    2. Resume full session as-is",
+                "    3. Don't ask again",
+            ])
+            .as_deref(),
+            Some("This session is 3h old and 210k tokens.")
+        );
+        // Without that paragraph, and a layout that names none.
+        assert_eq!(
+            on(&[
+                "  Resume this conversation?",
+                "",
+                "  ❯ 1. Resume",
+                "    2. Start a new conversation",
+            ]),
+            None
+        );
+        assert_eq!(plan().detail_on(&plan_screen()), None);
     }
 
     #[test]

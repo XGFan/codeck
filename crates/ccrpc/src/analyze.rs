@@ -265,6 +265,7 @@ pub fn parse_answer(text: &str) -> Result<Layout> {
         id: String::new(),
         kind,
         title,
+        detail: None,
         select,
         tool: None,
         options,

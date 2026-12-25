@@ -2,6 +2,7 @@
   "id": "467c50f37a06be37",
   "kind": "choice",
   "title": "Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.",
+  "detail": "This session is",
   "options": [
     {
       "number": 1,

@@ -158,7 +158,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `tasks` | 后台任务的列表变了，整份（含状态、`idle`） |
 | `branch` | Main Line 换到了另一个 Branch，`at_uuid` 之后已发的 block 作废 |
 | `workflow` | Workflow Run 的整份状态（阶段、各 agent） |
-| `choice` | 等待在一个非审批、非提问的菜单（如计划审批、启动时的目录信任框（启动目录的、`--add-dir` 目录的）、`/add-dir` 的确认框（2.1.326 起没进过的目录先问是否信任、再问是否加入，先后两个 `choice`），以及工具自己画的无编号菜单），用 `answer_choice` 作答；`layout_source` 区分内置布局与分析器学来的 |
+| `choice` | 等待在一个非审批、非提问的菜单（如计划审批、启动时的目录信任框（启动目录的、`--add-dir` 目录的）、`/add-dir` 的确认框（2.1.326 起没进过的目录先问是否信任、再问是否加入，先后两个 `choice`），以及工具自己画的无编号菜单），用 `answer_choice` 作答；`layout_source` 区分内置布局与分析器学来的；`detail` 是菜单上方带数字的说明原文（恢复旧 Session 时的 tokens 与额度占比），没有则为 null |
 | `layout_learned` / `analysis_failed` | 分析器学到新布局 / 没给出可用的布局 |
 | `session_info` | 权限模式、模型（`{id, name}`，`name` 是显示名）、思考等级、上下文用量（`context_tokens`）、容量（`context_window_size`）、标题变了 |
 | `progress` | busy 时屏幕上的进度行（动词、用时、token 数） |

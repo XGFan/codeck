@@ -3604,6 +3604,13 @@
             "type": "string",
             "description": "问题行。"
           },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "菜单上方带数字的说明原文，如恢复旧 Session 的 tokens 与额度占比；没有则为 null。"
+          },
           "options": {
             "type": "array",
             "items": {

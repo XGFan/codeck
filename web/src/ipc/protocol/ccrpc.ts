@@ -111,6 +111,8 @@ export interface ChoiceEvent {
   type: "choice";
   request_id: string;
   title: string;
+  /** What the dialog says above its menu when its numbers matter (tokens, share of the usage limit); absent before ccrpc had it. */
+  detail?: string | null;
   options: ChoiceOption[];
   tool_use_id: string | null;
   layout: string;

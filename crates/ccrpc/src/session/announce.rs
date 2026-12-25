@@ -460,6 +460,7 @@ impl Engine {
             }
         }
         let (id, title, source) = (l.id.clone(), l.title.clone(), l.source.clone());
+        let detail = l.detail_on(&s.lines);
         crate::clog!("recognize choice layout={id} source={source}");
         crate::log::screen(s.lines.iter().map(String::as_str));
         // A choice raised by a tool (ExitPlanMode…): the single pending tool, if any.
@@ -476,8 +477,8 @@ impl Engine {
                     "description": o.description})
             })
             .collect();
-        let ev = json!({"type": "choice", "request_id": rid, "title": title, "options": options,
-            "tool_use_id": tool, "layout": id, "layout_source": source});
+        let ev = json!({"type": "choice", "request_id": rid, "title": title, "detail": detail,
+            "options": options, "tool_use_id": tool, "layout": id, "layout_source": source});
         self.announced = Some(Announced::Choice {
             id: rid,
             layout: id,

@@ -544,6 +544,11 @@ function ChoiceCard({ r, c, focus }: { r: ChoiceEvent; c: ConnState; focus: bool
       source={r.layout_source}
       testid="choice-card"
     >
+      {r.detail && (
+        <p className="m-0 text-secondary" data-testid="choice-detail">
+          {r.detail}
+        </p>
+      )}
       <div className="flex flex-col gap-1.5">
         {r.options.map((o, i) => (
           <OptionRow

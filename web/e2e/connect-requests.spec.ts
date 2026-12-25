@@ -527,6 +527,38 @@ test("目录信任框是选择卡片", async ({ page }) => {
   expect(await lastSent(page, "answer_choice")).toMatchObject({ request_id: "choice:1", option_id: "1" });
 });
 
+test("恢复旧 Session 的确认框：卡片上有 claude 给出的 tokens 与额度占比，没有这句时不占位", async ({ page }) => {
+  await connectTo(page, RICH);
+  await expect(state(page)).toContainText("空闲");
+  const emit = (msg: unknown) => page.evaluate((m) => window.__cvCcrpc!.emit(m as Record<string, unknown>), msg);
+  const choice = (id: string, detail: string | null) => ({
+    type: "choice",
+    request_id: id,
+    title: "Resume this conversation?",
+    detail,
+    options: [
+      { id: "1", label: "Resume", meaning: "allow", description: "继续这段对话（要重新读一遍历史）" },
+      { id: "2", label: "Start a new conversation", meaning: "other", description: null },
+    ],
+    tool_use_id: null,
+    layout: "15358ca26e5bb551",
+    layout_source: "builtin",
+  });
+  await emit({ type: "state", state: "waiting", waiting: { kind: "dialog", waiting_for: "dialog open" } });
+  await emit(
+    choice(
+      "choice:8",
+      "This conversation is 582.3k tokens long. Resuming it will use about 8% of your 5-hour usage limit.",
+    ),
+  );
+  const card = page.getByTestId("choice-card");
+  await expect(card.getByTestId("choice-detail")).toHaveText(/582\.3k tokens.*8% of your 5-hour usage limit/);
+  await emit({ type: "request_end", request_id: "choice:8" });
+  await emit(choice("choice:9", null));
+  await expect(card).toHaveCount(1);
+  await expect(card.getByTestId("choice-detail")).toHaveCount(0);
+});
+
 test("识别中的界面：卡片写「正在识别界面…」，没学会时原地恢复，学会了换成选择卡片", async ({ page }) => {
   await connectTo(page, RICH);
   await expect(state(page)).toContainText("空闲");

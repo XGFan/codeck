@@ -2,6 +2,7 @@
   "id": "15358ca26e5bb551",
   "kind": "choice",
   "title": "Resume this conversation?",
+  "detail": "This conversation has been inactive",
   "options": [
     {
       "number": 1,

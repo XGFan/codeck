@@ -20,7 +20,7 @@ final class ConnStateDecodingTests: XCTestCase {
                         "options": [{"label": "A", "description": "快"}, {"label": "B", "preview": "x"}],
                         "multiSelect": false}]},
         {"type": "choice", "request_id": "choice:1", "title": "切换模型？",
-         "options": [{"id": "1", "label": "Yes", "meaning": "allow", "description": null},
+         "detail": "about 8% of your 5-hour usage limit", "options": [{"id": "1", "label": "Yes", "meaning": "allow", "description": null},
                      {"id": "2", "label": "No", "meaning": "deny"}],
          "tool_use_id": null, "layout": "model_switch", "layout_source": "builtin"},
         {"type": "dialog", "request_id": "dialog:trust", "waiting_for": "trust", "lines": ["", "Trust this folder?", ""],
@@ -82,6 +82,7 @@ final class ConnStateDecodingTests: XCTestCase {
 
         guard case .choice(let ch) = c.requests[2] else { return XCTFail("choice") }
         XCTAssertEqual(ch.title, "切换模型？")
+        XCTAssertEqual(ch.detail, "about 8% of your 5-hour usage limit")
         XCTAssertEqual(ch.options.map(\.label), ["Yes", "No"])
         XCTAssertEqual(ch.options.map(\.id), ["1", "2"])
 
