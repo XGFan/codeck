@@ -689,10 +689,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
                 <Chevron open={it.open} />
                 <span className="min-w-0 flex-1 truncate">{it.sub.name}</span>
                 {!it.open && it.sub.sessions.some((s) => s.live) && <LiveDot state={liveOf(it.sub.sessions)!} />}
-                <span className="shrink-0 text-[11px] text-tertiary">
-                  <span className={WHEN}>{formatRelative(it.sub.lastMs)} · </span>
-                  {formatCount(it.sub.sessions.length)}
-                </span>
+                <span className={cn("shrink-0 text-[11px] text-tertiary", WHEN)}>{formatRelative(it.sub.lastMs)}</span>
               </button>
             </ContextMenuTrigger>
             <ContextMenuContent>
@@ -784,7 +781,6 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
             >
               <GripVertical size={12} strokeWidth={2} className="text-secondary" />
               {lifted.name}
-              <span className="text-[11px] font-normal text-secondary">{formatCount(lifted.total)}</span>
             </div>
           )}
         </div>
@@ -876,7 +872,6 @@ function GroupHeader({
               />
             </span>
             <span className="truncate">{g.name}</span>
-            <span className="shrink-0 text-[11px] font-normal text-tertiary tabular-nums">{formatCount(g.total)}</span>
             {!open && g.live && <LiveDot state={g.live} title="有 Live Session" />}
             <span className="flex-1" />
           </button>

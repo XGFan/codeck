@@ -318,9 +318,9 @@ test("收拢子 Project：路径下的 Project 成为子组，已单独添加的
   await dialog.getByRole("button", { name: "添加" }).click();
 
   const dev = group(page, "/Users/dev/Developer");
-  await expect(dev).toContainText("0");
+  await expect(dev).toBeVisible();
+  await expect(page.getByTestId("sidebar-sub")).toHaveCount(0);
   await groupMenu(page, "/Users/dev/Developer/orbit-web", "从侧栏移除");
-  await expect(dev).toContainText("4");
   const sub = page.getByTestId("sidebar-sub").filter({ hasText: "orbit-web" });
   await expect(sub).toHaveAttribute("aria-expanded", "false");
   await sub.click();

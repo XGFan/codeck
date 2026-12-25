@@ -98,13 +98,11 @@ describe("buildSidebar", () => {
       [`${W}/y`, true],
       [`${W}/old`, false],
     ]);
-    expect(w.total).toBe(3);
     expect(w.childProjects).toBe(3);
     expect(ids(nested.groups.find((g) => g.path === `${W}/x`)!.sessions)).toEqual(["x1"]);
 
     const flat = buildSidebar(sessions, [], projects, [{ path: W }], NOW);
     expect(ids(flat.groups[0]!.sessions)).toEqual(["root"]);
-    expect(flat.groups[0]!.total).toBe(1);
   });
 
   it("lists Live and pending Sessions under 「Live」, not under 「Recent」; a pending one joins the group its cwd is in", () => {

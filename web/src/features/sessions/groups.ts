@@ -38,7 +38,6 @@ export interface Group {
   sessions: SideSession[];
   /** With `nest`: the Projects under it that have Sessions, latest first. */
   subs: SubGroup[];
-  total: number;
   /** The latest Session's time; 0 for a group without Sessions. */
   lastMs: number;
   /** The most urgent Live state among its Sessions: waiting, busy, idle. */
@@ -137,7 +136,6 @@ export function buildSidebar(
         nest: e.nest ?? false,
         sessions: [],
         subs: [],
-        total: 0,
         lastMs: 0,
         live: null,
         childProjects: childProjects(e.path, projects),
@@ -149,7 +147,6 @@ export function buildSidebar(
     const e = path ? entryFor(path, entries) : null;
     const g = e && groups.get(e.path);
     if (!g || !path) continue;
-    g.total++;
     g.lastMs = Math.max(g.lastMs, s.timeMs);
     if (s.live && (!g.live || URGENCY[s.live] > URGENCY[g.live])) g.live = s.live;
     if (path === g.path || !s.projectId) {
