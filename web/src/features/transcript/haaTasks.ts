@@ -36,6 +36,19 @@ interface Dispatch {
   worker: string | null;
   title: string | null;
   prompt: string | null;
+  result: string | null;
+}
+
+/** Static scan of a conversation's `haa spawn`/`haa send` dispatches and worker buckets. */
+export interface HaaScan {
+  dispatches: readonly Dispatch[];
+  byWorker: ReadonlyMap<string, readonly Dispatch[]>;
+}
+
+/** Result of pairing a conversation's dispatches with recorded and live haa Tasks. */
+export interface HaaCardsResult {
+  byCall: Map<string, HaaCard>;
+  loose: HaaTask[];
 }
 
 // A record's Task starts a moment after the message that dispatched it is written: the command runs after it.
@@ -101,16 +114,11 @@ function shellCommands(s: string): string[][] {
   return out;
 }
 
-/**
- * A shell command's `haa spawn` / `haa send`: the Worker (`--name`, the name `spawn` printed, or `send`'s target),
- * `--title` and the prompt (none when read from a file, `@path`). None when it runs several: which Task is whose is
- * not known, their records go by their end time.
- */
-export function parseDispatch(
-  command: string,
+function parseDispatchCommands(
+  cmds: string[][],
   output: string | null,
 ): { worker: string | null; title: string | null; prompt: string | null } | null {
-  const found = shellCommands(command).filter((c) => c[0] === "haa" && (c[1] === "spawn" || c[1] === "send"));
+  const found = cmds.filter((c) => c[0] === "haa" && (c[1] === "spawn" || c[1] === "send"));
   if (found.length !== 1) return null;
   const words = found[0]!.slice(1);
   if (words.includes("--help") || words.includes("-h")) return null;
@@ -143,6 +151,19 @@ export function parseDispatch(
   return { worker, title, prompt: prompt && !prompt.startsWith("@") ? prompt : null };
 }
 
+/**
+ * A shell command's `haa spawn` / `haa send`: the Worker (`--name`, the name `spawn` printed, or `send`'s target),
+ * `--title` and the prompt (none when read from a file, `@path`). None when it runs several: which Task is whose is
+ * not known, their records go by their end time.
+ */
+export function parseDispatch(
+  command: string,
+  output: string | null,
+): { worker: string | null; title: string | null; prompt: string | null } | null {
+  if (!command.includes("haa")) return null;
+  return parseDispatchCommands(shellCommands(command), output);
+}
+
 const commandOf = (inputJson: string): string | null => {
   const c = parseJson<{ command?: unknown }>(inputJson)?.command;
   return typeof c === "string" ? c : null;
@@ -156,14 +177,16 @@ function scan(nodes: readonly Node[]) {
     if (n.hidden || n.body.kind !== "assistant") continue;
     for (const b of n.body.blocks) {
       if (b.kind !== "toolCall" || b.name !== "Bash" || b.result?.isError) continue;
+      if (!b.inputJson.includes("haa")) continue;
       const command = commandOf(b.inputJson);
-      if (!command) continue;
-      const d = parseDispatch(command, b.result?.text ?? null);
+      if (!command || !command.includes("haa")) continue;
+      const cmds = shellCommands(command);
+      const d = parseDispatchCommands(cmds, b.result?.text ?? null);
       if (d) {
-        dispatches.push({ toolUseId: b.toolUseId, timeMs: n.timestampMs, ...d });
+        dispatches.push({ toolUseId: b.toolUseId, timeMs: n.timestampMs, ...d, result: null });
         continue;
       }
-      const asked = shellCommands(command).filter((c) => c[0] === "haa" && c[1] === "result" && c[2]);
+      const asked = cmds.filter((c) => c[0] === "haa" && c[1] === "result" && c[2]);
       const summary = b.result?.text && /^summary:[ \t]*(.+)$/m.exec(b.result.text)?.[1]?.trim();
       if (asked.length === 1 && summary && n.timestampMs != null)
         results.push({ worker: asked[0]![2]!, timeMs: n.timestampMs, summary });
@@ -172,26 +195,42 @@ function scan(nodes: readonly Node[]) {
   return { dispatches, results };
 }
 
+/** Static scan of a conversation's `haa spawn`/`haa send` dispatches, worker buckets, and `haa result` summaries. */
+export function scanHaaTasks(nodes: readonly Node[]): HaaScan {
+  const { dispatches, results } = scan(nodes);
+  const byWorker = new Map<string, Dispatch[]>();
+  for (const d of dispatches) {
+    if (!d.worker) continue;
+    const bucket = byWorker.get(d.worker);
+    if (bucket) bucket.push(d);
+    else byWorker.set(d.worker, [d]);
+  }
+  if (results.length > 0) {
+    for (const d of dispatches) {
+      if (!d.worker || d.timeMs == null) continue;
+      const next = (byWorker.get(d.worker) ?? []).find((x) => (x.timeMs ?? 0) > d.timeMs!);
+      d.result =
+        results.find(
+          (r) => r.worker === d.worker && r.timeMs >= d.timeMs! && (next?.timeMs == null || r.timeMs < next.timeMs),
+        )?.summary ?? null;
+    }
+  }
+  return { dispatches, byWorker };
+}
+
 const startOf = (t: HaaTask) => t.endedMs - (t.durationMs ?? 0);
 
 /** Whether `d` can have started a Task that started at `start`. */
 const before = (d: Dispatch, start: number) =>
   d.timeMs != null && d.timeMs <= start + SKEW_MS && start - d.timeMs <= WINDOW_MS;
 
-/**
- * The Task cards of a conversation: one for each `haa spawn` / `haa send` in it (`byCall`, by the call's id), with
- * the record of the Task it started when one pairs with it, else what the Session's live Workers say; and the
- * records no call pairs with (`loose`). A record pairs with the latest dispatch to its Worker before it started
- * whose title does not contradict it; one without a duration only with the one dispatch carrying its title.
- */
-export function haaCards(
-  nodes: readonly Node[],
+/** Pairs a pre-scanned conversation (`scanHaaTasks`) with its recorded `HaaTask`s and live `HaaWorker`s. */
+export function mergeHaaCards(
+  scanned: HaaScan,
   records: readonly HaaTask[],
   live: readonly HaaWorker[] = [],
-): { byCall: Map<string, HaaCard>; loose: HaaTask[] } {
-  const { dispatches, results } = scan(nodes);
-  const byWorker = new Map<string, Dispatch[]>();
-  for (const d of dispatches) if (d.worker) byWorker.set(d.worker, [...(byWorker.get(d.worker) ?? []), d]);
+): HaaCardsResult {
+  const { dispatches, byWorker } = scanned;
 
   const recordOf = new Map<Dispatch, HaaTask>();
   const loose: HaaTask[] = [];
@@ -235,13 +274,6 @@ export function haaCards(
   for (const d of dispatches) {
     const rec = recordOf.get(d);
     const w = liveOf.get(d) ?? idleOf.get(d);
-    const next = d.worker ? (byWorker.get(d.worker) ?? []).find((x) => (x.timeMs ?? 0) > (d.timeMs ?? 0)) : undefined;
-    const result =
-      d.worker && d.timeMs != null
-        ? results.find(
-            (r) => r.worker === d.worker && r.timeMs >= d.timeMs! && (next?.timeMs == null || r.timeMs < next.timeMs),
-          )?.summary
-        : undefined;
     byCall.set(d.toolUseId, {
       toolUseId: d.toolUseId,
       worker: d.worker ?? rec?.worker ?? null,
@@ -252,10 +284,75 @@ export function haaCards(
       backend: rec?.backend ?? workerBackend(w?.model),
       sessionId: rec?.sessionId ?? w?.sessionId ?? null,
       durationMs: rec?.durationMs ?? null,
-      result: result ?? null,
+      result: d.result,
     });
   }
   return { byCall, loose: loose.sort((a, b) => a.endedMs - b.endedMs) };
+}
+
+/**
+ * The Task cards of a conversation: one for each `haa spawn` / `haa send` in it (`byCall`, by the call's id), with
+ * the record of the Task it started when one pairs with it, else what the Session's live Workers say; and the
+ * records no call pairs with (`loose`). A record pairs with the latest dispatch to its Worker before it started
+ * whose title does not contradict it; one without a duration only with the one dispatch carrying its title.
+ */
+export function haaCards(
+  nodes: readonly Node[],
+  records: readonly HaaTask[],
+  live: readonly HaaWorker[] = [],
+): HaaCardsResult {
+  return mergeHaaCards(scanHaaTasks(nodes), records, live);
+}
+
+function sameCardWorker(a: HaaWorker, b: HaaWorker): boolean {
+  return (
+    a === b ||
+    (a.name === b.name &&
+      a.state === b.state &&
+      a.startedAt === b.startedAt &&
+      a.lastActive === b.lastActive &&
+      a.title === b.title &&
+      a.task === b.task &&
+      a.model === b.model &&
+      a.sessionId === b.sessionId)
+  );
+}
+
+/** Whether two live worker slices are equal on all fields that can affect any `HaaCard`. */
+export function sameCardLive(a: readonly HaaWorker[] | undefined, b: readonly HaaWorker[] | undefined): boolean {
+  if (a === b) return true;
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) if (!sameCardWorker(a![i]!, b![i]!)) return false;
+  return true;
+}
+
+function sameHaaCard(a: HaaCard, b: HaaCard): boolean {
+  return (
+    a.toolUseId === b.toolUseId &&
+    a.worker === b.worker &&
+    a.title === b.title &&
+    a.task === b.task &&
+    a.status === b.status &&
+    a.model === b.model &&
+    a.backend === b.backend &&
+    a.sessionId === b.sessionId &&
+    a.durationMs === b.durationMs &&
+    a.result === b.result
+  );
+}
+
+/** Whether two `HaaCardsResult` values have identical `byCall` cards and `loose` records. */
+export function sameHaaCards(a: HaaCardsResult, b: HaaCardsResult): boolean {
+  if (a === b) return true;
+  if (a.byCall.size !== b.byCall.size || a.loose.length !== b.loose.length) return false;
+  for (let i = 0; i < a.loose.length; i++) if (a.loose[i] !== b.loose[i]) return false;
+  for (const [id, card] of a.byCall) {
+    const other = b.byCall.get(id);
+    if (!other || !sameHaaCard(card, other)) return false;
+  }
+  return true;
 }
 
 /** The card of a record no call pairs with. */

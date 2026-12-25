@@ -6,7 +6,14 @@ import type { HaaWorker } from "@/ipc/protocol/haa";
 import { useUi } from "@/state/ui";
 import { foldTurns } from "./fold";
 import { anchorKey, buildRows, type Grouping, type GroupingInput, type Row, rowIndexOf } from "./grouping";
-import { haaCards, insertHaaTasks } from "./haaTasks";
+import {
+  type HaaCardsResult,
+  insertHaaTasks,
+  mergeHaaCards,
+  sameCardLive,
+  sameHaaCards,
+  scanHaaTasks,
+} from "./haaTasks";
 import { INHERITED_KEY, isFoldKey } from "./keys";
 import { clearScroll, onScrollToBottom, type PendingScroll, usePendingScroll } from "./nodes/scroll";
 import { resetReading, setCurrentTurn, setTurns, useReading } from "./reading";
@@ -56,10 +63,26 @@ export function useRows(
   const running = useLastTurnRunning(transcript.nodes, active);
   const showHidden = useUi((s) => s.showHidden);
   const inheritedExpanded = useUi((s) => s.expanded[INHERITED_KEY] ?? false);
-  const haa = useMemo(
-    () => (haaTasks ? haaCards(transcript.nodes, haaTasks, haaLive) : null),
-    [transcript.nodes, haaTasks, haaLive],
-  );
+  const hasHaa = haaTasks !== undefined;
+  const scanned = useMemo(() => (hasHaa ? scanHaaTasks(transcript.nodes) : null), [transcript.nodes, hasHaa]);
+  const prevLive = useRef<readonly HaaWorker[] | undefined>(undefined);
+  const stableLive = useMemo(() => {
+    const raw = scanned && scanned.dispatches.length > 0 ? haaLive : undefined;
+    if (sameCardLive(prevLive.current, raw)) return prevLive.current;
+    prevLive.current = raw;
+    return raw;
+  }, [scanned, haaLive]);
+  const prevHaa = useRef<HaaCardsResult | null>(null);
+  const haa = useMemo(() => {
+    if (!scanned || !haaTasks) {
+      prevHaa.current = null;
+      return null;
+    }
+    const next = mergeHaaCards(scanned, haaTasks, stableLive);
+    if (prevHaa.current && sameHaaCards(prevHaa.current, next)) return prevHaa.current;
+    prevHaa.current = next;
+    return next;
+  }, [scanned, haaTasks, stableLive]);
   const input = useMemo<GroupingInput>(
     () => ({
       nodes: transcript.nodes,

@@ -4,7 +4,17 @@ import type { HaaWorker } from "@/ipc/protocol/haa";
 import { asstNode, call, text, userNode } from "@/mocks/data/builders";
 import { foldTurns } from "./fold";
 import { buildRows, rowIndexOf, type Row } from "./grouping";
-import { anchorNodeId, haaCards, insertHaaTasks, launchTarget, parseDispatch } from "./haaTasks";
+import {
+  anchorNodeId,
+  haaCards,
+  insertHaaTasks,
+  launchTarget,
+  mergeHaaCards,
+  parseDispatch,
+  sameCardLive,
+  sameHaaCards,
+  scanHaaTasks,
+} from "./haaTasks";
 import { input, kinds } from "./testHelpers";
 
 const MIN = 60_000;
@@ -143,6 +153,61 @@ describe("haaCards", () => {
       call("t-inner", "Bash", { command: "haa spawn --name rev 'x'" }, { text: "rev" }, { viaCode: "t-repl" }),
     ]);
     expect([...haaCards([code], []).byCall.keys()]).toEqual(["t-inner"]);
+  });
+
+  it("produces deeply equal byCall and loose via split scanHaaTasks + mergeHaaCards across live and record states", () => {
+    const scanned = scanHaaTasks(nodes);
+    const running: HaaWorker = {
+      id: "w-rev",
+      owner: "s",
+      name: "rev",
+      state: "running",
+      tokens: 100,
+      startedAt: 20 * MIN + 3_000,
+      model: "codex/gpt-6.2-sol",
+      sessionId: "thread-1",
+    };
+    const asking: HaaWorker = { ...running, state: "asking" };
+    const taken: HaaWorker = { ...running, state: "taken" };
+    const idle: HaaWorker = { ...running, state: "idle", startedAt: undefined, lastActive: 23 * MIN };
+    const looseRec = task(60 * MIN, { worker: "rev", title: null, durationMs: 1 * MIN });
+
+    for (const [recs, live] of [
+      [[rec1], [running]],
+      [[rec1], [asking]],
+      [[rec1], [taken]],
+      [[rec1], [idle]],
+      [[rec1, rec2], [running]],
+      [[looseRec, rec1], [idle]],
+    ] as const) {
+      const merged = mergeHaaCards(scanned, recs, live);
+      const direct = haaCards(nodes, recs, live);
+      expect(merged).toEqual(direct);
+      expect(sameHaaCards(merged, direct)).toBe(true);
+    }
+  });
+
+  it("sameCardLive ignores non-card worker fields and detects card-visible changes", () => {
+    const base: HaaWorker = {
+      id: "w1",
+      owner: "s",
+      name: "rev",
+      state: "running",
+      tokens: 100,
+      cost: 0.01,
+      ctx: 10,
+      activity: "reading",
+      startedAt: 1_000,
+      model: "codex/gpt-6.2-sol",
+      sessionId: "t1",
+    };
+    expect(
+      sameCardLive([base], [{ ...base, tokens: 9999, cost: 0.5, ctx: 80, activity: "testing", pending: "q?" }]),
+    ).toBe(true);
+    expect(sameCardLive([base], [{ ...base, state: "asking" }])).toBe(false);
+    expect(sameCardLive([base], [{ ...base, title: "new title" }])).toBe(false);
+    expect(sameCardLive([base], [{ ...base, model: "agy/gemini-4" }])).toBe(false);
+    expect(sameCardLive([base], [{ ...base, sessionId: "t2" }])).toBe(false);
   });
 });
 
