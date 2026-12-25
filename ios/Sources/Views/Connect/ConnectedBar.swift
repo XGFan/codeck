@@ -9,11 +9,19 @@ struct ConnectedBar: View {
     @Environment(HostModel.self) private var model
     @State private var toast: String?
     @State private var seenNotice = Int.min
-    // Up here so a draft outlives the requests that replace the input box.
-    @State private var text = ""
-    @State private var images: [ComposerImage] = []
+    // Up here so a draft outlives the requests that replace the input box; the store keeps it when the page goes.
+    @State private var text: String
+    @State private var images: [ComposerImage]
     @State private var showingTasks = false
     @FocusState private var focused: Bool
+
+    init(c: ConnState, sessionId: String, panelMaxHeight: CGFloat, draft: ComposerDraft) {
+        self.c = c
+        self.sessionId = sessionId
+        self.panelMaxHeight = panelMaxHeight
+        _text = State(initialValue: draft.text)
+        _images = State(initialValue: draft.images)
+    }
 
     var body: some View {
         let store = model.connect
@@ -38,7 +46,7 @@ struct ConnectedBar: View {
                     if let names = store.slashChanges[c.conn], c.state == .idle || store.reloading.contains(c.conn) {
                         ReloadNotice(c: c, names: names)
                     }
-                    if !c.queue.isEmpty { QueueChips(queue: c.queue, c: c, sessionId: sessionId) }
+                    if !c.queue.isEmpty { QueueChips(queue: c.queue, c: c, sessionId: sessionId, onEdit: editQueue) }
                     Composer(c: c, sessionId: sessionId, text: $text, images: $images, showingTasks: $showingTasks, focused: $focused) {
                         ConnectControls(c: c, sessionId: sessionId, showingTasks: $showingTasks)
                     }
@@ -76,6 +84,12 @@ struct ConnectedBar: View {
             TasksSheet(sessionId: sessionId, conn: c.conn)
         }
         .sensoryFeedback(trigger: requests.count) { old, new in new > old ? .warning : nil }
+        .onChange(of: text) { store.keepDraft(text, images, for: c) }
+        .onChange(of: images.map(\.path)) { store.keepDraft(text, images, for: c) }
+        .onChange(of: c.sessionId) { old, _ in
+            store.dropDraft(sessionId: old, conn: c.conn)
+            store.keepDraft(text, images, for: c)
+        }
         .onAppear { seenNotice = c.notices.last?.id ?? Int.min }
         .onChange(of: c.notices.last?.id) { _, id in
             guard let id, id > seenNotice, let text = c.notices.last?.text else { return }
@@ -93,6 +107,19 @@ struct ConnectedBar: View {
             guard let prompt else { return }
             store.restoredPrompts[c.conn] = nil
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, images.isEmpty { text = prompt }
+        }
+    }
+
+    /// What was queued, before what is in the box (as in the terminal).
+    private func editQueue() async {
+        switch await model.connect.editQueue(c) {
+        case .success(let back):
+            let typed = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : text
+            text = [back.text, typed].filter { !$0.isEmpty }.joined(separator: "\n")
+            images = back.images + images.filter { i in !back.images.contains { $0.id == i.id } }
+            focused = true
+        case .failure(let why):
+            model.connect.setError(sessionId, "取回排队的消息失败：\(why.text)")
         }
     }
 
@@ -138,17 +165,23 @@ private struct ReloadNotice: View {
     }
 }
 
-/// What waits in Claude Code's own queue; a message typed here can be taken back before it goes.
+/// What waits in Claude Code's own queue: sent at once, taken back into the box to edit, or one of them withdrawn.
 private struct QueueChips: View {
     let queue: [QueueItem]
     let c: ConnState
     let sessionId: String
+    let onEdit: () async -> Void
     @Environment(HostModel.self) private var model
+    @State private var working = false
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 chip { Text("排队 \(queue.count) 条").foregroundStyle(.secondary) }
+                if c.state == .busy {
+                    action("立即发送", "bolt") { await model.connect.sendQueueNow(c, sessionId) }
+                    if queue.contains(where: \.editable) { action("取回编辑", "pencil", onEdit) }
+                }
                 ForEach(queue) { item in
                     chip {
                         HStack(spacing: 4) {
@@ -170,6 +203,21 @@ private struct QueueChips: View {
             .font(.footnote)
         }
         .scrollClipDisabled()
+    }
+
+    private func action(_ label: String, _ symbol: String, _ run: @escaping () async -> Void) -> some View {
+        Button {
+            working = true
+            Task {
+                await run()
+                working = false
+            }
+        } label: {
+            chip { Label(label, systemImage: symbol).fontWeight(.medium).foregroundStyle(Palette.accentText) }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(working)
     }
 
     private func cancel(_ item: QueueItem) {

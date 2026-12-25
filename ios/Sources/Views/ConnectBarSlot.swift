@@ -40,7 +40,7 @@ struct ConnectBarSlot: View {
         let resume = resumeOffer(c)
         // A Resume shows its connection only for what it asks before starting (the folder trust dialog).
         if let c, c.isLive, !store.isResuming(sessionId) || !store.requests(of: c).isEmpty {
-            ConnectedBar(c: c, sessionId: sessionId, panelMaxHeight: panelMaxHeight)
+            ConnectedBar(c: c, sessionId: sessionId, panelMaxHeight: panelMaxHeight, draft: store.draft(for: c))
                 .id(c.conn)
         } else if store.connecting.contains(sessionId) {
             inProgress("Connect 中…")

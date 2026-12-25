@@ -63,6 +63,29 @@ enum ConnectWords {
         return ["opus", "fable", "sonnet", "haiku"].first { model.lowercased().contains($0) }
     }
 
+    /// 48300 → 「48.3K」, 1210000 → 「1.21M」 (`formatTokens` in web/src/lib/format.ts).
+    static func tokens(_ n: Double) -> String {
+        if n < 1000 { return String(Int(n)) }
+        let units: [(size: Double, unit: String, digits: Int)] = [(1e3, "K", 1), (1e6, "M", 2), (1e9, "B", 2)]
+        for (i, u) in units.enumerated() {
+            let scale = pow(10, Double(u.digits))
+            let v = (n / u.size * scale).rounded() / scale
+            guard v < 1000 || i == units.count - 1 else { continue }
+            var text = String(format: "%.\(u.digits)f", v)
+            while text.hasSuffix("0") { text.removeLast() }
+            if text.hasSuffix(".") { text.removeLast() }
+            return text + u.unit
+        }
+        return String(Int(n))
+    }
+
+    /// How full the context is; until Claude Code says the capacity, 1M for the `[1m]` models, else 200K.
+    static func context(_ c: ConnState) -> (used: Double, capacity: Double)? {
+        guard let used = c.contextTokens else { return nil }
+        let big = (c.model?.id ?? c.model?.name)?.lowercased().contains("1m") == true
+        return (used, c.contextWindowSize.map(Double.init) ?? (big ? 1_000_000 : 200_000))
+    }
+
     /// Task kinds in list order (Tasks.tsx `KINDS`).
     static func taskKind(_ kind: String) -> (label: String, symbol: String) {
         switch kind {

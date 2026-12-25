@@ -1,0 +1,78 @@
+import XCTest
+@testable import CoDeck
+
+@MainActor
+final class DraftTests: XCTestCase {
+    private let sid = "aa82cfb8-39fd-43ec-959f-520e19d3f3d8"
+    private var defaults: UserDefaults!
+
+    override func setUp() async throws {
+        defaults = UserDefaults(suiteName: "DraftTests")
+        defaults.removePersistentDomain(forName: "DraftTests")
+    }
+
+    private func store() -> ConnectStore {
+        let s = ConnectStore()
+        s.draftDefaults = defaults
+        return s
+    }
+
+    private func conn(_ sessionId: String?) -> ConnState {
+        var c = ConnState(conn: "c1")
+        c.sessionId = sessionId
+        return c
+    }
+
+    func testATextOutlivesTheAppAndAPhotoOnlyThePage() {
+        let one = store()
+        let done = ComposerImage(id: UUID(), thumb: UIImage(), path: "/img/a.jpg")
+        let uploading = ComposerImage(id: UUID(), thumb: UIImage())
+        one.keepDraft("还没写完", [done, uploading], for: conn(sid))
+        XCTAssertEqual(one.draft(for: conn(sid)).text, "还没写完")
+        XCTAssertEqual(one.draft(for: conn(sid)).images.map(\.id), [done.id])
+        let again = store().draft(for: conn(sid))
+        XCTAssertEqual(again.text, "还没写完")
+        XCTAssertTrue(again.images.isEmpty)
+        one.keepDraft(" ", [], for: conn(sid))
+        XCTAssertEqual(store().draft(for: conn(sid)).text, "")
+    }
+
+    func testADraftGoesWithItsConnectToAnotherSession() {
+        let s = store()
+        s.keepDraft("第一条", [], for: conn(nil))
+        XCTAssertEqual(defaults.dictionary(forKey: ConnectStore.draftsKey)?.count, 0, "a connection's key dies with it")
+        s.dropDraft(sessionId: nil, conn: "c1")
+        s.keepDraft("第一条", [], for: conn(sid))
+        XCTAssertEqual(s.draft(for: conn(nil)).text, "")
+        XCTAssertEqual(store().draft(for: conn(sid)).text, "第一条")
+    }
+
+    func testWhatIsTakenBackFromTheQueue() {
+        let a = ComposerImage(id: UUID(), thumb: UIImage(), path: "/img/a.jpg")
+        func item(_ text: String, _ images: [String]?) -> QueueItem {
+            QueueItem(id: "q", kind: "typed", from: nil, text: text, editable: true, images: images)
+        }
+        let back = ConnectStore.takenBack(
+            [item("先看这个 [Image #1] [Image #2]", ["/img/a.jpg", "/elsewhere.png"]), item("[Image #1]", nil), item("再跑测试", [])],
+            sent: [a]
+        )
+        XCTAssertEqual(back.text, "先看这个 \n再跑测试")
+        XCTAssertEqual(back.images.map(\.id), [a.id])
+        let s = store()
+        s.rememberImages([a])
+        s.rememberImages([a])
+        XCTAssertEqual(s.sentImages.count, 1)
+    }
+
+    func testContextUse() {
+        XCTAssertEqual([0, 999, 48_300, 200_000, 999_999, 1_210_000].map(ConnectWords.tokens), ["0", "999", "48.3K", "200K", "1M", "1.21M"])
+        var c = conn(sid)
+        XCTAssertNil(ConnectWords.context(c))
+        c.contextTokens = 50_000
+        XCTAssertEqual(ConnectWords.context(c)?.capacity, 200_000)
+        c.model = .init(id: "claude-sonnet-5-6[1m]", name: "Sonnet 5.6")
+        XCTAssertEqual(ConnectWords.context(c)?.capacity, 1_000_000)
+        c.contextWindowSize = 500_000
+        XCTAssertEqual(ConnectWords.context(c)?.capacity, 500_000)
+    }
+}

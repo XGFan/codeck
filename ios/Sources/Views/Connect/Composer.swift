@@ -169,15 +169,21 @@ struct Composer<Footer: View>: View {
             .disabled(!live || model.connect.rewinding[c.conn] != nil)
             .sensoryFeedback(.impact, trigger: sending)
         case .steer:
-            // 插话: delivered when the current tool call ends.
-            Button { Task { await send("steer") } } label: {
+            // 插话: delivered when the current tool call ends. Held: 「立即发送」 as well (⌘Enter on the desktop).
+            Menu {
+                Button("立即发送，中断本轮", systemImage: "bolt") { Task { await send("steer", now: true) } }
+                Button("插话，当前工具调用结束后送达", systemImage: "arrow.turn.down.right") { Task { await send("steer") } }
+            } label: {
                 Text("插话")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .frame(height: 40)
                     .background(canSend ? Palette.accent : offFill, in: Capsule())
+            } primaryAction: {
+                Task { await send("steer") }
             }
+            .menuOrder(.fixed)
             .buttonStyle(.plain)
             .disabled(!canSend)
         case .send:
@@ -198,7 +204,8 @@ struct Composer<Footer: View>: View {
     private var canSend: Bool { live && hasContent && !sending && !uploading }
 
     /// `plain`: the text is a prompt as it is, not looked at for a command (what follows `/plan`).
-    private func send(_ type: String, plain: Bool = false) async {
+    /// `now`: should it join Claude Code's queue, the turn is interrupted and the queue goes out at once.
+    private func send(_ type: String, now: Bool = false, plain: Bool = false) async {
         guard canSend else { return }
         let body = body_
         let paths = images.compactMap(\.path)
@@ -222,7 +229,7 @@ struct Composer<Footer: View>: View {
                 text = words
                 // Words that start with `/` or `!` would be a command or a shell command to the terminal: left in the box.
                 if words.hasPrefix("/") || words.hasPrefix("!") { return }
-                return await send(type, plain: true)
+                return await send(type, now: now, plain: true)
             }
         }
         let cmd = Composer<EmptyView>.command(type: type, text: body, paths: paths)
@@ -235,6 +242,7 @@ struct Composer<Footer: View>: View {
                 at: (Date().timeIntervalSince1970 * 1000).rounded()
             )
         }
+        model.connect.rememberImages(keptImages.filter { $0.path != nil })
         sending = true
         // One that joins Claude Code's queue stays in the box until it is there: it shows above the box then.
         if type != "steer" { (text, images) = ("", []) }
@@ -248,6 +256,7 @@ struct Composer<Footer: View>: View {
             }
             sent += 1
             model.connect.setError(sessionId, nil)
+            if now, r.data?["delivered_as"]?.stringValue == "queued" { await model.connect.sendQueueNow(c, sessionId) }
         } else {
             // Back in the box, unless something new was typed meanwhile.
             if type != "steer", text.isEmpty, images.isEmpty { (text, images) = (keptText, keptImages) }

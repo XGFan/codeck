@@ -51,6 +51,11 @@ final class ConnectStore {
     var restoredPrompts: [String: String] = [:]
     /// A prompt just sent, by conn id, until the Transcript page shows it.
     var sentPrompts: [String: SentPrompt] = [:]
+    /// Unsent input, by Session (`ConnectStore+Drafts`); not observed: only the input box writes it.
+    @ObservationIgnored var drafts: [String: ComposerDraft] = [:]
+    @ObservationIgnored var draftsLoaded = false
+    @ObservationIgnored var sentImages: [ComposerImage] = []
+    @ObservationIgnored var draftDefaults = UserDefaults.standard
     /// Something to say briefly on a Connect's page, by conn id, until shown.
     var notes: [String: String] = [:]
     /// The first list claude answered with, per Connect, and the newest one: a plugin's change from the first asks for a Reload.
@@ -100,6 +105,10 @@ final class ConnectStore {
         rewounds = [:]
         restoredPrompts = [:]
         sentPrompts = [:]
+        // The photos are on the old Host; the texts are read again.
+        drafts = [:]
+        draftsLoaded = false
+        sentImages = []
         notes = [:]
         slashBaseline = [:]
         slashLatest = [:]

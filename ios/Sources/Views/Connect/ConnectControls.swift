@@ -14,6 +14,7 @@ struct ConnectControls: View {
             modeMenu.layoutPriority(1)
             modelMenu
             Spacer(minLength: 4)
+            if let context = ConnectWords.context(c) { ContextRing(used: context.used, capacity: context.capacity) }
             let running = c.workingTasks
             if !running.isEmpty || showingTasks { tasksButton(running) }
         }
@@ -124,6 +125,36 @@ struct ConnectControls: View {
         Task {
             let r = await store.command(c.conn, cmd)
             if !r.success { store.setError(sessionId, "\(what)失败：\(r.errorText)") }
+        }
+    }
+}
+
+/// How full the context is, as a small ring; a tap says it in numbers.
+private struct ContextRing: View {
+    let used: Double
+    let capacity: Double
+    @State private var showing = false
+
+    var body: some View {
+        let share = min(1, used / max(capacity, 1))
+        Button { showing = true } label: {
+            ZStack {
+                Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 2.5)
+                Circle().trim(from: 0, to: share).stroke(Color.secondary, lineWidth: 2.5).rotationEffect(.degrees(-90))
+            }
+            .frame(width: 15, height: 15)
+            .frame(width: 34, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("上下文 \(Int((share * 100).rounded()))%")
+        .popover(isPresented: $showing) {
+            Text("上下文 \(ConnectWords.tokens(used)) / \(ConnectWords.tokens(capacity))（\(Int((share * 100).rounded()))%）")
+                .font(.footnote)
+                .monospacedDigit()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .presentationCompactAdaptation(.popover)
         }
     }
 }
