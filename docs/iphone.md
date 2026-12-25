@@ -1,6 +1,6 @@
 # iPhone 与 Host
 
-iPhone App 经局域网连到一台 **Host**，浏览和搜索它的 Session、阅读对话，并 Connect 运行中的 Session。Host 可以是打开了「局域网访问」的 CoDeck，也可以是运行 `codeck-host` 的 Mac 或 Linux 机器。
+iPhone App 经局域网连到一台 **Host**，浏览和搜索它的 Session、阅读对话、查看额度与用量统计，并 Connect 运行中的 Session。Host 可以是打开了「局域网访问」的 CoDeck，也可以是运行 `codeck-host` 的 Mac 或 Linux 机器。
 
 ## 用桌面版当 Host
 

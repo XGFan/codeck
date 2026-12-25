@@ -42,7 +42,7 @@ macro_rules! for_each_method {
             /// Syncs the Session's main file now (a prompt was just sent to it), without waiting for the watcher's debounce: a
             /// `Job::Fs` like the watcher's, so it merges with any batch queued.
             remote fn sync_session(session_id: String) -> ();
-            local fn get_stats(req: $crate::types::StatsRequest) -> $crate::types::Stats;
+            remote fn get_stats(req: $crate::types::StatsRequest) -> $crate::types::Stats;
             local fn get_diagnostics() -> $crate::types::Diagnostics;
             /// Slash commands for completion while connected to a Session started in `cwd`: claude's own list
             /// (asked again after 15 s, or now with `refresh`) and the built-in commands CoDeck knows, each with how
@@ -130,8 +130,8 @@ macro_rules! for_each_method {
             /// or stops the existing watch (`on = false`; `id` is unused). Desktop only.
             local fn haa_watch(on: bool, id: u32) -> ();
             /// Reads the logged-in account's subscription usage via headless `claude` (`get_usage`);
-            /// `None` when the account has no subscription rate limits (e.g. API key). Desktop only.
-            local fn get_plan_usage(refresh: bool) -> Option<$crate::types::PlanUsage>;
+            /// `None` when the account has no subscription rate limits (e.g. API key).
+            remote fn get_plan_usage(refresh: bool) -> Option<$crate::types::PlanUsage>;
         }
     };
 }

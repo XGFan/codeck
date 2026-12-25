@@ -158,7 +158,7 @@ export const commands = {
 	haaWatch: (on: boolean, id: number) => __TAURI_INVOKE<null>("haa_watch", { on, id }),
 	/**
 	 *  Reads the logged-in account's subscription usage via headless `claude` (`get_usage`);
-	 *  `None` when the account has no subscription rate limits (e.g. API key). Desktop only.
+	 *  `None` when the account has no subscription rate limits (e.g. API key).
 	 */
 	getPlanUsage: (refresh: boolean) => __TAURI_INVOKE<{
 	/**  Subscription plan name as reported by Claude Code (e.g. `"max"`, `"pro"`). */

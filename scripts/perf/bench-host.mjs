@@ -1164,18 +1164,13 @@ async function main() {
   console.log("数据：" + results.meta.source + "，" + files.length + " 个主文件，" + results.meta.totalMB + " MB");
 
   const d = await startDaemon(path.join(priv, "state"));
-  // claude (plan usage) and haa run only through local methods: the Host must refuse them here.
-  for (const [method, args] of [
-    ["get_plan_usage", { refresh: true }],
-    ["haa_watch", { on: true, id: 1 }],
-  ]) {
-    const refused = await rpc(d, method, args).then(
-      () => false,
-      (e) => e.message.includes("只供桌面应用使用"),
-    );
-    if (!refused) throw new Error("Host 经 HTTP 没有按本地方法拒绝 " + method);
-  }
-  results.meta.localMethodsRefused = ["get_plan_usage", "haa_watch"];
+  // haa runs only through a local method: the Host must refuse it here.
+  const refused = await rpc(d, "haa_watch", { on: true, id: 1 }).then(
+    () => false,
+    (e) => e.message.includes("只供桌面应用使用"),
+  );
+  if (!refused) throw new Error("Host 经 HTTP 没有按本地方法拒绝 haa_watch");
+  results.meta.localMethodsRefused = ["haa_watch"];
   console.log("daemon 就绪：pid " + d.pid + "，端口 " + d.port + "，health " + f1(d.healthAt) + " ms");
   const rebuild = await rebuildTimeline(d, files);
   if (opts.scenarios.includes("rebuild")) {

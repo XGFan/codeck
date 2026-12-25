@@ -34,6 +34,7 @@ struct SessionListView: View {
             }
             .navigationDestination(for: StartingRoute.self) { StartingView(route: $0, openAgent: { path.append($0) }) }
             .navigationDestination(for: ProjectRoute.self) { ProjectView(route: $0, onStarted: { path.append($0) }) }
+            .navigationDestination(for: StatsRoute.self) { _ in StatsView(host: model.host?.fingerprint ?? "") }
             .navigationDestination(for: AgentRoute.self) { AgentView(route: $0, openAgent: { path.append($0) }) }
             .sheet(isPresented: $creating) {
                 let gen = model.generation
@@ -205,6 +206,10 @@ struct SessionListView: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            NavigationLink(value: StatsRoute()) { Image(systemName: "chart.bar").foregroundStyle(Color.primary).accessibilityLabel("统计") }
+                .disabled(!model.hasLoaded || model.needsPairing)
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if let address = model.address {

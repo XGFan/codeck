@@ -79,6 +79,14 @@ async fn dispatches_json_calls_and_refuses_local_methods_remotely() {
     assert_eq!(transcript["sessionId"], id);
     assert!(!transcript["nodes"].as_array().unwrap().is_empty());
 
+    // The iPhone's statistics page.
+    let all = json!({ "req": { "timeRange": null } });
+    let stats = call("get_stats", all, true).await.unwrap();
+    assert!(!stats["daily"].as_array().unwrap().is_empty(), "{stats}");
+    // Served remotely too: refused for its arguments, before any claude is started.
+    let e = call("get_plan_usage", json!({}), true).await.unwrap_err();
+    assert!(e.message.starts_with("参数不对"), "{e}");
+
     let e = call("get_session", json!({ "session_id": id }), true)
         .await
         .unwrap_err();
@@ -94,10 +102,5 @@ async fn dispatches_json_calls_and_refuses_local_methods_remotely() {
         .await
         .unwrap_err();
     assert!(e.message.contains("set_data_root"), "{e}");
-    let e = call("get_plan_usage", json!({ "refresh": false }), true)
-        .await
-        .unwrap_err();
-    assert_eq!(serde_json::to_value(&e).unwrap()["code"], "invalidQuery");
-    assert!(e.message.contains("get_plan_usage"), "{e}");
     call("get_diagnostics", json!({}), false).await.unwrap();
 }

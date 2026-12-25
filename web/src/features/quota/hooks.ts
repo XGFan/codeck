@@ -15,7 +15,7 @@ import {
 
 const PLAN_STALE_MS = 60_000;
 const PLAN_POLL_MS = 5 * 60_000;
-/** Desktop only: a paired device does not read the subscription quota. */
+/** Desktop only: the Host's web page does not show the subscription quota. */
 export const PLAN_ENABLED = import.meta.env.VITE_IPC !== "remote";
 
 function loadSavedAnchor(): number | null {

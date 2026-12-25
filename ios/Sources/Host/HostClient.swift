@@ -162,6 +162,17 @@ struct HostClient: Sendable {
         try await call("attention_done", args: [String: String]())
     }
 
+    /// Usage and Cost over `range` (nil: everything).
+    func stats(_ range: TimeRange?) async throws -> Stats {
+        try await call("get_stats", args: ["req": ["timeRange": range]])
+    }
+
+    /// The subscription's quota, nil without one. The Host starts a headless claude to read it (up to 15 s) and keeps
+    /// the answer for a minute; `refresh` reads again now.
+    func planUsage(refresh: Bool) async throws -> PlanUsage? {
+        try await call("get_plan_usage", args: ["refresh": refresh], timeout: 60)
+    }
+
     /// Directories on the Host completing a typed path (each ends in `/`).
     func completeDirectories(_ partial: String) async throws -> [String] {
         try await call("complete_paths", args: CompletePaths(partial: partial))
