@@ -109,34 +109,6 @@
   }
 }
 
-@utility focus-ring-within {
-  &:focus-within {
-    outline-style: solid;
-    outline-width: 2px;
-    outline-color: var(--color-accent);
-    outline-offset: 1px;
-  }
-  @supports selector(:has(:focus-visible)) {
-    &:focus-within:not(:has(:focus-visible)) {
-      outline: none;
-    }
-  }
-}
-
-@utility focus-ring-within-inset {
-  &:focus-within {
-    outline-style: solid;
-    outline-width: 2px;
-    outline-color: var(--color-accent);
-    outline-offset: -2px;
-  }
-  @supports selector(:has(:focus-visible)) {
-    &:focus-within:not(:has(:focus-visible)) {
-      outline: none;
-    }
-  }
-}
-
 .shk {
   color: var(--shiki-light);
 }

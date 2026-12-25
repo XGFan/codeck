@@ -68,10 +68,7 @@ export function QuestionForm({ r, c, fit = false }: { r: QuestionEvent; c: ConnS
   };
   return (
     <div className={cn("flex flex-col gap-3", fit && "min-h-0")} data-testid="question-form">
-      <div
-        className={cn("flex flex-col gap-3", fit && "min-h-0 -mx-1 overflow-y-auto px-1 py-1")}
-        data-testid="question-list"
-      >
+      <div className={cn("flex flex-col gap-3", fit && "min-h-0 overflow-y-auto")} data-testid="question-list">
         {qs.map((q, i) => (
           <fieldset key={i} className="m-0 flex flex-col gap-1.5 border-0 p-0">
             {/* One paragraph: a long question wraps back to the left edge, under the tag. */}
@@ -113,11 +110,13 @@ export function QuestionForm({ r, c, fit = false }: { r: QuestionEvent; c: ConnS
                     </button>
                   );
                 })}
-                <div
+                <label
+                  // Clicking the row writes in it (not the multi-select check box, the label's first control).
+                  htmlFor={`${uid}-other-${i}`}
                   data-testid="question-other-row"
                   data-on={otherOn(i) || undefined}
                   className={cn(
-                    "flex items-center gap-2 rounded-md border px-2.5 py-1 text-[12px] focus-within:border-accent focus-ring-within",
+                    "flex items-center gap-2 rounded-md border px-2.5 py-1 text-[12px] focus-within:border-accent",
                     otherOn(i) ? "border-accent/50 bg-selection" : "border-border",
                   )}
                 >
@@ -129,19 +128,18 @@ export function QuestionForm({ r, c, fit = false }: { r: QuestionEvent; c: ConnS
                       aria-label="其他"
                       data-testid="question-other-toggle"
                       onClick={(e) => {
+                        e.preventDefault();
                         if (otherOn(i)) setUseOther((u) => at(u, i, false));
                         else e.currentTarget.parentElement?.querySelector("input")?.focus();
                       }}
-                      className="flex rounded-[3px] focus-ring"
+                      className="flex outline-none focus-visible:ring-1 focus-visible:ring-accent"
                     >
                       <Mark on={otherOn(i)} multi />
                     </button>
                   ) : (
                     <Mark on={otherOn(i)} multi={false} />
                   )}
-                  <label htmlFor={`${uid}-other-${i}`} className="shrink-0 text-secondary">
-                    其他：
-                  </label>
+                  <span className="shrink-0 text-secondary">其他：</span>
                   <input
                     id={`${uid}-other-${i}`}
                     value={other[i] ?? ""}
@@ -162,7 +160,7 @@ export function QuestionForm({ r, c, fit = false }: { r: QuestionEvent; c: ConnS
                     )}
                     data-testid="question-other"
                   />
-                </div>
+                </label>
               </div>
               {hasPreview(q.options) && <OptionPreview options={q.options} active={shown(i, q)} />}
             </div>

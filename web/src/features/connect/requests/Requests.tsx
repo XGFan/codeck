@@ -389,7 +389,7 @@ function PermissionCard({ r, c, focus }: { r: PermissionRequestEvent; c: ConnSta
           testid="deny"
         />
         <form
-          className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1 text-[12px] focus-within:border-accent focus-ring-within"
+          className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1 text-[12px] focus-within:border-accent"
           onSubmit={(e) => {
             e.preventDefault();
             if (feedback.trim() && !busy) void answer("deny", feedback.trim());

@@ -4,7 +4,6 @@ import { Folder, FolderSearch, SquarePen } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useEffect, useMemo, useState } from "react";
 import { Dialog, PanelDialogContent } from "@/components/ui/dialog";
-import { DialogSearchBar } from "@/components/ui/input";
 import { useConnect } from "@/features/connect";
 import { formatRelative } from "@/lib/format";
 import { keepOpenWhileComposing, useHotkey } from "@/lib/hotkeys";
@@ -97,7 +96,7 @@ export function NewSessionDialog({ sidebar, projects }: { sidebar: Sidebar | nul
           }}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <DialogSearchBar className="gap-2.5 rounded-t-[13px] border-b border-border px-4 py-3.5">
+          <div className="flex items-center gap-2.5 border-b border-border px-4 py-3.5">
             <SquarePen size={18} strokeWidth={1.6} className="shrink-0 text-secondary" aria-hidden />
             <Command.Input
               value={query}
@@ -106,7 +105,7 @@ export function NewSessionDialog({ sidebar, projects }: { sidebar: Sidebar | nul
               className="min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-secondary"
             />
             <span className="shrink-0 text-[12px] text-secondary">esc 关闭</span>
-          </DialogSearchBar>
+          </div>
           {error && (
             <div
               role="alert"
