@@ -184,7 +184,7 @@ export interface CcrpcProbe {
   clickNotification: (url: string) => void;
   /** `setViewing` calls, in order. */
   viewing: (string | null)[];
-  /** 「设置 › 通用」 的通知 as last saved. */
+  /** 「设置 › 通知」 as last saved. */
   notify: NotifySettings;
   /** The last push that failed, as `notifySettings` reports it. */
   lastPushError: PushError | null;

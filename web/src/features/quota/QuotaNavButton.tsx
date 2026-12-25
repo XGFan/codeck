@@ -136,7 +136,7 @@ export function QuotaNavButton({ className, side = "top" }: { className?: string
             onRefresh={refresh}
             onOpenStats={() => {
               setOpen(false);
-              useUi.getState().setStatsOpen(true);
+              useUi.getState().setPage("stats");
             }}
           />
         </Popover.Content>

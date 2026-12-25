@@ -59,7 +59,7 @@ export function useLeadingInset(): string | undefined {
 }
 
 export const TOOL_CLASS =
-  "flex size-7 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-selection aria-pressed:text-text";
+  "flex size-7 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring disabled:opacity-40 disabled:hover:bg-transparent";
 
 function Toggle({
   pane,
@@ -88,18 +88,16 @@ function Toggle({
   );
 }
 
-/** Opens the stats dialog. At the foot of the Session list, or in the toolbar while the list is hidden. */
+/** Opens the stats. At the foot of the Session list, or in the toolbar while the list is hidden. */
 export function StatsToggle({ className }: { className?: string }) {
-  const active = useUi((s) => s.statsOpen);
-  const setStatsOpen = useUi((s) => s.setStatsOpen);
+  const setPage = useUi((s) => s.setPage);
   return (
     <button
       type="button"
       data-testid="nav-stats"
       aria-label="统计"
       title="统计"
-      aria-pressed={active}
-      onClick={() => setStatsOpen(!active)}
+      onClick={() => setPage("stats")}
       className={cn(TOOL_CLASS, className)}
     >
       <ChartColumn size={15} strokeWidth={1.6} aria-hidden />

@@ -29,8 +29,7 @@ export function useDeepLinks() {
 function openSession(id: string) {
   const ui = useUi.getState();
   ui.setSearchOpen(false);
-  ui.setStatsOpen(false);
-  ui.setSettingsOpen(false);
+  ui.setPage(null);
   ui.setProjectIds([]);
   ui.setStatsDrill(null);
   ui.selectSession(id);

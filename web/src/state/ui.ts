@@ -19,6 +19,9 @@ export const SIDEBAR_WIDTH = { default: 320, min: 240, max: 440 };
 /** 「Recent」's rows: dragged at its top edge, whole rows, at least one. */
 export const RECENT_ROWS = { default: 6, min: 1, max: 60 };
 
+/** The pages of 「设置」, which takes the window over (features/settings): the stats, then the settings proper. */
+export type SettingsPageId = "stats" | "general" | "notify" | "iphone" | "data" | "ccrpc" | "compat";
+
 /** The conversation column's width (px), set in 「设置 › 通用」; centered. */
 export const CONV_WIDTH = { default: 720, min: 480, max: 1600 };
 
@@ -78,10 +81,10 @@ const sessionDefaults = {
   expanded: {} as Record<string, boolean>,
 };
 
-/** A dialog over the window is open (⌘K, stats, Settings, the sidebar's): keys meant for the window behind are not handled. */
+/** 「设置」 or a dialog (⌘K, the sidebar's) covers the window: keys meant for the window behind are not handled. */
 export const selectOverlayOpen = (
-  s: Pick<UiState, "searchOpen" | "statsOpen" | "settingsOpen" | "newSessionOpen" | "addProjectOpen" | "renaming">,
-) => s.searchOpen || s.statsOpen || s.settingsOpen || s.newSessionOpen || s.addProjectOpen || s.renaming != null;
+  s: Pick<UiState, "searchOpen" | "page" | "newSessionOpen" | "addProjectOpen" | "renaming">,
+) => s.searchOpen || s.page != null || s.newSessionOpen || s.addProjectOpen || s.renaming != null;
 
 /** The Session 「重命名」 is open for, and the title its input starts with. */
 export interface RenameTarget {
@@ -97,8 +100,10 @@ interface UiState {
   showHidden: boolean;
   panelStack: string[];
   searchOpen: boolean;
-  /** The stats dialog. */
-  statsOpen: boolean;
+  /** The page of 「设置」 shown over the window; `null`: the conversation. */
+  page: SettingsPageId | null;
+  /** The settings page last shown (not the stats): ⌘, and the gear open it again. */
+  lastPage: SettingsPageId;
   findOpen: boolean;
   findQuery: string;
   findIndex: number;
@@ -108,7 +113,6 @@ interface UiState {
   statsDrill: Drill | null;
   /** Time range of the stats view a drill came from; applied to the session list only while the drill is active. */
   statsDrillRange: TimeRange | null;
-  settingsOpen: boolean;
   /** User-collapsed columns; remembered across launches. */
   collapsed: Record<CollapsiblePane, boolean>;
   /** The conversation column's width (`CONV_WIDTH`); remembered across launches. */
@@ -154,7 +158,7 @@ interface UiState {
   pushPanel: (agentId: string) => void;
   popPanel: () => void;
   setSearchOpen: (open: boolean) => void;
-  setStatsOpen: (open: boolean) => void;
+  setPage: (page: SettingsPageId | null) => void;
   setFindOpen: (open: boolean) => void;
   setFindQuery: (query: string) => void;
   setFindIndex: (index: number) => void;
@@ -164,7 +168,6 @@ interface UiState {
   toggleExpanded: (key: string, defaultValue?: boolean) => void;
   setExpanded: (key: string, value: boolean) => void;
   setStatsDrill: (drill: Drill | null, range?: TimeRange | null) => void;
-  setSettingsOpen: (open: boolean) => void;
   toggleCollapsed: (pane: CollapsiblePane) => void;
   setWeeklyReset: (reset: WeeklyReset) => void;
 }
@@ -174,11 +177,11 @@ export const useUi = create<UiState>()((set) => ({
   sessionId: null,
   ...sessionDefaults,
   searchOpen: false,
-  statsOpen: false,
+  page: null,
+  lastPage: "general",
   pendingJump: null,
   statsDrill: null,
   statsDrillRange: null,
-  settingsOpen: false,
   collapsed: load(COLLAPSED_KEY, { sessions: false }),
   weeklyReset: load(WEEKLY_RESET_KEY, { weekday: 0, minutes: 0 }),
   autoConnect: load(AUTO_CONNECT_KEY, { on: true }).on !== false,
@@ -214,7 +217,8 @@ export const useUi = create<UiState>()((set) => ({
   },
   setSidebarLimits: (changes) => set((s) => ({ sidebarLimits: { ...s.sidebarLimits, ...changes } })),
   newSessionOpen: false,
-  setNewSessionOpen: (newSessionOpen) => set({ newSessionOpen }),
+  // These lead to a Session: 「设置」 makes way.
+  setNewSessionOpen: (newSessionOpen) => set(newSessionOpen ? { newSessionOpen, page: null } : { newSessionOpen }),
   addProjectOpen: false,
   setAddProjectOpen: (addProjectOpen) => set({ addProjectOpen }),
   renaming: null,
@@ -233,8 +237,8 @@ export const useUi = create<UiState>()((set) => ({
   setPanelStack: (panelStack) => set({ panelStack }),
   pushPanel: (agentId) => set((s) => ({ panelStack: [...s.panelStack, agentId] })),
   popPanel: () => set((s) => ({ panelStack: s.panelStack.slice(0, -1) })),
-  setSearchOpen: (searchOpen) => set({ searchOpen }),
-  setStatsOpen: (statsOpen) => set({ statsOpen }),
+  setSearchOpen: (searchOpen) => set(searchOpen ? { searchOpen, page: null } : { searchOpen }),
+  setPage: (page) => set(page && page !== "stats" ? { page, lastPage: page } : { page }),
   setFindOpen: (findOpen) => set({ findOpen }),
   setFindQuery: (findQuery) => set({ findQuery, findIndex: 0 }),
   setFindIndex: (findIndex) => set({ findIndex }),
@@ -248,7 +252,6 @@ export const useUi = create<UiState>()((set) => ({
     set((s) => ({ expanded: { ...s.expanded, [key]: !(s.expanded[key] ?? defaultValue) } })),
   setExpanded: (key, value) => set((s) => ({ expanded: { ...s.expanded, [key]: value } })),
   setStatsDrill: (statsDrill, range = null) => set({ statsDrill, statsDrillRange: statsDrill ? range : null }),
-  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   toggleCollapsed: (pane) =>
     set((s) => {
       const collapsed = { ...s.collapsed, [pane]: !s.collapsed[pane] };

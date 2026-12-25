@@ -8,7 +8,7 @@ async function pickRange(page: Page, name: string) {
   await page.getByRole("menuitemcheckbox", { name, exact: true }).click();
 }
 
-/** Sets the weekly reset in Settings › 通用 and closes the dialog. */
+/** Sets the weekly reset in Settings › 通用 and leaves it. */
 async function setReset(page: Page, weekday: string, time?: string) {
   await page.getByTestId("settings-button").click();
   await page.getByRole("tab", { name: "通用" }).click();
@@ -24,7 +24,6 @@ test("统计页新布局：左用量、右使用频率与用量走势，已移�
 
   const panel = page.getByTestId("stats");
   await expect(panel.getByRole("heading", { name: "统计" })).toBeVisible();
-  await expect(page.getByTestId("pane-sessions")).toBeVisible();
   await expect(page.getByTestId("range-trigger")).toHaveText("本周期");
 
   // Old overview cards, session ranking, and activity chart are gone.
@@ -321,27 +320,19 @@ test("下钻与进单日：模型行按模型族下钻并带时间范围，小�
   await expect(page.getByTestId("day-sessions")).toBeVisible();
 });
 
-test("统计是盖在窗口上的大弹窗：点弹窗外、Esc 或关闭按钮都会关闭", async ({ page }) => {
+test("统计占满窗口，在设置的导航里；Esc 或「返回」离开", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   const stats = page.getByTestId("stats");
   await openStats(page);
-  await expect(stats).toBeVisible();
-  const box = (await stats.boundingBox())!;
-  expect(box.width).toBeGreaterThan(1150);
-  expect(box.width).toBeLessThanOrEqual(1180);
-  expect(box.height).toBeGreaterThan(700);
-  expect(box.height).toBeLessThanOrEqual(720);
-  await page.mouse.click(10, 450);
-  await expect(stats).toHaveCount(0);
-
-  await openStats(page);
-  await expect(stats).toBeVisible();
+  await expect(page.getByRole("tab", { name: "统计" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("pane-conversation")).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(stats).toHaveCount(0);
+  await expect(page.getByTestId("pane-conversation")).toBeVisible();
 
   await openStats(page);
-  await page.getByRole("button", { name: "关闭统计" }).click();
+  await page.getByTestId("settings-back").click();
   await expect(stats).toHaveCount(0);
 });
 

@@ -162,9 +162,9 @@ export interface Api {
   attentionDone(): Promise<string[]>;
   /** The 「已完成」 Sessions changed. */
   onAttention(cb: (done: string[]) => void): Promise<Unlisten>;
-  /** 「设置 › 通用」 的通知 and how the last push to the iPhone went. */
+  /** 「设置 › 通知」 and how the last push to the iPhone went. */
   notifySettings(): Promise<NotifyInfo>;
-  /** Saves 「设置 › 通用」 的通知; returns what was saved. */
+  /** Saves 「设置 › 通知」; returns what was saved. */
   setNotifySettings(settings: NotifySettings): Promise<NotifyInfo>;
   /** Pushes a test notification to Bark with these values (not saved). */
   testBark(server: string, deviceKey: string): Promise<void>;

@@ -90,9 +90,9 @@ export const commands = {
 	 *  `AttentionEvent`).
 	 */
 	attentionDone: () => __TAURI_INVOKE<string[]>("attention_done"),
-	/**  「设置 › 通用」 的通知 and how the last push to the iPhone went. */
+	/**  「设置 › 通知」 and how the last push to the iPhone went. */
 	notifySettings: () => __TAURI_INVOKE<NotifyInfo>("notify_settings"),
-	/**  Saves 「设置 › 通用」 的通知; returns what was saved. */
+	/**  Saves 「设置 › 通知」; returns what was saved. */
 	setNotifySettings: (settings: NotifySettings) => __TAURI_INVOKE<NotifyInfo>("set_notify_settings", { settings }),
 	/**  Pushes a test notification to Bark with these values (not saved). */
 	testBark: (server: string, deviceKey: string) => __TAURI_INVOKE<null>("test_bark", { server, deviceKey }),
@@ -685,14 +685,14 @@ export type NotificationClickEvent = {
 	url: string,
 };
 
-/**  「设置 › 通用」 的通知 and how the last push went. */
+/**  「设置 › 通知」 and how the last push went. */
 export type NotifyInfo = {
 	settings: NotifySettings,
 	/**  The last push failed, and none went out since. */
 	lastPushError: PushError | null,
 };
 
-/**  「设置 › 通用」 的通知 as the window reads and saves them: each delay in minutes, `null` = off. */
+/**  「设置 › 通知」 as the window reads and saves them: each delay in minutes, `null` = off. */
 export type NotifySettings = {
 	/**  「等待作答通知」 (0 = at once). */
 	waitingMinutes: number | null,

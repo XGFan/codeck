@@ -73,9 +73,9 @@ macro_rules! for_each_method {
             /// The 「已完成」 Sessions now (a reloaded window, a client that just connected; later ones come as
             /// `AttentionEvent`).
             remote fn attention_done() -> Vec<String>;
-            /// 「设置 › 通用」 的通知 and how the last push to the iPhone went.
+            /// 「设置 › 通知」 and how the last push to the iPhone went.
             local fn notify_settings() -> $crate::types::NotifyInfo;
-            /// Saves 「设置 › 通用」 的通知; returns what was saved.
+            /// Saves 「设置 › 通知」; returns what was saved.
             local fn set_notify_settings(settings: $crate::types::NotifySettings) -> $crate::types::NotifyInfo;
             /// Pushes a test notification to Bark with these values (not saved).
             local fn test_bark(server: String, device_key: String) -> ();

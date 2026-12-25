@@ -79,7 +79,7 @@ pub struct PushError {
     pub at: f64,
 }
 
-/// 「设置 › 通用」 的通知 and how the last push went.
+/// 「设置 › 通知」 and how the last push went.
 #[derive(Serialize, specta::Type, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifyInfo {

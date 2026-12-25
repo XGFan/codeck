@@ -3,22 +3,14 @@ import { format } from "date-fns";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Row, RowError, Section, Segmented, SettingsPage } from "@/components/ui/setting";
 import { api } from "@/ipc";
 import type { AnalyzerInfo, AnalyzerRecords, LaunchRule } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
 import { useConnect } from "./state/store";
 import { errorText } from "@/lib/errors";
 
-function Row({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
-  return (
-    <div data-testid={testId} className="grid grid-cols-[140px_1fr] items-baseline gap-4 py-3 text-[14px]">
-      <div className="text-secondary">{label}</div>
-      <div className="min-w-0">{children}</div>
-    </div>
-  );
-}
-
-/** Settings › ccrpc: ccrpc's path, `ccrpc doctor`, the analyzer and its records, launch rules, the log directory. Asks for `ccrpcInfo` when shown. */
+/** 「设置 › ccrpc」: ccrpc's path, `ccrpc doctor`, the analyzer and its records, launch rules, the log directory. Asks for `ccrpcInfo` when shown. */
 export function CcrpcSettings() {
   const info = useConnect((s) => s.info);
   const infoError = useConnect((s) => s.infoError);
@@ -32,13 +24,16 @@ export function CcrpcSettings() {
 
   const stopped = infoError ?? lsError;
   return (
-    <div className="divide-y divide-border">
+    <SettingsPage title="ccrpc" desc="CoDeck 经它 Connect Session：发提示词、作答审批、切换模式。">
       {stopped && (
-        <div role="alert" data-testid="set-ccrpc-error" className="flex items-center gap-3 py-3 text-[13px] text-error">
+        <div
+          role="alert"
+          data-testid="set-ccrpc-error"
+          className="flex items-center gap-3 rounded-xl bg-error-bg px-4 py-3 text-[13px] text-error"
+        >
           <span className="min-w-0 flex-1">{stopped}</span>
           <Button
             variant="outline"
-            className="h-8"
             onClick={() => {
               retry();
               void loadInfo();
@@ -48,53 +43,71 @@ export function CcrpcSettings() {
           </Button>
         </div>
       )}
-      <Row label="ccrpc" testId="set-ccrpc">
-        <code className="break-all font-mono text-[13px]">{info?.ccrpcPath ?? (infoError ? "-" : "…")}</code>
-        <div className="mt-1 text-[12px] text-secondary">
-          依次取登录 shell 环境变量 CODECK_CCRPC、~/.local/bin/ccrpc、PATH 里的 ccrpc。
-        </div>
-      </Row>
-      <Row label="ccrpc doctor" testId="set-doctor">
-        {info ? (
-          <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[13px] select-text">
-            {info.doctor.map((d) => {
-              const [, name, ...rest] = d.text.split("\t");
-              return (
-                <li
-                  key={d.text}
-                  data-level={d.level}
-                  className={cn(
-                    "flex gap-2",
-                    d.level === "fail" && "rounded bg-error-bg px-2 py-1 font-semibold text-error",
-                    d.level === "warn" && "text-live-waiting",
-                  )}
-                >
-                  <span className="w-10 shrink-0 font-mono text-[12px] uppercase">{d.level}</span>
-                  <span className="min-w-0 break-all">{[name, rest.join(" ")].filter(Boolean).join("：")}</span>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          "…"
-        )}
-      </Row>
-      <Row label="界面分析器" testId="set-analyzer">
-        {info ? <AnalyzerForm a={info.analyzer} /> : "…"}
-      </Row>
-      <Row label="分析记录" testId="set-analyzer-records">
-        <AnalyzerRecordsList />
-      </Row>
-      <Row label="新开的 Pane" testId="set-hide-new-panes">
-        {info ? <HideNewPanes saved={info.hideNewPanes} /> : "…"}
-      </Row>
-      <Row label="启动参数" testId="set-launch-rules">
-        {info ? <LaunchRulesForm saved={info.launchRules} /> : "…"}
-      </Row>
-      <Row label="日志目录" testId="set-ccrpc-logs">
-        <code className="break-all font-mono text-[13px]">{info?.logRoot ?? "…"}</code>
-      </Row>
-    </div>
+      <Section title="新建与 Resume 的 Session">
+        <HideNewPanes saved={info?.hideNewPanes ?? null} />
+        <Row
+          label="启动参数"
+          testId="set-launch-rules"
+          hint={LAUNCH_HINT}
+          below={info ? <LaunchRulesForm saved={info.launchRules} /> : "…"}
+        />
+      </Section>
+      <Section title="界面分析器">
+        <Row
+          label="接口与 Key"
+          testId="set-analyzer"
+          hint={ANALYZER_HINT}
+          below={info ? <AnalyzerForm a={info.analyzer} /> : "…"}
+        />
+        <Row label="分析记录" testId="set-analyzer-records" below={<AnalyzerRecordsList />} />
+      </Section>
+      <Section title="程序">
+        <Row
+          label="路径"
+          testId="set-ccrpc"
+          hint={
+            <>
+              <code className="font-mono break-all text-text">{info?.ccrpcPath ?? (infoError ? "-" : "…")}</code>
+              <div>依次取登录 shell 环境变量 CODECK_CCRPC、~/.local/bin/ccrpc、PATH 里的 ccrpc。</div>
+            </>
+          }
+        />
+        <Row
+          label="ccrpc doctor"
+          testId="set-doctor"
+          below={
+            info ? (
+              <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[13px] select-text">
+                {info.doctor.map((d) => {
+                  const [, name, ...rest] = d.text.split("\t");
+                  return (
+                    <li
+                      key={d.text}
+                      data-level={d.level}
+                      className={cn(
+                        "flex gap-2",
+                        d.level === "fail" && "rounded bg-error-bg px-2 py-1 font-semibold text-error",
+                        d.level === "warn" && "text-live-waiting",
+                      )}
+                    >
+                      <span className="w-10 shrink-0 font-mono text-[12px] uppercase">{d.level}</span>
+                      <span className="min-w-0 break-all">{[name, rest.join(" ")].filter(Boolean).join("：")}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              "…"
+            )
+          }
+        />
+        <Row
+          label="日志目录"
+          testId="set-ccrpc-logs"
+          hint={<code className="font-mono break-all">{info?.logRoot ?? "…"}</code>}
+        />
+      </Section>
+    </SettingsPage>
   );
 }
 
@@ -127,7 +140,7 @@ function AnalyzerRecordsList() {
   if (error) return <div className="text-[13px] text-error select-text">{error}</div>;
   if (!data) return "…";
   return (
-    <div className="flex flex-col gap-2 text-[13px]">
+    <div className="flex flex-col gap-2">
       {data.records.length === 0 ? (
         <div className="text-secondary">还没有分析记录</div>
       ) : (
@@ -148,13 +161,7 @@ function AnalyzerRecordsList() {
         </ul>
       )}
       <div className="flex items-center gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          className="h-8"
-          onClick={() => void open()}
-          data-testid="analyzer-records-open"
-        >
+        <Button type="button" variant="outline" onClick={() => void open()} data-testid="analyzer-records-open">
           打开记录目录
         </Button>
         <code className="min-w-0 break-all font-mono text-[12px] text-secondary">{data.dir}</code>
@@ -172,6 +179,9 @@ function AnalyzerRecordsList() {
 // ccrpc's own defaults (crates/ccrpc/src/analyze.rs), shown when neither the settings nor the login shell set one.
 const DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic";
 const DEFAULT_MODEL = "deepseek-flash";
+
+const ANALYZER_HINT =
+  "Anthropic Messages 协议（POST Endpoint/v1/messages），留空的项用登录 shell 的 CCRPC_ANALYZER_* 或 ccrpc 的默认值。Key 存在本机设置文件，仅本人可读。「测试」用框里的值（Key 留空用已有的）让分析器识别一个内置对话框，不保存。";
 
 /**
  * The analyzer ccrpc hands unrecognized dialogs to: key, endpoint and model saved here go over the login shell's
@@ -226,7 +236,7 @@ function AnalyzerForm({ a }: { a: AnalyzerInfo }) {
   const field = "grid grid-cols-[72px_1fr] items-center gap-2";
   return (
     <form
-      className="flex flex-col gap-2 text-[13px]"
+      className="flex flex-col gap-2"
       onSubmit={(e) => {
         e.preventDefault();
         void submit(key.trim() ? key : null);
@@ -268,13 +278,12 @@ function AnalyzerForm({ a }: { a: AnalyzerInfo }) {
         />
       </label>
       <div className="flex items-center gap-2">
-        <Button type="submit" className="h-8" disabled={busy !== null} data-testid="analyzer-save">
+        <Button type="submit" disabled={busy !== null} data-testid="analyzer-save">
           保存
         </Button>
         <Button
           type="button"
           variant="outline"
-          className="h-8"
           disabled={busy !== null || noKey}
           title={noKey ? "没有 API Key" : undefined}
           onClick={() => void test()}
@@ -286,7 +295,6 @@ function AnalyzerForm({ a }: { a: AnalyzerInfo }) {
           <Button
             type="button"
             variant="outline"
-            className="h-8"
             disabled={busy !== null}
             onClick={() => void submit("")}
             data-testid="analyzer-clear-key"
@@ -300,22 +308,22 @@ function AnalyzerForm({ a }: { a: AnalyzerInfo }) {
           </span>
         )}
       </div>
-      <div className="text-[12px] text-secondary">
-        Anthropic Messages 协议（POST Endpoint/v1/messages），留空的项用登录 shell 的 CCRPC_ANALYZER_* 或 ccrpc
-        的默认值。Key 存在本机设置文件，仅本人可读。「测试」用框里的值（Key
-        留空用已有的）让分析器识别一个内置对话框，不保存。
-      </div>
     </form>
   );
 }
 
+const PANES: { value: "show" | "hide"; label: string }[] = [
+  { value: "show", label: "显示" },
+  { value: "hide", label: "隐藏" },
+];
+
 /** 「新开的 Pane」: show or hide the Panes of Sessions CoDeck starts (new and Resume) on the ToH Mac Client; saved at once. */
-function HideNewPanes({ saved }: { saved: boolean }) {
+function HideNewPanes({ saved }: { saved: boolean | null }) {
   const save = useConnect((s) => s.saveHideNewPanes);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const choose = async (hide: boolean) => {
-    if (hide === saved || busy) return;
+    if (hide === saved) return;
     setBusy(true);
     setError(null);
     try {
@@ -325,40 +333,27 @@ function HideNewPanes({ saved }: { saved: boolean }) {
     }
     setBusy(false);
   };
-  const opt = (hide: boolean, label: string) => (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={saved === hide}
-      disabled={busy}
-      data-testid={hide ? "hide-new-panes-hide" : "hide-new-panes-show"}
-      onClick={() => void choose(hide)}
-      className={cn(
-        "h-7 rounded-md px-3 text-[13px]",
-        saved === hide ? "bg-selection font-semibold text-text" : "text-secondary hover:bg-selection/60",
-      )}
-    >
-      {label}
-    </button>
-  );
   return (
-    <div className="flex flex-col gap-2 text-[13px]">
-      <div
-        role="radiogroup"
-        aria-label="新开的 Pane"
-        className="flex w-fit gap-1 rounded-lg border border-border p-0.5"
-      >
-        {opt(false, "显示")}
-        {opt(true, "隐藏")}
-      </div>
-      {error && <span className="text-[12px] text-error select-text">{error}</span>}
-      <div className="text-[12px] text-secondary">
-        新建与 Resume 的 Session 在 clay 里新开一个 Pane。选「隐藏」时它收进 ToH Mac 的隐藏窗口，iOS 与 web
-        照常显示；之后可在标题栏切换。
-      </div>
-    </div>
+    <Row
+      label="新开的 Pane"
+      testId="set-hide-new-panes"
+      hint="新建与 Resume 的 Session 在 clay 里新开一个 Pane。选「隐藏」时它收进 ToH Mac 的隐藏窗口，iOS 与 web 照常显示；之后可在标题栏切换。"
+      below={error && <RowError>{error}</RowError>}
+    >
+      <Segmented
+        label="新开的 Pane"
+        value={saved == null ? "" : saved ? "hide" : "show"}
+        options={PANES}
+        onChange={(v) => void choose(v === "hide")}
+        disabled={busy || saved == null}
+        testId="hide-new-panes"
+      />
+    </Row>
   );
 }
+
+const LAUNCH_HINT =
+  "在目录或其子目录里新建 Session 时，把参数追加给 claude；多个目录都包含它时用最深的那个。参数按 shell 规则拆分，~ 与 $VAR 按登录 shell 的环境展开（单引号里的不展开）；参数为空的目录保存时去掉。";
 
 /**
  * Extra claude arguments by directory for 「新建 Session」 (like a shell wrapper adding `--add-dir` by working
@@ -390,7 +385,7 @@ function LaunchRulesForm({ saved }: { saved: LaunchRule[] }) {
   };
   useEffect(() => setRules(saved), [saved]);
   return (
-    <div className="flex flex-col gap-2 text-[13px]">
+    <div className="flex flex-col gap-2">
       {rules.map((r, i) => (
         <div
           key={r.dir}
@@ -410,7 +405,7 @@ function LaunchRulesForm({ saved }: { saved: LaunchRule[] }) {
           <Button
             type="button"
             variant="ghost"
-            className="size-8 p-0"
+            className="size-7 p-0"
             title="删除"
             aria-label={`删除 ${r.dir}`}
             onClick={() => setRules((rs) => rs.filter((_, j) => j !== i))}
@@ -424,20 +419,13 @@ function LaunchRulesForm({ saved }: { saved: LaunchRule[] }) {
         <Button
           type="button"
           variant="outline"
-          className="h-8"
           disabled={busy}
           onClick={() => void add()}
           data-testid="launch-rule-add"
         >
           添加目录…
         </Button>
-        <Button
-          type="button"
-          className="h-8"
-          disabled={busy}
-          onClick={() => void submit()}
-          data-testid="launch-rules-save"
-        >
+        <Button type="button" disabled={busy} onClick={() => void submit()} data-testid="launch-rules-save">
           保存
         </Button>
         {result && (
@@ -445,10 +433,6 @@ function LaunchRulesForm({ saved }: { saved: LaunchRule[] }) {
             {result.text}
           </span>
         )}
-      </div>
-      <div className="text-[12px] text-secondary">
-        在目录或其子目录里新建 Session 时，把参数追加给 claude；多个目录都包含它时用最深的那个。参数按 shell 规则拆分，~
-        与 $VAR 按登录 shell 的环境展开（单引号里的不展开）；参数为空的目录保存时去掉。
       </div>
     </div>
   );

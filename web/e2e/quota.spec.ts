@@ -329,8 +329,8 @@ test("关闭「自动刷新额度」后不轮询，点开额度时读一次", as
 
   await page.getByTestId("settings-button").click();
   await page.getByRole("tab", { name: "通用" }).click();
-  await expect(page.getByTestId("quota-refresh-true")).toHaveAttribute("aria-checked", "true");
-  await page.getByTestId("quota-refresh-false").click();
+  await expect(page.getByTestId("quota-auto-refresh")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("quota-auto-refresh").click();
   await page.keyboard.press("Escape");
 
   // 有 Session 在工作，推进 12 分钟也不读。
@@ -349,7 +349,7 @@ test("关闭「自动刷新额度」后不轮询，点开额度时读一次", as
   await page.clock.runFor(100);
   await page.getByTestId("settings-button").click();
   await page.getByRole("tab", { name: "通用" }).click();
-  await expect(page.getByTestId("quota-refresh-false")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("quota-auto-refresh")).toHaveAttribute("aria-checked", "false");
 });
 
 test("开着自动刷新但没有 Session 在工作，或关掉自动刷新时，网络恢复不读额度", async ({ page }) => {
@@ -376,7 +376,7 @@ test("开着自动刷新但没有 Session 在工作，或关掉自动刷新时�
   // 关掉自动刷新：有 Session 在工作，网络恢复也不读。
   await page.getByTestId("settings-button").click();
   await page.getByRole("tab", { name: "通用" }).click();
-  await page.getByTestId("quota-refresh-false").click();
+  await page.getByTestId("quota-auto-refresh").click();
   await page.keyboard.press("Escape");
   await setRich(page, "busy");
   await page.clock.runFor(1500);

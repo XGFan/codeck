@@ -1,8 +1,5 @@
-import { X } from "lucide-react";
-import { Dialog as DialogPrimitive } from "radix-ui";
 import { useMemo, useState } from "react";
 import type { Drill, Stats } from "@/ipc/bindings";
-import { Dialog, PanelDialogContent } from "@/components/ui/dialog";
 import { QuotaStrip, useCycleRule, useMinuteNow, usePlanUsage } from "@/features/quota";
 import { useStats } from "@/queries";
 import { useUi } from "@/state/ui";
@@ -46,25 +43,8 @@ function Empty({ text = "所选范围内没有数据" }: { text?: string }) {
   return <div className="flex min-h-16 flex-1 items-center justify-center text-[12px] text-secondary">{text}</div>;
 }
 
-/** Stats as a large dialog over the window; a click outside or Esc closes it. */
-export function StatsDialog() {
-  const open = useUi((s) => s.statsOpen);
-  const setOpen = useUi((s) => s.setStatsOpen);
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <PanelDialogContent
-        overlayTestId="stats-overlay"
-        aria-describedby={undefined}
-        onOpenAutoFocus={(e) => e.preventDefault()}
-        className="top-1/2 h-[min(720px,calc(100vh-64px))] w-[min(1180px,calc(100vw-64px))] -translate-y-1/2 outline-none"
-      >
-        <StatsPanel />
-      </PanelDialogContent>
-    </Dialog>
-  );
-}
-
-function StatsPanel() {
+/** 「设置 › 统计」. */
+export function StatsPage() {
   const dark = useDark();
   const theme = themes[dark ? "dark" : "light"];
   const [range, setRange] = useState<RangeSel>(DEFAULT_RANGE);
@@ -139,7 +119,7 @@ function StatsPanel() {
     ui.setProjectIds([]);
     ui.setStatsDrill(d, timeRange);
     ui.selectSession(null);
-    ui.setStatsOpen(false);
+    ui.setPage(null);
   };
 
   const selectDay = (day: string) => {
@@ -155,7 +135,7 @@ function StatsPanel() {
     ui.setProjectIds([]);
     ui.setStatsDrill(null);
     ui.selectSession(id);
-    ui.setStatsOpen(false);
+    ui.setPage(null);
   };
 
   const changeDayCompare = (next: DayCompare) => {
@@ -173,86 +153,80 @@ function StatsPanel() {
     <div
       data-testid="stats"
       data-placeholder={isPlaceholderData ? "true" : undefined}
-      className="@container flex h-full min-w-0 flex-col bg-list"
+      className="@container flex h-full min-w-0 flex-col"
     >
       {/* The header stays put; only the content below scrolls. */}
-      <header className="flex shrink-0 flex-col border-b border-border px-6">
-        <div className="flex min-h-[52px] flex-wrap items-center gap-3">
-          <DialogPrimitive.Title asChild>
-            <h1 className="m-0 shrink-0 text-[16px] font-semibold">统计</h1>
-          </DialogPrimitive.Title>
+      <header className="shrink-0 px-8 pt-[52px] pb-4">
+        <div className="mx-auto flex w-full max-w-[1180px] flex-wrap items-center gap-3">
+          <h1 className="m-0 shrink-0 text-[20px] leading-tight font-semibold">统计</h1>
           <RangePicker sel={range} now={now} rule={rule} onChange={setRange} />
           <span data-testid="cycle-span" className="min-w-0 flex-1 truncate text-[12px] text-secondary">
             {resolved.detail}
           </span>
-          <DialogPrimitive.Close
-            aria-label="关闭统计"
-            className="-mr-2 flex size-7 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring"
-          >
-            <X size={16} strokeWidth={1.6} aria-hidden />
-          </DialogPrimitive.Close>
         </div>
       </header>
 
-      <div data-testid="stats-scroll" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 pt-4 pb-6">
-        <QuotaStrip now={now} />
-        {isPending && <Empty text="加载中…" />}
-        {isError && <Empty text="统计加载失败" />}
-        {empty && <Empty />}
+      <div data-testid="stats-scroll" className="min-h-0 flex-1 overflow-y-auto px-8 pb-10">
+        <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-3">
+          <QuotaStrip now={now} />
+          {isPending && <Empty text="加载中…" />}
+          {isError && <Empty text="统计加载失败" />}
+          {empty && <Empty />}
 
-        {shown && !empty && (
-          <div className="grid grid-cols-1 items-start gap-3 @3xl:grid-cols-2">
-            <UsagePanel
-              stats={shown.stats}
-              isDay={shownDay}
-              prev7Stats={shown.prev7}
-              timeRange={shown.resolved.timeRange}
-              startMs={shown.resolved.startMs}
-              endMs={shown.resolved.endMs}
-              now={now}
-              theme={theme}
-              onDrill={drill}
-              onSelectDay={selectDay}
-            />
-            <div className="flex min-w-0 flex-col gap-3">
-              {shownDay && shown.resolved.startMs != null && shown.resolved.endMs != null ? (
-                <DaySessionsPanel
-                  sessions={shown.stats.sessions}
-                  dayStartMs={shown.resolved.startMs}
-                  dayEndMs={shown.resolved.endMs}
-                  onOpenSession={openSession}
-                />
-              ) : (
-                <FrequencyPanel
-                  stats={shown.stats}
-                  timeRange={shown.resolved.timeRange}
-                  startMs={shown.resolved.startMs}
-                  endMs={shown.resolved.endMs}
-                  now={now}
-                  theme={theme}
-                  onSelectDay={selectDay}
-                />
-              )}
-              {shownTrend && shown.resolved.startMs != null && shown.resolved.endMs != null && (
-                <TrendPanel
-                  sel={shown.range}
-                  stats={shown.stats}
-                  prevStats={shown.prev?.stats}
-                  rangeStartMs={shown.resolved.startMs}
-                  rangeEndMs={shown.resolved.endMs}
-                  prevStartMs={shown.prev?.startMs ?? null}
-                  prevEndMs={shown.prev?.endMs ?? null}
-                  now={now}
-                  planState={planState}
-                  isPlaceholderData={isPlaceholderData}
-                  theme={theme}
-                  dayCompare={shown.dayCompare}
-                  onDayCompareChange={shownDay ? changeDayCompare : undefined}
-                />
-              )}
+          {shown && !empty && (
+            <div className="grid grid-cols-1 items-start gap-3 @3xl:grid-cols-2">
+              <UsagePanel
+                stats={shown.stats}
+                isDay={shownDay}
+                prev7Stats={shown.prev7}
+                timeRange={shown.resolved.timeRange}
+                startMs={shown.resolved.startMs}
+                endMs={shown.resolved.endMs}
+                now={now}
+                theme={theme}
+                onDrill={drill}
+                onSelectDay={selectDay}
+              />
+              <div className="flex min-w-0 flex-col gap-3">
+                {shownDay && shown.resolved.startMs != null && shown.resolved.endMs != null ? (
+                  <DaySessionsPanel
+                    sessions={shown.stats.sessions}
+                    dayStartMs={shown.resolved.startMs}
+                    dayEndMs={shown.resolved.endMs}
+                    onOpenSession={openSession}
+                  />
+                ) : (
+                  <FrequencyPanel
+                    stats={shown.stats}
+                    timeRange={shown.resolved.timeRange}
+                    startMs={shown.resolved.startMs}
+                    endMs={shown.resolved.endMs}
+                    now={now}
+                    theme={theme}
+                    onSelectDay={selectDay}
+                  />
+                )}
+                {shownTrend && shown.resolved.startMs != null && shown.resolved.endMs != null && (
+                  <TrendPanel
+                    sel={shown.range}
+                    stats={shown.stats}
+                    prevStats={shown.prev?.stats}
+                    rangeStartMs={shown.resolved.startMs}
+                    rangeEndMs={shown.resolved.endMs}
+                    prevStartMs={shown.prev?.startMs ?? null}
+                    prevEndMs={shown.prev?.endMs ?? null}
+                    now={now}
+                    planState={planState}
+                    isPlaceholderData={isPlaceholderData}
+                    theme={theme}
+                    dayCompare={shown.dayCompare}
+                    onDayCompareChange={shownDay ? changeDayCompare : undefined}
+                  />
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

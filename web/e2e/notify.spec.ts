@@ -71,6 +71,7 @@ test("点通知打开它说的 Session", async ({ page }) => {
 test("通知的时长存在 Host 的设置里，补推默认 5 分钟", async ({ page }) => {
   await openApp(page);
   await page.keyboard.press("Meta+,");
+  await page.getByRole("tab", { name: "通知" }).click();
   await expect(page.getByTestId("notify-waiting-3")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("notify-escalate-5")).toHaveAttribute("aria-checked", "true");
   await page.getByTestId("notify-waiting-off").click();
@@ -90,6 +91,7 @@ test("Bark：测试推送用框里的值，保存后推送；最近一次失败�
     (window.__cvCcrpc as unknown as Probe).lastPushError = { message: "Bark 返回 400：bad key", at: Date.now() };
   });
   await page.keyboard.press("Meta+,");
+  await page.getByRole("tab", { name: "通知" }).click();
   await expect(page.getByTestId("bark-server")).toHaveValue("https://api.day.app");
   await expect(page.getByTestId("bark-test")).toBeDisabled();
   await expect(page.getByTestId("bark-last-error")).toContainText("最近一次推送失败：Bark 返回 400：bad key");
@@ -161,8 +163,8 @@ test("设置里的缓存保活：默认 40 分钟，可关闭", async ({ page })
 test("设置里的断线自动继续：默认开启，可关闭", async ({ page }) => {
   await openApp(page);
   await page.keyboard.press("Meta+,");
-  await expect(page.getByTestId("auto-continue-on")).toHaveAttribute("aria-checked", "true");
-  await page.getByTestId("auto-continue-off").click();
-  await expect(page.getByTestId("auto-continue-off")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("auto-continue")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("auto-continue").click();
+  await expect(page.getByTestId("auto-continue")).toHaveAttribute("aria-checked", "false");
   expect(await probe(page, (p) => p.autoContinue)).toBe(false);
 });

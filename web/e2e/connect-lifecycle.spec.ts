@@ -149,8 +149,8 @@ test("自动 Connect：打开可 Connect 的 Session 就连上，Disconnect 后�
   // Off in Settings › 通用, and remembered.
   await page.getByTestId("settings-button").click();
   await page.getByRole("tab", { name: "通用" }).click();
-  await expect(page.getByTestId("auto-connect-true")).toHaveAttribute("aria-checked", "true");
-  await page.getByTestId("auto-connect-false").click();
+  await expect(page.getByTestId("auto-connect")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("auto-connect").click();
   await page.keyboard.press("Escape");
   await open(page, TURNS);
   await page.clock.runFor(800);
@@ -159,7 +159,7 @@ test("自动 Connect：打开可 Connect 的 Session 就连上，Disconnect 后�
   await page.reload();
   await page.getByTestId("settings-button").click();
   await page.getByRole("tab", { name: "通用" }).click();
-  await expect(page.getByTestId("auto-connect-false")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("auto-connect")).toHaveAttribute("aria-checked", "false");
 });
 
 test("后台任务随 tasks 事件更新", async ({ page }) => {

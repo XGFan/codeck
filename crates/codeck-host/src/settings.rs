@@ -27,7 +27,7 @@ pub struct Settings {
     /// opens that dialog by itself).
     #[serde(default)]
     pub sidebar_projects: Option<Vec<SidebarProject>>,
-    /// 「设置 › 通用 › 局域网访问」: the app serves its `remote` methods on the LAN (ADR-0012).
+    /// 「设置 › iPhone › 局域网访问」: the app serves its `remote` methods on the LAN (ADR-0012).
     #[serde(default)]
     pub lan_access: bool,
     /// 「设置 › 通用 › 缓存保活」: how many minutes an idle Live Session's prompt cache goes unused before the Host
@@ -37,7 +37,7 @@ pub struct Settings {
     /// 「设置 › 通用 › 断线自动继续」: a turn cut off mid-response is continued once (`connect`); `None` = on.
     #[serde(default)]
     pub auto_continue: Option<bool>,
-    /// 「设置 › 通用」 的通知（`attention`，ADR-0019）.
+    /// 「设置 › 通知」（`attention`，ADR-0019）.
     #[serde(default)]
     pub notify: NotifyFile,
 }
@@ -118,7 +118,7 @@ pub struct BarkFile {
     pub device_key: Option<String>,
 }
 
-/// 「设置 › 通用」 的通知 as the window reads and saves them: each delay in minutes, `null` = off.
+/// 「设置 › 通知」 as the window reads and saves them: each delay in minutes, `null` = off.
 #[derive(Serialize, Deserialize, specta::Type, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifySettings {

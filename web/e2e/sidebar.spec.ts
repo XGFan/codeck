@@ -94,7 +94,7 @@ test("三块的标题、Live 点、组头箭头、Recent 行的标题左边对�
   });
 });
 
-test("组可收起，重启后保持；收起时显示最后时间与 Live 点", async ({ page }) => {
+test("组可收起，重启后保持；收起时显示 Live 点", async ({ page }) => {
   await page.goto("/");
   const lumen = group(page, LUMEN);
   await lumen.getByRole("button", { name: /lumen-api/ }).click();

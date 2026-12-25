@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openApp } from "./helpers";
+import { connectTo, disableAutoConnect, RICH } from "./connect-helpers";
+import { openApp, scrollBy } from "./helpers";
 
 const theme = (page: Page) => page.evaluate(() => document.documentElement.dataset.theme);
 const ground = (page: Page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -15,35 +16,35 @@ async function pickTheme(page: Page, value: "auto" | "light" | "dark") {
 type Lan = { enabled: boolean; addresses: string[]; error: string | null };
 const setLan = (page: Page, lan: Lan) => page.evaluate((lan) => void (window.__cvCcrpc!.lan = lan), lan);
 
-async function openGeneral(page: Page) {
+async function openIphone(page: Page) {
   await page.goto("/");
   await page.getByTestId("settings-button").click();
-  await page.getByRole("tab", { name: "通用" }).click();
+  await page.getByRole("tab", { name: "iPhone" }).click();
   await expect(page.getByTestId("set-lan-access")).toBeVisible();
 }
 
 test("局域网访问：默认关闭，打开后显示地址，再关闭；切换失败写原因", async ({ page }) => {
-  await openGeneral(page);
+  await openIphone(page);
   const addresses = page.getByTestId("lan-addresses");
-  await expect(page.getByTestId("lan-access-false")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("lan-access")).toHaveAttribute("aria-checked", "false");
   await expect(page.getByTestId("set-lan-access")).toContainText(
     "开启后，配对过的设备可以经局域网连接这台 Mac 并操作 Session；关闭窗口不退出应用。",
   );
   await expect(addresses).toHaveCount(0);
 
-  await page.getByTestId("lan-access-true").click();
-  await expect(page.getByTestId("lan-access-true")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("lan-access").click();
+  await expect(page.getByTestId("lan-access")).toHaveAttribute("aria-checked", "true");
   await expect(addresses).toHaveText("地址：192.168.2.50:38471");
 
-  await page.getByTestId("lan-access-false").click();
-  await expect(page.getByTestId("lan-access-false")).toHaveAttribute("aria-checked", "true");
+  await page.getByTestId("lan-access").click();
+  await expect(page.getByTestId("lan-access")).toHaveAttribute("aria-checked", "false");
   await expect(addresses).toHaveCount(0);
 
   await page.evaluate(() => void (window.__cvCcrpc!.lanFails = "写入设置失败"));
-  await page.getByTestId("lan-access-true").click();
+  await page.getByTestId("lan-access").click();
   await expect(page.getByTestId("lan-toggle-error")).toHaveText("写入设置失败");
-  await expect(page.getByTestId("lan-access-false")).toHaveAttribute("aria-checked", "true");
-  await page.getByTestId("lan-access-true").click();
+  await expect(page.getByTestId("lan-access")).toHaveAttribute("aria-checked", "false");
+  await page.getByTestId("lan-access").click();
   await expect(page.getByTestId("lan-toggle-error")).toHaveCount(0);
   await expect(addresses).toHaveText("地址：192.168.2.50:38471");
 });
@@ -55,12 +56,12 @@ test("局域网访问：端口被占用时写明原因，之后的状态每 5 �
     addresses: [],
     error: "192.168.2.50:38471 已被占用",
   } as Lan);
-  await openGeneral(page);
-  await expect(page.getByTestId("lan-access-true")).toHaveAttribute("aria-checked", "true");
+  await openIphone(page);
+  await expect(page.getByTestId("lan-access")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("lan-error")).toHaveText("192.168.2.50:38471 已被占用");
   await expect(page.getByTestId("lan-addresses")).toHaveCount(0);
 
-  // The port was freed: picked up by the refresh, with the dialog left open.
+  // The port was freed: picked up by the refresh, with the page left open.
   await setLan(page, { enabled: true, addresses: ["192.168.2.50:38471", "10.0.0.8:38471"], error: null });
   await page.clock.fastForward(5000);
   await expect(page.getByTestId("lan-addresses")).toHaveText("地址：192.168.2.50:38471、10.0.0.8:38471");
@@ -72,11 +73,11 @@ test("局域网访问：端口被占用时写明原因，之后的状态每 5 �
 });
 
 test("局域网配对：扫码弹层显示二维码与倒计时，兑换后提示已配对并自动关闭、列表出现设备", async ({ page }) => {
-  await openGeneral(page);
+  await openIphone(page);
   await expect(page.getByTestId("lan-pair-button")).toHaveCount(0);
   await expect(page.getByTestId("lan-devices")).toHaveCount(0);
 
-  await page.getByTestId("lan-access-true").click();
+  await page.getByTestId("lan-access").click();
   await expect(page.getByTestId("lan-pair-button")).toBeVisible();
 
   await page.getByTestId("lan-pair-button").click();
@@ -109,8 +110,8 @@ test("局域网配对：扫码弹层显示二维码与倒计时，兑换后提�
 });
 
 test("局域网配对：兑换事件早于 lanPairStart 回包到达仍显示已配对", async ({ page }) => {
-  await openGeneral(page);
-  await page.getByTestId("lan-access-true").click();
+  await openIphone(page);
+  await page.getByTestId("lan-access").click();
   await expect(page.getByTestId("lan-pair-button")).toBeVisible();
 
   await page.evaluate(() => void (window.__cvCcrpc!.lanPairEarlyRedeem = "早到的 iPhone"));
@@ -128,8 +129,8 @@ test("局域网配对：兑换事件早于 lanPairStart 回包到达仍显示已
 });
 
 test("局域网配对：关闭弹层取消当前报价；过期后显示已过期并可重新生成", async ({ page }) => {
-  await openGeneral(page);
-  await page.getByTestId("lan-access-true").click();
+  await openIphone(page);
+  await page.getByTestId("lan-access").click();
   await page.getByTestId("lan-pair-button").click();
 
   const modal = page.getByTestId("lan-pair-dialog");
@@ -181,8 +182,8 @@ test("局域网已配对设备：开关关着也列出已有设备，移除需�
       { id: "dev000000002", name: "备用 iPhone", pairedAt: now - 24 * 3_600_000, lastSeenAt: null },
     ],
   );
-  await openGeneral(page);
-  await expect(page.getByTestId("lan-access-false")).toHaveAttribute("aria-checked", "true");
+  await openIphone(page);
+  await expect(page.getByTestId("lan-access")).toHaveAttribute("aria-checked", "false");
   await expect(page.getByTestId("lan-pair-button")).toHaveCount(0);
 
   const rows = page.getByTestId("lan-device-row");
@@ -212,7 +213,7 @@ test("局域网已配对设备：首次读取延迟返回旧列表期间收到�
     },
     [{ id: "dev000000001", name: "旧 iPhone", pairedAt: now - 3_600_000, lastSeenAt: null }],
   );
-  await openGeneral(page);
+  await openIphone(page);
 
   // Wait until both the mount fetch and post-subscribe refresh are held with the stale snapshot,
   // while TanStack Query still has no cached data.
@@ -252,7 +253,7 @@ test("局域网已配对设备：订阅建立前漏掉的事件在订阅完成�
     },
     [{ id: "dev000000001", name: "旧 iPhone", pairedAt: now - 3_600_000, lastSeenAt: null }],
   );
-  await openGeneral(page);
+  await openIphone(page);
 
   const rows = page.getByTestId("lan-device-row");
   await expect(rows).toHaveCount(1);
@@ -277,8 +278,8 @@ test("局域网已配对设备：订阅建立前漏掉的事件在订阅完成�
 });
 
 test("局域网配对：订阅失败后重新生成先重连订阅，持续失败显示原因，恢复后可完成配对", async ({ page }) => {
-  await openGeneral(page);
-  await page.getByTestId("lan-access-true").click();
+  await openIphone(page);
+  await page.getByTestId("lan-access").click();
   await expect(page.getByTestId("lan-pair-button")).toBeVisible();
 
   await page.evaluate(() => void (window.__cvCcrpc!.lanSubscribeFails = "订阅设备事件失败"));
@@ -334,27 +335,27 @@ test("界面主题：自动跟随系统，浅色 / 暗色固定，选择会被�
 test("⌘, 打开设置，格式兼容性渲染 mock 计数", async ({ page }) => {
   await openApp(page);
   await page.keyboard.press("Meta+,");
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByTestId("set-version")).toContainText("0.1.0");
+  const settings = page.getByTestId("settings");
+  await expect(settings).toBeVisible();
+  await expect(settings.getByTestId("set-version")).toContainText("0.1.0");
 
-  await dialog.getByRole("tab", { name: "格式兼容性" }).click();
-  await expect(dialog.getByTestId("diag-card-failed")).toContainText("3 行");
-  await expect(dialog.getByTestId("diag-card-tools")).toContainText("1 个");
-  await expect(dialog.getByTestId("diag-entry-types")).toContainText("frame-link");
-  await expect(dialog.getByTestId("diag-tools")).toContainText("ScheduleWakeup");
+  await settings.getByRole("tab", { name: "格式兼容性" }).click();
+  await expect(settings.getByTestId("diag-card-failed")).toContainText("3 行");
+  await expect(settings.getByTestId("diag-card-tools")).toContainText("1 个");
+  await expect(settings.getByTestId("diag-entry-types")).toContainText("frame-link");
+  await expect(settings.getByTestId("diag-tools")).toContainText("ScheduleWakeup");
   // A user message with a structure mark this version does not recognize.
-  await expect(dialog.getByTestId("diag-messages")).toContainText("<handoff-message>");
+  await expect(settings.getByTestId("diag-messages")).toContainText("<handoff-message>");
   // Each card counts the tables of its own kind: entry / block / subtype for types, messages apart.
-  await expect(dialog.getByTestId("diag-card-types")).toContainText("3 种");
-  await expect(dialog.getByTestId("diag-card-messages")).toContainText("1 种");
-  await expect(dialog.getByTestId("diag-version-row").locator("code")).toHaveText(["2.1.91", "2.1.88"]);
-  await expect(dialog.getByTestId("diag-failures")).toContainText("5e1c0b7a-0006");
-  await expect(dialog.getByTestId("diag-integrity")).toContainText("2");
+  await expect(settings.getByTestId("diag-card-types")).toContainText("3 种");
+  await expect(settings.getByTestId("diag-card-messages")).toContainText("1 种");
+  await expect(settings.getByTestId("diag-version-row").locator("code")).toHaveText(["2.1.91", "2.1.88"]);
+  await expect(settings.getByTestId("diag-failures")).toContainText("5e1c0b7a-0006");
+  await expect(settings.getByTestId("diag-integrity")).toContainText("2");
   await page.screenshot({ path: process.env.SHOT ?? test.info().outputPath("diagnostics.png") });
 
   await page.keyboard.press("Escape");
-  await expect(dialog).toHaveCount(0);
+  await expect(settings).toHaveCount(0);
 });
 
 test("更改数据目录调用 API 并更新显示，恢复默认；应用后清空已选 Session", async ({ page }) => {
@@ -362,24 +363,57 @@ test("更改数据目录调用 API 并更新显示，恢复默认；应用后清
   await page.locator("[data-testid=session-row]:not([data-pending])").first().click();
   await expect(page.getByTestId("transcript")).toBeVisible();
   await page.keyboard.press("Meta+,");
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("tab", { name: "数据" }).click();
-  await expect(dialog.getByTestId("set-root-path")).toHaveText("/Users/dev/.claude");
-  await expect(dialog.getByTestId("set-root-source")).toContainText("默认");
+  const settings = page.getByTestId("settings");
+  await settings.getByRole("tab", { name: "数据" }).click();
+  await expect(settings.getByTestId("set-root-path")).toHaveText("/Users/dev/.claude");
+  await expect(settings.getByTestId("set-root-source")).toContainText("默认");
 
-  await dialog.getByTestId("set-root-input").fill("/tmp/fixture-root");
-  await dialog.getByTestId("set-root-apply").click();
-  await expect(dialog.getByTestId("set-root-path")).toHaveText("/tmp/fixture-root");
-  await expect(dialog.getByTestId("set-root-source")).toContainText("设置");
+  await settings.getByTestId("set-root-input").fill("/tmp/fixture-root");
+  await settings.getByTestId("set-root-apply").click();
+  await expect(settings.getByTestId("set-root-path")).toHaveText("/tmp/fixture-root");
+  await expect(settings.getByTestId("set-root-source")).toContainText("设置");
 
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("transcript-empty")).toBeVisible();
   await page.keyboard.press("Meta+,");
-  await dialog.getByRole("tab", { name: "数据" }).click();
+  await settings.getByRole("tab", { name: "数据" }).click();
 
-  await dialog.getByTestId("set-root-reset").click();
-  await expect(dialog.getByTestId("set-root-source")).toContainText("默认");
+  await settings.getByTestId("set-root-reset").click();
+  await expect(settings.getByTestId("set-root-source")).toContainText("默认");
 
-  await dialog.getByTestId("set-rebuild").click();
-  await expect(dialog.getByTestId("set-index-status")).toContainText("已索引");
+  await settings.getByTestId("set-rebuild").click();
+  await expect(settings.getByTestId("set-index-status")).toContainText("已索引");
+});
+
+test("设置占满窗口，返回后对话的位置与草稿还在；从设置里按 ⌘K 直接到搜索", async ({ page }) => {
+  await disableAutoConnect(page);
+  await connectTo(page, RICH);
+  const transcript = page.getByTestId("transcript");
+  const input = page.getByTestId("connect-input");
+  await input.fill("写到一半");
+  await scrollBy(transcript, -400);
+  const top = await transcript.evaluate((e) => e.scrollTop);
+
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByTestId("settings");
+  await expect(settings.getByRole("tab", { name: "通用" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("header")).toBeHidden();
+  await expect(input).toBeHidden();
+  await settings.getByRole("tab", { name: "数据" }).click();
+  // Clicked, not reached by the keyboard: no focus ring.
+  await expect(settings.getByRole("tab", { name: "数据" })).toHaveAttribute("aria-selected", "true");
+  await expect(settings.getByRole("tab", { name: "数据" })).not.toBeFocused();
+
+  await settings.getByTestId("settings-back").click();
+  await expect(settings).toHaveCount(0);
+  await expect(input).toHaveValue("写到一半");
+  await expect(input).toBeFocused();
+  expect(await transcript.evaluate((e) => e.scrollTop)).toBe(top);
+
+  // Opened again where it was left; ⌘K leaves it for the search.
+  await page.keyboard.press("Meta+,");
+  await expect(settings.getByRole("tab", { name: "数据" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Meta+k");
+  await expect(page.getByTestId("search")).toBeVisible();
+  await expect(settings).toHaveCount(0);
 });

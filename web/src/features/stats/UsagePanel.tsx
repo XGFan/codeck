@@ -140,7 +140,7 @@ export function UsagePanel({
         )}
       </div>
 
-      <div className="flex flex-wrap items-start gap-x-9 gap-y-2">
+      <div className="flex flex-wrap items-start justify-between gap-x-5 gap-y-2">
         {figures.map((f) => {
           const active = metric === f.key;
           return (

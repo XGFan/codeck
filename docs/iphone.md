@@ -4,7 +4,7 @@ iPhone App 经局域网连到一台 **Host**，浏览和搜索它的 Session、�
 
 ## 用桌面版当 Host
 
-打开「设置 › 通用 › 局域网访问」，点「配对新设备」，用 iPhone 上的 CoDeck 扫码。
+打开「设置 › iPhone › 局域网访问」，点「配对新设备」，用 iPhone 上的 CoDeck 扫码。
 
 打开期间关窗只隐藏，⌘Q 才退出。应用不阻止系统休眠，Mac 睡着后 iPhone 连不上。
 
@@ -31,7 +31,7 @@ target/release/codeck-host pair                      # 另开一个终端运行�
 
 ## 通知
 
-1. 在 iPhone 上装 Bark，把它首页推送地址里的 key 填进「设置 › 通用 › iPhone 推送（Bark）」，点「发送测试推送」。
+1. 在 iPhone 上装 Bark，把它首页推送地址里的 key 填进「设置 › 通知 › iPhone 推送（Bark）」，点「发送测试推送」。
 2. 在 iPhone 的设置里给 Bark 打开「后台 App 刷新」，处理完的通知才会从手机上删掉。
 
 有人在用 Mac 时先发 Mac 通知，一段时间没处理再推到 iPhone。只运行 `codeck-host` 时总是推到 iPhone，在它的 `settings.json` 里写 `"notify": {"bark": {"deviceKey": "<key>"}}`。

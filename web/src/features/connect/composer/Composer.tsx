@@ -377,7 +377,7 @@ export function Composer({ c }: { c: ConnState }) {
         break;
       case "usage":
         clear();
-        useUi.getState().setStatsOpen(true);
+        useUi.getState().setPage("stats");
         break;
       case "resume":
         clear();

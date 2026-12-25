@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { SettingsPage } from "@/components/ui/setting";
 import { api } from "@/ipc";
 import type { Diagnostics, NameCount } from "@/ipc/bindings";
 import { queryKeys, useDiagnostics, useIndexStatus } from "@/queries";
@@ -112,7 +113,7 @@ function NameCountSection({ title, rows, testId }: { title: string; rows: NameCo
   );
 }
 
-/** Body of the "格式兼容性" settings tab. */
+/** 「设置 › 格式兼容性」. */
 export function DiagnosticsContent() {
   const qc = useQueryClient();
   const { data: d, error } = useDiagnostics();
@@ -144,8 +145,9 @@ export function DiagnosticsContent() {
     }
   };
 
-  if (error) return <div className="p-6 text-xs text-error select-text">诊断数据读取失败：{errorText(error)}</div>;
-  if (!d) return <div className="p-6 text-xs text-secondary">正在读取诊断数据…</div>;
+  if (error)
+    return <div className="px-8 pt-[52px] text-xs text-error select-text">诊断数据读取失败：{errorText(error)}</div>;
+  if (!d) return <div className="px-8 pt-[52px] text-xs text-secondary">正在读取诊断数据…</div>;
 
   const busy = phase === "scanning" || phase === "indexingText" || rescan.isPending;
   const flagged = d.versions
@@ -156,22 +158,20 @@ export function DiagnosticsContent() {
   const unrecognized = d.unrecognizedMessages.length;
 
   return (
-    <div data-testid="diagnostics" className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="min-w-60 flex-1">
-          <h2 className="m-0 text-[15px] font-semibold">格式兼容性</h2>
-          <div className="text-xs text-secondary">
-            {formatCount(d.filesScanned)} 个文件 · {formatCount(d.sessions)} 个 Session（空{" "}
-            {formatCount(d.emptySessions)} 个）
-          </div>
+    <SettingsPage
+      title="格式兼容性"
+      desc={`${formatCount(d.filesScanned)} 个文件 · ${formatCount(d.sessions)} 个 Session（空 ${formatCount(d.emptySessions)} 个）`}
+      action={
+        <div className="flex gap-2">
+          <Button variant="outline" disabled={busy} onClick={() => rescan.mutate()}>
+            {busy ? "正在扫描…" : "重新扫描"}
+          </Button>
+          <Button variant="outline" onClick={() => void copy("report", diagnosticsReport(d))}>
+            {copied === "report" ? "已复制" : "复制报告"}
+          </Button>
         </div>
-        <Button variant="outline" disabled={busy} onClick={() => rescan.mutate()}>
-          {busy ? "正在扫描…" : "重新扫描"}
-        </Button>
-        <Button variant="outline" onClick={() => void copy("report", diagnosticsReport(d))}>
-          {copied === "report" ? "已复制" : "复制报告"}
-        </Button>
-      </div>
+      }
+    >
       {actionError && (
         <div role="alert" className="text-xs text-error">
           {actionError}
@@ -278,6 +278,6 @@ export function DiagnosticsContent() {
           孤立 Subagent <b className="tabular-nums text-text">{formatCount(d.orphanSubagents)}</b>
         </span>
       </div>
-    </div>
+    </SettingsPage>
   );
 }
