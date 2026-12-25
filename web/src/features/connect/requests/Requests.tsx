@@ -215,7 +215,7 @@ function Shell({
 }) {
   return (
     <section
-      className="w-full shrink-0 overflow-hidden rounded-lg border border-live-waiting/60 shadow-sm"
+      className="w-full shrink-0 overflow-hidden rounded-xl border border-live-waiting/60 shadow-sm"
       data-testid={testid}
     >
       <div className="flex items-center gap-2 border-b border-border bg-list px-2.5 py-1.5 text-[12px] text-text/80">
@@ -230,7 +230,7 @@ function Shell({
         )}
         {source === "learned" && (
           <span
-            className="flex shrink-0 items-center gap-1 rounded bg-selection px-1.5 text-[11px] text-accent"
+            className="flex shrink-0 items-center gap-1 rounded bg-accent-soft px-1.5 text-[11px] text-accent"
             title="分析器学到的布局"
             data-testid="ai-badge"
           >
@@ -274,7 +274,7 @@ function OptionRow({
       data-card-answer
       className={cn(
         "group flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12px] focus-ring disabled:opacity-60",
-        primary ? "border-accent/50 bg-selection" : "border-border hover:bg-selection/60",
+        primary ? "border-accent/50 bg-accent-soft" : "border-border hover:bg-selection/60",
       )}
     >
       <span
@@ -515,7 +515,7 @@ function QuestionCard({ r, c }: { r: QuestionEvent; c: ConnState }) {
   return (
     <section
       data-testid="question-card"
-      className="flex min-h-[140px] w-full flex-col overflow-hidden rounded-lg border border-live-waiting/60 shadow-sm"
+      className="flex min-h-[140px] w-full flex-col overflow-hidden rounded-xl border border-live-waiting/60 shadow-sm"
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border bg-list px-2.5 py-1.5 text-[12px] text-text/80">
         <MessageCircleQuestionMark size={14} strokeWidth={1.6} className="text-accent" aria-hidden />

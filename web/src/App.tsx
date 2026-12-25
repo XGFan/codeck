@@ -51,6 +51,11 @@ export default function App() {
             {/* The input area floats over the foot of the transcript, as wide as it; the outline over its left margin. */}
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
               <TranscriptView />
+              {/* The transcript scrolls away under the header, without a line between them. */}
+              <div
+                aria-hidden
+                className="pointer-events-none absolute top-0 right-3 left-0 h-4 bg-gradient-to-b from-ground to-transparent"
+              />
               <ConnectPanel />
               <Outline />
             </div>

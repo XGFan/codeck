@@ -278,8 +278,8 @@ test("Recent 可收起，重启后保持", async ({ page }) => {
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByTestId("recent-row")).toHaveCount(0);
-  // Collapsed, the heading is centered in what is left: a 32px heading under the border.
-  expect(Math.round((await page.getByTestId("recent").boundingBox())!.height)).toBe(33);
+  // Collapsed, only its 32px heading is left.
+  expect(Math.round((await page.getByTestId("recent").boundingBox())!.height)).toBe(32);
   expect(Math.round((await toggle.boundingBox())!.height)).toBe(32);
   await page.reload();
   await expect(page.getByTestId("recent-toggle")).toHaveAttribute("aria-expanded", "false");

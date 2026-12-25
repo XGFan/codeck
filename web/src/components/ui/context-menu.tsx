@@ -9,7 +9,7 @@ export function ContextMenuContent({ className, ...props }: ComponentProps<typeo
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
-        className={cn("z-50 min-w-36 rounded-md border border-border bg-ground p-1 shadow-lg", className)}
+        className={cn("z-50 min-w-36 rounded-xl bg-ground p-[5px] shadow-float", className)}
         {...props}
       />
     </ContextMenuPrimitive.Portal>
@@ -20,7 +20,7 @@ export function ContextMenuItem({ className, ...props }: ComponentProps<typeof C
   return (
     <ContextMenuPrimitive.Item
       className={cn(
-        "flex cursor-default items-center gap-2 rounded px-2 py-1 text-[13px] outline-none data-[highlighted]:bg-selection",
+        "flex cursor-default min-h-[28px] items-center gap-2 rounded-md px-2 py-1 text-[13px] outline-none data-[highlighted]:bg-selection",
         className,
       )}
       {...props}

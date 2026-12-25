@@ -17,13 +17,13 @@ export function StatusBar() {
       <QuotaNavButton className="size-6" side="top" />
     </span>
   );
-  if (!s) return <div className="flex h-9 shrink-0 items-center border-t border-border px-1.5">{actions}</div>;
+  if (!s) return <div className="flex h-9 shrink-0 items-center px-1.5">{actions}</div>;
 
   return (
     <div
       data-testid="statusbar"
       data-tauri-drag-region="deep"
-      className="flex h-9 shrink-0 items-center gap-3 border-t border-border px-1.5 text-[11px] text-secondary"
+      className="flex h-9 shrink-0 items-center gap-3 px-1.5 text-[11px] text-secondary"
     >
       {actions}
       {s.phase === "error" && (

@@ -206,8 +206,8 @@ describe("fitRows with the user's Recent rows", () => {
   it("uses the dragged row count while there is room, and still shrinks Recent first in a short column", () => {
     expect(fitRows(900, 2, 1800, true, 10)).toEqual({ live: 2, recent: 10 });
     expect(fitRows(900, 2, 3, true, 10)).toEqual({ live: 2, recent: 3 });
-    // 2 Live (34 + 56) + Recent chrome 37 + the Project list's 155 leave 318 px: 11 rows.
-    expect(recentRoom(600, 2)).toBe(Math.floor((600 - 90 - 37 - 155) / 28));
+    // 2 Live (34 + 56) + Recent chrome 36 + the Project list's 154 leave 320 px: 11 rows.
+    expect(recentRoom(600, 2)).toBe(Math.floor((600 - 90 - 36 - 154) / 28));
     expect(fitRows(600, 2, 1800, true, 30)).toEqual({ live: 2, recent: recentRoom(600, 2) });
     expect(recentRoom(100, 5)).toBe(1);
   });
@@ -221,10 +221,10 @@ describe("fitRows", () => {
   });
 
   it("in a short column shrinks 「Recent」 first, then 「Live」, keeping the Project list's heading and 4 rows", () => {
-    // 5 Live (34 + 140) + 6 Recent (37 + 168) + the Project list's 155 = 534.
-    expect(fitRows(534, 9, 1800, true)).toEqual({ live: 5, recent: 6 });
-    expect(fitRows(534 - 28 * 3, 9, 1800, true)).toEqual({ live: 5, recent: 3 });
-    expect(fitRows(534 - 28 * 7, 9, 1800, true)).toEqual({ live: 3, recent: 1 });
+    // 5 Live (34 + 140) + 6 Recent (36 + 168) + the Project list's 154 = 532.
+    expect(fitRows(532, 9, 1800, true)).toEqual({ live: 5, recent: 6 });
+    expect(fitRows(532 - 28 * 3, 9, 1800, true)).toEqual({ live: 5, recent: 3 });
+    expect(fitRows(532 - 28 * 7, 9, 1800, true)).toEqual({ live: 3, recent: 1 });
     expect(fitRows(100, 9, 1800, true)).toEqual({ live: 1, recent: 1 });
   });
 });

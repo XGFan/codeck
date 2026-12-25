@@ -138,11 +138,7 @@ function KindTasks({
         {n} {k.label}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content
-          align="start"
-          sideOffset={4}
-          className="z-50 w-96 rounded-md border border-border bg-ground p-2 shadow-lg"
-        >
+        <Popover.Content align="start" sideOffset={4} className="z-50 w-96 rounded-xl bg-ground p-2 shadow-float">
           <ul className="max-h-80 space-y-0.5 overflow-y-auto" data-testid="tasks-list" data-kind={kind}>
             {list.map((t) => {
               const target = open(t);

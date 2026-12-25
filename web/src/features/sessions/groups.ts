@@ -200,11 +200,11 @@ export function moveEntry<T>(entries: T[], from: number, to: number): T[] {
 
 export const ROW_PX = 28;
 export const LIVE_ROWS = 5;
-/** 「Live」's heading and padding; 「Recent」's heading, padding and top border. */
+/** 「Live」's heading and padding; 「Recent」's heading and padding. */
 export const LIVE_CHROME = 34;
-export const RECENT_CHROME = 37;
-/** The Project list keeps its heading (32), 4 rows, its bottom padding and the border above it. */
-const MIDDLE_MIN = 32 + 4 * ROW_PX + 10 + 1;
+export const RECENT_CHROME = 36;
+/** The Project list keeps its heading (32), 4 rows, and its bottom padding. */
+const MIDDLE_MIN = 32 + 4 * ROW_PX + 10;
 
 /**
  * Rows shown by 「Live」 and 「Recent」 in a column `height` px tall (between 「新建 Session」 and the foot): up to 5
@@ -220,7 +220,7 @@ export function fitRows(
 ): { live: number; recent: number } {
   let l = Math.min(live, LIVE_ROWS);
   let r = recentOpen ? Math.min(recent, recentRows) : 0;
-  // Collapsed, 「Recent」 is its heading and border alone (no list padding).
+  // Collapsed, 「Recent」 is its heading alone (no list padding).
   const recentH = () => (!recent ? 0 : recentOpen ? RECENT_CHROME + r * ROW_PX : RECENT_CHROME - 4);
   const used = () => (live ? LIVE_CHROME + l * ROW_PX : 0) + recentH() + MIDDLE_MIN;
   while (used() > height && r > 1) r--;

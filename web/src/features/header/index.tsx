@@ -65,10 +65,10 @@ export function SessionHeader() {
       <header
         data-testid="header"
         data-tauri-drag-region="deep"
-        className={cn("flex shrink-0 flex-col gap-1.5 border-b border-border py-2.5 pr-5 pl-6", inset)}
+        className={cn("flex shrink-0 flex-col gap-1.5 py-2.5 pr-5 pl-6", inset)}
       >
         <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="m-0 min-w-60 flex-1 truncate text-[15px] font-[650]">新 Session</h1>
+          <h1 className="m-0 min-w-60 flex-1 truncate text-[14px] font-semibold">新 Session</h1>
           {/* Keyed: one per opening of a Session (自动 Connect tries once per opening). */}
           <ConnectButton key={sessionId} sessionId={sessionId} />
           <MoreMenu sessionId={sessionId} resumeCommand={null} />
@@ -89,10 +89,10 @@ export function SessionHeader() {
     <header
       data-testid="header"
       data-tauri-drag-region="deep"
-      className={cn("flex shrink-0 flex-col gap-1.5 border-b border-border py-2.5 pr-5 pl-6", inset)}
+      className={cn("flex shrink-0 flex-col gap-1.5 py-2.5 pr-5 pl-6", inset)}
     >
       <div className="flex flex-wrap items-center gap-2.5">
-        <h1 className="m-0 min-w-60 flex-1 truncate text-[15px] font-[650]">{s.title}</h1>
+        <h1 className="m-0 min-w-60 flex-1 truncate text-[14px] font-semibold">{s.title}</h1>
         <ForkPending sessionId={sessionId} />
         <ConnectButton
           key={sessionId}
@@ -124,7 +124,7 @@ export function SessionHeader() {
           <span
             role="tooltip"
             data-testid="session-details"
-            className="invisible absolute top-full left-0 z-20 mt-1.5 grid w-max grid-cols-[auto_auto] gap-x-4 gap-y-1 rounded-lg tabular-nums border border-border bg-ground px-3 py-2 text-[12px] shadow-lg group-focus-within/info:visible group-hover/info:visible"
+            className="invisible absolute top-full left-0 z-20 mt-1.5 grid w-max grid-cols-[auto_auto] gap-x-4 gap-y-1 rounded-xl bg-ground px-3 py-2 text-[12px] tabular-nums shadow-float group-focus-within/info:visible group-hover/info:visible"
           >
             <span>输出</span>
             <span className="text-right text-text">{formatTokens(t.output)}</span>
@@ -208,7 +208,7 @@ function MoreMenu({ sessionId, resumeCommand }: { sessionId: string; resumeComma
           type="button"
           data-testid="header-more"
           aria-label="更多操作"
-          className="flex size-7 items-center justify-center rounded-md border border-border bg-ground hover:bg-selection"
+          className="flex size-7 items-center justify-center rounded-lg hover:bg-selection data-[state=open]:bg-selection focus-ring"
         >
           <Ellipsis size={14} strokeWidth={1.6} aria-hidden />
         </button>

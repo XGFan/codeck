@@ -221,7 +221,6 @@ export function OrphanHeader({ count }: { count: number }) {
     <div className="flex items-center gap-2.5 pt-2 text-[12px] text-secondary">
       <Unlink size={13} strokeWidth={1.5} aria-hidden />
       <span>未关联的 Subagent · {count}</span>
-      <span className="h-px flex-1 bg-border" />
     </div>
   );
 }

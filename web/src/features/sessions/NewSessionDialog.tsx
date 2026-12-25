@@ -177,7 +177,8 @@ export function NewSessionDialog({ sidebar, projects }: { sidebar: Sidebar | nul
   );
 }
 
-const ITEM = "group flex cursor-default items-center gap-2.5 px-4 py-[7px] data-[selected=true]:bg-selection";
+const ITEM =
+  "group flex cursor-default mx-1.5 items-center gap-2.5 rounded-lg px-2.5 py-[7px] data-[selected=true]:bg-selection";
 
 function Kbd({ children }: { children: React.ReactNode }) {
   return (

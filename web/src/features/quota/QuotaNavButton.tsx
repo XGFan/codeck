@@ -127,7 +127,7 @@ export function QuotaNavButton({ className, side = "top" }: { className?: string
           align="start"
           sideOffset={8}
           collisionPadding={8}
-          className="z-50 flex w-[296px] flex-col gap-3 rounded-[10px] border border-border bg-ground p-[14px] text-text shadow-lg outline-none"
+          className="z-50 flex w-[296px] flex-col gap-3 rounded-xl bg-ground p-[14px] text-text shadow-float outline-none"
         >
           <QuotaPopoverBody
             usage={state.usage}

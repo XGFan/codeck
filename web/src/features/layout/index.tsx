@@ -59,7 +59,7 @@ export function useLeadingInset(): string | undefined {
 }
 
 export const TOOL_CLASS =
-  "flex size-7 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-selection aria-pressed:text-accent";
+  "flex size-7 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring disabled:opacity-40 disabled:hover:bg-transparent aria-pressed:bg-selection aria-pressed:text-text";
 
 function Toggle({
   pane,

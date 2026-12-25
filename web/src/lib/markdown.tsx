@@ -6,33 +6,35 @@ import { cn } from "@/lib/cn";
 import { HighlightedCode } from "@/lib/shiki";
 
 const components: Components = {
-  p: (p) => <p className="my-0 [&:not(:last-child)]:mb-2" {...strip(p)} />,
-  h1: (p) => <h3 className="mt-3 mb-1 text-[15px] font-semibold" {...strip(p)} />,
-  h2: (p) => <h3 className="mt-3 mb-1 text-[14px] font-semibold" {...strip(p)} />,
-  h3: (p) => <h4 className="mt-2 mb-1 text-[13px] font-semibold" {...strip(p)} />,
-  h4: (p) => <h4 className="mt-2 mb-1 text-[13px] font-semibold" {...strip(p)} />,
-  ul: (p) => <ul className="my-1 list-disc space-y-0.5 pl-5" {...strip(p)} />,
-  ol: (p) => <ol className="my-1 list-decimal space-y-0.5 pl-5" {...strip(p)} />,
+  p: (p) => <p className="my-0 [&:not(:last-child)]:mb-[0.7em]" {...strip(p)} />,
+  h1: (p) => <h3 className="mt-[1.1em] mb-[0.4em] text-[1.2em] leading-[1.4] font-semibold first:mt-0" {...strip(p)} />,
+  h2: (p) => <h3 className="mt-[1.1em] mb-[0.4em] text-[1.1em] leading-[1.4] font-semibold first:mt-0" {...strip(p)} />,
+  h3: (p) => <h4 className="mt-[1em] mb-[0.3em] text-[1em] font-semibold first:mt-0" {...strip(p)} />,
+  h4: (p) => <h4 className="mt-[1em] mb-[0.3em] text-[1em] font-semibold first:mt-0" {...strip(p)} />,
+  ul: (p) => <ul className="my-[0.6em] list-disc space-y-1 pl-5" {...strip(p)} />,
+  ol: (p) => <ol className="my-[0.6em] list-decimal space-y-1 pl-5" {...strip(p)} />,
   blockquote: (p) => <blockquote className="my-2 border-l-2 border-border pl-3 text-secondary" {...strip(p)} />,
   a: (p) => (
     <a className="text-accent underline-offset-2 hover:underline" target="_blank" rel="noreferrer" {...strip(p)} />
   ),
   hr: () => <hr className="my-3 border-border" />,
   table: (p) => (
-    <div className="my-2 overflow-x-auto">
-      <table className="border-collapse text-[12px]" {...strip(p)} />
+    <div className="my-[0.8em] overflow-x-auto">
+      <table className="w-full border-collapse text-[0.93em]" {...strip(p)} />
     </div>
   ),
-  th: (p) => <th className="border border-border bg-code px-2 py-1 text-left font-semibold" {...strip(p)} />,
-  td: (p) => <td className="border border-border px-2 py-1" {...strip(p)} />,
+  th: (p) => <th className="border-b border-border py-2 pr-4 text-left font-semibold last:pr-0" {...strip(p)} />,
+  td: (p) => (
+    <td className="border-b border-border py-2 pr-4 align-top last:pr-0 [tr:last-child>&]:border-b-0" {...strip(p)} />
+  ),
   pre: ({ node, ...rest }) => {
     const first = node?.children[0];
     const raw = first && "children" in first ? first.children.map((c) => ("value" in c ? c.value : "")).join("") : "";
     return (
-      <div className="group/copy relative my-2">
+      <div className="group/copy relative my-[0.8em]">
         {/* With a finger the copy button always shows: room above the code for it, so it covers none. */}
         <pre
-          className="rounded-md bg-code px-3 py-2 font-mono text-[12px] leading-[1.55] break-words whitespace-pre-wrap pointer-coarse:pt-7"
+          className="rounded-xl bg-code px-4 py-3 font-mono text-[12px] leading-[1.6] break-words whitespace-pre-wrap pointer-coarse:pt-7"
           {...rest}
         />
         <CopyButton text={raw.replace(/\n$/, "")} className="absolute top-1.5 right-1.5 bg-code/90" />

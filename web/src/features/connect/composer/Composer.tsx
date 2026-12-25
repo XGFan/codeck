@@ -721,14 +721,14 @@ export function Composer({ c }: { c: ConnState }) {
       </div>
       <div
         className={cn(
-          "relative rounded-[18px] border border-border bg-ground pt-3 pr-2.5 pb-2 pl-4 shadow-[0_4px_16px_rgba(0,0,0,0.06)]",
-          live ? "focus-within:border-text/25" : "opacity-60",
+          "relative rounded-[22px] bg-ground pt-3 pr-2.5 pb-2 pl-4 shadow-card",
+          live ? "focus-within:shadow-card-focus" : "opacity-60",
         )}
       >
         {matches.length > 0 && (
           <div
             data-testid="slash-menu"
-            className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-lg border border-border bg-ground shadow-lg"
+            className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-xl bg-ground shadow-float"
           >
             <ul id={slashListboxId} role="listbox" aria-label="斜杠命令" className="max-h-72 overflow-y-auto py-1">
               {matches.map((m, idx) => {
@@ -758,7 +758,7 @@ export function Composer({ c }: { c: ConnState }) {
                     }}
                     onMouseEnter={() => !greyed && setPick(pickable.indexOf(m))}
                     className={cn(
-                      "flex cursor-default items-baseline gap-2 px-3 py-1 text-[12px]",
+                      "mx-[5px] flex cursor-default items-baseline gap-2 rounded-md px-2 py-1 text-[12px]",
                       m === picked && "bg-selection",
                       greyed && "opacity-50",
                     )}
@@ -796,7 +796,7 @@ export function Composer({ c }: { c: ConnState }) {
         {pathMatches.length > 0 && (
           <div
             data-testid="path-menu"
-            className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-lg border border-border bg-ground shadow-lg"
+            className="absolute right-0 bottom-full left-0 mb-1 flex flex-col overflow-hidden rounded-xl bg-ground shadow-float"
           >
             <ul id={pathListboxId} role="listbox" aria-label="路径" className="max-h-72 overflow-y-auto py-1">
               {pathMatches.map((d, idx) => (
@@ -822,7 +822,7 @@ export function Composer({ c }: { c: ConnState }) {
                   }}
                   onMouseEnter={() => setPick(pathMatches.indexOf(d))}
                   className={cn(
-                    "flex cursor-default items-center gap-2 px-3 py-1 font-mono text-[12px]",
+                    "mx-[5px] flex cursor-default items-center gap-2 rounded-md px-2 py-1 font-mono text-[12px]",
                     d === pickedPath && "bg-selection",
                   )}
                 >

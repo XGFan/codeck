@@ -149,7 +149,7 @@ export function ElsewhereBanner() {
   }, []);
   if (!shown) return null;
   return (
-    <div className="flex shrink-0 items-center gap-2 bg-selection px-6 py-1.5 text-[12px] text-accent">
+    <div className="flex shrink-0 items-center gap-2 bg-accent-soft px-6 py-1.5 text-[12px] text-accent">
       <button
         type="button"
         data-testid="elsewhere"
@@ -466,7 +466,7 @@ function PendingBubble() {
   return (
     <div data-testid="pending-prompt" className="flex flex-col items-end gap-1 pt-[18px]">
       <div
-        className="pending-in flex h-[38px] items-center gap-1 rounded-2xl bg-selection/60 px-3.5"
+        className="pending-in flex h-[38px] items-center gap-1 rounded-2xl bg-accent-soft/60 px-4"
         aria-label="发送中"
       >
         {[0, 1, 2].map((i) => (

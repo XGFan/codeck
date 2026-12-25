@@ -15,7 +15,7 @@ export function DropdownMenuContent({
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
         sideOffset={sideOffset}
-        className={cn("z-50 min-w-36 rounded-md border border-border bg-ground p-1 shadow-lg", className)}
+        className={cn("z-50 min-w-36 rounded-xl bg-ground p-[5px] shadow-float", className)}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>
@@ -26,7 +26,7 @@ export function DropdownMenuItem({ className, ...props }: ComponentProps<typeof 
   return (
     <DropdownMenuPrimitive.Item
       className={cn(
-        "flex cursor-default items-center gap-2 rounded px-2 py-1 text-[13px] outline-none data-[highlighted]:bg-selection",
+        "flex cursor-default min-h-[28px] items-center gap-2 rounded-md px-2 py-1 text-[13px] outline-none data-[highlighted]:bg-selection",
         className,
       )}
       {...props}
@@ -43,7 +43,7 @@ export function DropdownMenuCheckboxItem({
   return (
     <DropdownMenuPrimitive.CheckboxItem
       className={cn(
-        "flex cursor-default items-center gap-2 rounded px-2 py-1 text-[13px] outline-none data-[highlighted]:bg-selection",
+        "flex cursor-default min-h-[28px] items-center gap-2 rounded-md px-2 py-1 text-[13px] outline-none data-[highlighted]:bg-selection",
         className,
       )}
       {...props}
@@ -69,7 +69,7 @@ export function DropdownMenuSubTrigger({
   return (
     <DropdownMenuPrimitive.SubTrigger
       className={cn(
-        "flex cursor-default items-center gap-2 rounded px-2 py-1 text-[13px] outline-none data-[highlighted]:bg-selection data-[state=open]:bg-selection",
+        "flex cursor-default min-h-[28px] items-center gap-2 rounded-md px-2 py-1 text-[13px] outline-none data-[highlighted]:bg-selection data-[state=open]:bg-selection",
         className,
       )}
       {...props}
@@ -87,7 +87,7 @@ export function DropdownMenuSubContent({
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.SubContent
-        className={cn("z-50 min-w-36 rounded-md border border-border bg-ground p-1 shadow-lg", className)}
+        className={cn("z-50 min-w-36 rounded-xl bg-ground p-[5px] shadow-float", className)}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>

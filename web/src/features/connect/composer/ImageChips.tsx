@@ -61,7 +61,7 @@ export function MirrorText({
           // Room inside the block, taken back by the margins: the letters stay where the textarea has them (the
           // padding reaches into the gaps around the block).
           "relative -mx-[3px] rounded-[5px] bg-code px-[3px] text-text shadow-[0_0_0_1px_var(--color-border)]",
-          selected === t.n && "bg-selection text-accent shadow-[0_0_0_1.5px_var(--color-accent)]",
+          selected === t.n && "bg-accent-soft text-accent shadow-[0_0_0_1.5px_var(--color-accent)]",
         )}
       >
         {"\u3000"}
@@ -373,7 +373,7 @@ function Preview({
       onPointerLeave={onLeave}
       // Not a click into the box below: the caret stays where it is.
       onPointerDown={(e) => e.preventDefault()}
-      className="absolute z-30 flex w-[280px] flex-col gap-1.5 rounded-[10px] border border-border bg-ground p-2 shadow-[0_12px_32px_rgba(0,0,0,0.16),0_1px_3px_rgba(0,0,0,0.08)]"
+      className="absolute z-30 flex w-[280px] flex-col gap-1.5 rounded-xl bg-ground p-2 shadow-float"
       style={{ left: Math.max(0, chip.left - 20), bottom: `calc(100% - ${chip.top}px + 6px)` }}
     >
       <button

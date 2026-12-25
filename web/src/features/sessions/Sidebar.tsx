@@ -196,12 +196,12 @@ export function SidebarColumn({ data, middle }: { data: SidebarData; middle?: (s
         >
           <SquarePen size={15} strokeWidth={1.6} className="shrink-0 text-secondary" aria-hidden />
           <span className="flex-1">新建 Session</span>
-          <span className="text-[11px] text-secondary">⌘N</span>
+          <span className="text-[11px] text-tertiary">⌘N</span>
         </button>
       </div>
       <div ref={bodyRef} className="flex min-h-0 flex-1 flex-col">
         {live.length > 0 && <LivePanel items={liveItems} rows={rows.live} names={names} sel={sel} workers={workers} />}
-        <div className={cn("flex min-h-0 flex-1 flex-col", live.length > 0 && "border-t border-border")}>
+        <div className="flex min-h-0 flex-1 flex-col">
           {middle ? middle(sel) : <ProjectList data={data} sel={sel} />}
         </div>
         {recent.length > 0 && (
@@ -343,8 +343,8 @@ function RecentPanel({
     <section
       aria-label="Recent"
       data-testid="recent"
-      className="relative flex shrink-0 flex-col border-t border-border"
-      // Collapsed: the heading and the border, without the list's bottom padding.
+      className="relative flex shrink-0 flex-col"
+      // Collapsed: the heading, without the list's bottom padding.
       style={{ height: open ? RECENT_CHROME + rows * ROW_PX : RECENT_CHROME - 4 }}
     >
       {open && <RowsHandle rows={rows} room={room} onResize={onResize} />}
@@ -452,7 +452,7 @@ function RowsHandle({ rows, room, onResize }: { rows: number; room: number; onRe
       data-testid="recent-resize"
       onPointerDown={drag}
       onKeyDown={keys}
-      className="group/h absolute inset-x-0 -top-px z-10 h-[6px] cursor-row-resize focus-ring-inset"
+      className="group/h absolute inset-x-0 top-0 z-10 h-[6px] cursor-row-resize focus-ring-inset"
     >
       <span className="absolute inset-x-0 top-0 h-px bg-transparent transition-colors group-hover/h:bg-accent group-focus-visible/h:bg-accent" />
     </div>
@@ -519,6 +519,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
     estimateSize: (i) => HEIGHT[items[i]!.kind],
     getItemKey: (i) => items[i]!.key,
     overscan: 12,
+    scrollPaddingEnd: 10,
   });
   // Then scrolled to, once (not again as the list regroups under it).
   useEffect(() => {
@@ -669,7 +670,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
             type="button"
             data-testid="show-more"
             onClick={() => setLimits({ [it.list]: (limits[it.list] ?? FIRST_ROWS) + MORE_ROWS })}
-            className={cn(ROW, it.depth === 2 ? "pl-[46px]" : "pl-[34px]", "text-[12px] text-secondary")}
+            className={cn(ROW, it.depth === 2 ? "pl-[46px]" : "pl-[34px]", "text-[12px] text-tertiary")}
           >
             显示更多（{formatCount(it.rest)}）
           </button>
@@ -683,12 +684,12 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
                 data-testid="sidebar-sub"
                 aria-expanded={it.open}
                 onClick={() => toggle(it.key, it.open)}
-                className={cn(ROW, "pl-[22px] font-medium", MENU_OPEN)}
+                className={cn(ROW, "pl-[22px]", MENU_OPEN)}
               >
                 <Chevron open={it.open} />
                 <span className="min-w-0 flex-1 truncate">{it.sub.name}</span>
                 {!it.open && it.sub.sessions.some((s) => s.live) && <LiveDot state={liveOf(it.sub.sessions)!} />}
-                <span className="shrink-0 text-[11px] font-normal text-secondary">
+                <span className="shrink-0 text-[11px] text-tertiary">
                   {formatCount(it.sub.sessions.length)} · {formatRelative(it.sub.lastMs)}
                 </span>
               </button>
@@ -705,7 +706,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
             data-testid="sidebar-subs-rest"
             aria-expanded={it.open}
             onClick={() => toggle(it.key, it.open)}
-            className={cn(ROW, "pl-[22px] text-[12px] text-secondary")}
+            className={cn(ROW, "pl-[22px] text-[12px] text-tertiary")}
           >
             <Chevron open={it.open} />
             <span className="flex-1">其他 {formatCount(it.count)} 个子 Project</span>
@@ -742,7 +743,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
         aria-label="Session 列表"
         onKeyDown={onKeyDown}
         className={cn(
-          "min-h-0 flex-1 overflow-y-auto px-[6px] pb-[10px]",
+          "min-h-0 flex-1 overflow-y-auto px-[6px] pb-[10px] fade-foot",
           LIST_FOCUS,
           drag && "cursor-grabbing select-none",
         )}
@@ -795,7 +796,7 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
 }
 
 export const ROW =
-  "flex h-[28px] w-full cursor-default items-center gap-[7px] rounded-md pr-[8px] text-left text-[13px] text-text hover:bg-black/[0.04] focus-ring-inset dark:hover:bg-white/[0.05]";
+  "flex h-[28px] w-full cursor-default items-center gap-[7px] rounded-lg pr-[8px] text-left text-[13px] text-text hover:bg-black/[0.04] focus-ring-inset dark:hover:bg-white/[0.05]";
 /** A row whose context menu is open stays lit, as under the pointer. */
 const MENU_OPEN = "data-[state=open]:bg-black/[0.04] dark:data-[state=open]:bg-white/[0.05]";
 const ICON =
@@ -803,7 +804,7 @@ const ICON =
 /** A focused list is framed only while none of its rows is selected: the selected row already shows where ↑↓ start. */
 export const LIST_FOCUS = "outline-none not-has-[[aria-selected=true]]:focus-ring-inset";
 export const SECTION =
-  "flex h-[28px] shrink-0 items-center gap-[6px] pr-[6px] pl-[16px] text-[11px] font-semibold text-secondary";
+  "flex h-[28px] shrink-0 items-center gap-[6px] pr-[6px] pl-[16px] text-[11px] font-medium text-tertiary";
 
 function liveOf(sessions: SideSession[]): LiveDotState | null {
   const order: LiveDotState[] = ["waiting", "busy", "idle"];
@@ -847,7 +848,7 @@ function GroupHeader({
           data-testid="sidebar-group"
           data-path={g.path}
           className={cn(
-            "group/g flex h-full items-center rounded-md pr-[4px] hover:bg-black/[0.04] has-[[data-state=open]]:bg-black/[0.04] dark:hover:bg-white/[0.05]",
+            "group/g flex h-full items-center rounded-lg pr-[4px] hover:bg-black/[0.04] has-[[data-state=open]]:bg-black/[0.04] dark:hover:bg-white/[0.05]",
             MENU_OPEN,
             dimmed && "opacity-35",
           )}
@@ -858,7 +859,7 @@ function GroupHeader({
             onPointerDown={onPointerDown}
             onClick={onToggle}
             title={g.path}
-            className="flex h-full min-w-0 flex-1 cursor-default items-center gap-[6px] rounded-md pr-[4px] pl-[10px] text-left font-semibold focus-ring-inset"
+            className="flex h-full min-w-0 flex-1 cursor-default items-center gap-[6px] rounded-lg pr-[4px] pl-[10px] text-left font-medium focus-ring-inset"
           >
             <span className="flex w-[12px] shrink-0 justify-center">
               <span className="group-hover/g:hidden">
@@ -872,11 +873,11 @@ function GroupHeader({
               />
             </span>
             <span className="truncate">{g.name}</span>
-            <span className="shrink-0 text-[11px] font-normal text-secondary tabular-nums">{formatCount(g.total)}</span>
+            <span className="shrink-0 text-[11px] font-normal text-tertiary tabular-nums">{formatCount(g.total)}</span>
             {!open && g.live && <LiveDot state={g.live} title="有 Live Session" />}
             <span className="flex-1" />
             {!open && g.lastMs > 0 && (
-              <span className="shrink-0 text-[11px] font-normal text-secondary group-hover/g:hidden group-has-[[data-state=open]]/g:hidden">
+              <span className="shrink-0 text-[11px] font-normal text-tertiary group-hover/g:hidden group-has-[[data-state=open]]/g:hidden">
                 {formatRelative(g.lastMs)}
               </span>
             )}
@@ -964,6 +965,8 @@ export function Row({
   // The Host's cache refresh shows a `/btw` panel for a moment: no one is waiting.
   const keeping = useAttentionStore((st) => isKeeping(st.keeping, s.id));
   const live = keeping && s.live === "waiting" ? "idle" : s.live;
+  // On the selected row's darker ground the quieter grey would fall under 4.5:1.
+  const meta = selected ? "text-secondary" : "text-tertiary";
   const indent = depth === 2 ? "pl-[46px]" : depth === 1 ? "pl-[30px]" : "pl-[10px]";
   return (
     <ContextMenu>
@@ -976,7 +979,7 @@ export function Row({
           data-pending={s.pending ? "" : undefined}
           onClick={() => onOpen(s.id)}
           title={s.pending ? (s.cwd ?? undefined) : undefined}
-          className={cn(ROW, indent, selected ? "bg-selection hover:bg-selection" : MENU_OPEN)}
+          className={cn(ROW, indent, selected ? "bg-selection hover:bg-selection" : ["text-text/78", MENU_OPEN])}
         >
           {done ? (
             <span
@@ -1002,7 +1005,7 @@ export function Row({
           {done && (
             <span
               data-testid="done-tag"
-              className="shrink-0 rounded border border-accent-border bg-selection px-1 text-[11px] leading-[15px] font-semibold text-accent dark:text-text"
+              className="shrink-0 rounded border border-accent-border bg-accent-soft px-1 text-[11px] leading-[15px] font-semibold text-accent dark:text-text"
             >
               已完成
             </span>
@@ -1029,11 +1032,9 @@ export function Row({
             </span>
           )}
           {plainTag && !s.pending && tag && (
-            <span className="max-w-[88px] shrink-0 truncate text-[11px] text-secondary">{tag}</span>
+            <span className={cn("max-w-[88px] shrink-0 truncate text-[11px]", meta)}>{tag}</span>
           )}
-          {time && !s.pending && (
-            <span className="shrink-0 text-[11px] text-secondary">{formatRelative(s.timeMs)}</span>
-          )}
+          {time && !s.pending && <span className={cn("shrink-0 text-[11px]", meta)}>{formatRelative(s.timeMs)}</span>}
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -1055,11 +1056,15 @@ function WorkerRow({ owner, w, depth }: { owner: SideSession; w: HaaWorkerRef; d
       data-testid="worker-row"
       title={[w.name, w.title].filter(Boolean).join(" · ")}
       onClick={() => void openWorkerLaunch(qc, owner.id, w)}
-      className={cn(ROW, depth === 2 ? "pl-[62px]" : depth === 1 ? "pl-[46px]" : "pl-[26px]", "hover:bg-text/5")}
+      className={cn(
+        ROW,
+        depth === 2 ? "pl-[62px]" : depth === 1 ? "pl-[46px]" : "pl-[26px]",
+        "text-text/78 hover:bg-text/5",
+      )}
     >
       <span className="w-[72px] shrink-0 truncate font-mono text-[11px] text-agy">{w.name ?? "—"}</span>
       <span className="min-w-0 flex-1 truncate">{w.title ?? ""}</span>
-      <span className="shrink-0 text-[11px] text-secondary">{formatRelative(w.startedMs)}</span>
+      <span className="shrink-0 text-[11px] text-tertiary">{formatRelative(w.startedMs)}</span>
     </button>
   );
 }

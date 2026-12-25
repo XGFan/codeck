@@ -122,13 +122,12 @@ function FoldRow({ row }: { row: Extract<Row, { kind: "fold" }> }) {
         <ChevronRight size={13} strokeWidth={1.8} className="shrink-0" aria-hidden />
       )}
       <span className="shrink-0">{row.ms != null ? `已处理 ${formatDuration(row.ms, "detail")}` : "过程"}</span>
-      {parts && <span className="shrink-0 text-secondary/80">· {parts}</span>}
+      {parts && <span className="shrink-0 text-tertiary">· {parts}</span>}
       {cards && (
-        <span data-testid="fold-cards" className="shrink-0 text-secondary/80">
+        <span data-testid="fold-cards" className="shrink-0 text-tertiary">
           · {cards}
         </span>
       )}
-      <span className="h-px flex-1 bg-border" />
     </button>
   );
 }

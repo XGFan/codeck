@@ -162,7 +162,7 @@ function OwnRewindButton({ nodeId }: { nodeId: string }) {
       className={cn(
         "flex h-5 items-center gap-1 rounded px-1.5 text-[11px] transition-opacity disabled:cursor-default",
         c.picking || running
-          ? "bg-selection text-accent"
+          ? "bg-accent-soft text-accent"
           : "text-secondary opacity-0 group-focus-within/copy:opacity-100 group-hover/copy:opacity-100 hover:bg-selection hover:text-text focus-visible:opacity-100 disabled:hover:bg-transparent disabled:hover:text-secondary",
       )}
     >

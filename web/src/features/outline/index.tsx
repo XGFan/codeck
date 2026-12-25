@@ -73,7 +73,7 @@ export function Outline() {
             <span
               role="tooltip"
               data-testid="outline-tip"
-              className="pointer-events-none absolute top-1/2 left-full z-30 ml-1 hidden w-max max-w-64 -translate-y-1/2 rounded-md border border-border bg-ground px-2 py-1 text-left text-[12px] leading-snug whitespace-normal text-text shadow-lg group-hover:block group-focus-visible:block"
+              className="pointer-events-none absolute top-1/2 left-full z-30 ml-1 hidden w-max max-w-64 -translate-y-1/2 rounded-md bg-ground px-2 py-1 text-left text-[12px] leading-snug whitespace-normal text-text shadow-float group-hover:block group-focus-visible:block"
             >
               {t.text.length > 30 ? `${t.text.slice(0, 30)}…` : t.text}
             </span>

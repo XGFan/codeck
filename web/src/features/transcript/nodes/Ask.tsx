@@ -178,7 +178,7 @@ function QuestionView({ q, answer, note }: { q: Question; answer: string | undef
       {/* One paragraph: a long question wraps back to the left edge, under the tag. */}
       <div data-testid="ask-legend" className="text-[12px] leading-[1.6]">
         {q.header && (
-          <span className="mr-2 inline-block rounded bg-selection px-1.5 text-[11px] leading-[1.6] whitespace-nowrap text-accent">
+          <span className="mr-2 inline-block rounded bg-accent-soft px-1.5 text-[11px] leading-[1.6] whitespace-nowrap text-accent">
             {q.header}
           </span>
         )}
@@ -198,7 +198,7 @@ function QuestionView({ q, answer, note }: { q: Question; answer: string | undef
                 onClick={previews ? () => setHover(i) : undefined}
                 className={cn(
                   "flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-[12px]",
-                  on ? "border-accent/50 bg-selection" : "border-border",
+                  on ? "border-accent/50 bg-accent-soft" : "border-border",
                   previews && !on && "hover:bg-selection/60",
                 )}
               >
@@ -213,7 +213,7 @@ function QuestionView({ q, answer, note }: { q: Question; answer: string | undef
             );
           })}
           {custom && (
-            <div data-chosen className="rounded-md border border-accent/50 bg-selection px-2.5 py-1.5 text-[12px]">
+            <div data-chosen className="rounded-md border border-accent/50 bg-accent-soft px-2.5 py-1.5 text-[12px]">
               <span className="text-secondary">其他：</span>
               {custom}
             </div>

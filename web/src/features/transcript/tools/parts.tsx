@@ -496,7 +496,7 @@ export function ImageMarker({
           data-testid="prompt-image-preview"
           data-below={below || undefined}
           className={cn(
-            "pointer-events-none absolute left-0 z-30 flex w-[240px] flex-col gap-1 rounded-[10px] border border-border bg-ground p-2 text-[11px] text-secondary shadow-[0_12px_32px_rgba(0,0,0,0.16),0_1px_3px_rgba(0,0,0,0.08)]",
+            "pointer-events-none absolute left-0 z-30 flex w-[240px] flex-col gap-1 rounded-xl bg-ground p-2 text-[11px] text-secondary shadow-float",
             below ? "top-full mt-1.5" : "bottom-full mb-1.5",
           )}
         >

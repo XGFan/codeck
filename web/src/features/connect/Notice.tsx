@@ -35,10 +35,7 @@ export function NoticeCard({
   children?: ReactNode;
 }) {
   return (
-    <div
-      data-testid={testId}
-      className="flex w-full flex-col rounded-2xl border border-border bg-ground py-2.5 pr-3 pl-4 shadow-[0_2px_10px_rgba(0,0,0,0.04)]"
-    >
+    <div data-testid={testId} className="flex w-full flex-col rounded-2xl bg-ground py-2.5 pr-3 pl-4 shadow-card">
       <div className="flex w-full items-center gap-3">
         <span
           className={cn(

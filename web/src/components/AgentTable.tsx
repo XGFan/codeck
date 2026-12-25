@@ -36,7 +36,7 @@ export function AgentTable({ testId, children }: { testId: string; children: Rea
     <div
       data-testid={testId}
       data-agent-table=""
-      className="@container flex w-full min-w-0 flex-col overflow-x-hidden rounded-2xl border border-border bg-ground px-3.5 py-2 text-[12px] shadow-[0_2px_10px_rgba(0,0,0,0.04)]"
+      className="@container flex w-full min-w-0 flex-col overflow-x-hidden rounded-2xl bg-ground px-3.5 py-2 text-[12px] shadow-card"
     >
       {children}
     </div>

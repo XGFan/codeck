@@ -7,7 +7,8 @@ import { formatRelative } from "@/lib/format";
 import { highlight, sessionProjectIds } from "./match";
 import { hitRole } from "./select";
 
-const ITEM = "group flex cursor-default items-center gap-2.5 px-4 py-[7px] data-[selected=true]:bg-selection";
+const ITEM =
+  "group flex cursor-default mx-1.5 items-center gap-2.5 rounded-lg px-2.5 py-[7px] data-[selected=true]:bg-selection";
 
 /** Keeps focus in the input when a button inside the dialog is clicked. */
 export const keepFocus = (e: MouseEvent) => e.preventDefault();
@@ -133,7 +134,7 @@ export function HitRow({
       onSelect={onOpen}
       disabled={disabled}
       data-testid="search-hit"
-      className="group flex cursor-default items-baseline gap-2.5 py-[3px] pr-4 pl-8 data-[disabled=true]:opacity-50 data-[selected=true]:bg-selection"
+      className="group flex cursor-default mx-1.5 items-baseline gap-2.5 rounded-lg py-[3px] pr-2.5 pl-6 data-[disabled=true]:opacity-50 data-[selected=true]:bg-selection"
     >
       <span className="w-[60px] shrink-0 truncate text-[12px] text-secondary">{hitRole(hit)}</span>
       <span className={cn("min-w-0 flex-1 truncate text-[12px] text-text/80", mono && "font-mono")}>

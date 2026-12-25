@@ -81,6 +81,7 @@ function FilteredList({ sel }: { sel: Selection }) {
     estimateSize: () => ROW_PX,
     getItemKey: (i) => rows[i]!.id,
     overscan: 10,
+    scrollPaddingEnd: 10,
   });
   // A new filter starts at the top.
   useEffect(() => {
@@ -107,7 +108,7 @@ function FilteredList({ sel }: { sel: Selection }) {
         {projectIds.length > 0 && (
           <span
             data-testid="project-chip"
-            className="flex h-5 min-w-0 items-center gap-1 rounded-[5px] bg-selection pr-0.5 pl-1.5 font-semibold text-accent"
+            className="flex h-5 min-w-0 items-center gap-1 rounded-[5px] bg-accent-soft pr-0.5 pl-1.5 font-semibold text-accent"
           >
             <Folder size={12} strokeWidth={1.8} className="shrink-0" aria-hidden />
             <span data-testid="list-title" className="truncate">
@@ -126,7 +127,7 @@ function FilteredList({ sel }: { sel: Selection }) {
         {drill && (
           <span
             data-testid="drill-chip"
-            className="flex h-5 min-w-0 items-center gap-1 rounded-[5px] bg-selection pr-0.5 pl-1.5 font-semibold text-accent"
+            className="flex h-5 min-w-0 items-center gap-1 rounded-[5px] bg-accent-soft pr-0.5 pl-1.5 font-semibold text-accent"
           >
             <span className="truncate">{drillLabel(drill)}</span>
             <button
@@ -149,7 +150,7 @@ function FilteredList({ sel }: { sel: Selection }) {
         role="listbox"
         aria-label="Session 列表"
         onKeyDown={onKeyDown}
-        className={`min-h-0 flex-1 overflow-y-auto px-[6px] pt-[4px] pb-[10px] ${LIST_FOCUS}`}
+        className={`min-h-0 flex-1 overflow-y-auto px-[6px] pt-[4px] pb-[10px] fade-foot ${LIST_FOCUS}`}
       >
         <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((v) => {

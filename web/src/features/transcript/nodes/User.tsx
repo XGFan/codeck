@@ -49,7 +49,7 @@ export function UserPromptView({ node, body, branch }: { node: Node; body: UserB
         data-arrived={fresh || undefined}
         onAnimationEnd={fresh ? () => arrived(node.id) : undefined}
         className={cn(
-          "max-w-[min(560px,100%)] rounded-2xl bg-selection/60 px-3.5 py-2 text-[14px] leading-[1.55] break-words whitespace-pre-wrap",
+          "max-w-[min(560px,100%)] rounded-2xl bg-accent-soft/60 px-4 py-2.5 text-[14px] leading-[1.55] break-words whitespace-pre-wrap",
           fresh && "prompt-arrive",
         )}
       >
@@ -161,7 +161,7 @@ function PromptText({ text, node, body }: { text: string; node: Node; body: User
       <pre
         key={i}
         data-testid="prompt-code-block"
-        className="my-1.5 rounded-md bg-code px-3 py-2 font-mono text-[12px] leading-[1.55] break-words whitespace-pre-wrap"
+        className="my-1.5 rounded-lg bg-code px-3 py-2 font-mono text-[12px] leading-[1.55] break-words whitespace-pre-wrap"
       >
         <code>
           <HighlightedCode code={p.text} lang={p.lang} />

@@ -49,7 +49,7 @@ export const STATE_WORD: Record<string, string> = {
 const AUTO_CONNECT_DELAY_MS = 300;
 
 export const pill =
-  "flex h-7 items-center gap-1.5 rounded-md border border-border bg-ground px-2.5 text-[12px] hover:bg-selection disabled:opacity-50 disabled:hover:bg-ground";
+  "flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12px] hover:bg-selection focus-ring disabled:opacity-50 disabled:hover:bg-transparent";
 
 /** A quiet button in the input box's foot. */
 export const footBtn =
@@ -133,7 +133,7 @@ export function ConnectButton({
               : "在新的 clay Pane 里 claude --resume，从 Main Line 末尾继续，然后 Connect"
           }
           onClick={() => resume?.cwd && void startResume(sessionId, resume.cwd)}
-          className={pill}
+          className={cn(pill, "bg-text/5")}
         >
           <RotateCcw size={13} strokeWidth={1.6} aria-hidden />
           Resume

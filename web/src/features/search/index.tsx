@@ -231,7 +231,7 @@ export function SearchOverlay() {
             {scopeName && (
               <span
                 data-testid="search-scope"
-                className="flex h-[26px] shrink-0 items-center gap-1 rounded-md bg-selection pr-1 pl-2 text-[13px] font-semibold text-accent"
+                className="flex h-[26px] shrink-0 items-center gap-1 rounded-md bg-accent-soft pr-1 pl-2 text-[13px] font-semibold text-accent"
               >
                 <Folder size={13} strokeWidth={1.8} aria-hidden />
                 {scopeName}
