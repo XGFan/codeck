@@ -102,7 +102,8 @@ export const RowView = memo(function RowView({ row }: { row: Row }) {
   }
 });
 
-/** A turn's folded process (Codex style): how long it took and what it holds, 「已处理 1 分 50 秒 · …」; a click opens it. */
+/** A turn's folded process (Codex style): how long it took, and the Subagents and haa Tasks in it, 「已处理 1 分 50 秒
+ * · 1 个 Subagent」; what else it holds is its hover text. A click opens it. */
 function FoldRow({ row }: { row: Extract<Row, { kind: "fold" }> }) {
   const parts = [row.texts && `${row.texts} 段说明`, row.calls && `${row.calls} 次工具调用`].filter(Boolean).join("、");
   const cards = [row.subagents && `${row.subagents} 个 Subagent`, row.haaTasks && `${row.haaTasks} 个 haa Task`]
@@ -114,6 +115,7 @@ function FoldRow({ row }: { row: Extract<Row, { kind: "fold" }> }) {
       data-testid="turn-fold"
       aria-expanded={row.open}
       onClick={() => useUi.getState().setExpanded(row.key, !row.open)}
+      title={parts || undefined}
       className="flex min-h-7 w-full items-center gap-2 text-[13px] text-secondary hover:text-text"
     >
       {row.open ? (
@@ -122,7 +124,6 @@ function FoldRow({ row }: { row: Extract<Row, { kind: "fold" }> }) {
         <ChevronRight size={13} strokeWidth={1.8} className="shrink-0" aria-hidden />
       )}
       <span className="shrink-0">{row.ms != null ? `已处理 ${formatDuration(row.ms, "detail")}` : "过程"}</span>
-      {parts && <span className="shrink-0 text-tertiary">· {parts}</span>}
       {cards && (
         <span data-testid="fold-cards" className="shrink-0 text-tertiary">
           · {cards}

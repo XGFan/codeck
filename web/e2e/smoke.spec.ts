@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openRich } from "./helpers";
 import { disableAutoConnect } from "./connect-helpers";
 
 test("两栏布局与统计、设置入口可见", async ({ page }) => {
@@ -57,4 +58,17 @@ test.describe(() => {
     // Rubber-banding itself is a trackpad gesture Playwright cannot drive; the root opt-out is what prevents it.
     expect(await page.evaluate(() => getComputedStyle(document.documentElement).overscrollBehaviorY)).toBe("none");
   });
+});
+
+test("很长的标题收成省略号：标题栏一行放得下按钮，页面不被撑宽", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 600 });
+  await openRich(page, { folded: true });
+  const header = page.getByTestId("header");
+  await header.getByRole("heading").evaluate((h) => (h.textContent = "很长的标题".repeat(40)));
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(960);
+  const more = (await header.getByTestId("header-more").boundingBox())!;
+  expect(more.x + more.width).toBeLessThanOrEqual(960);
+  await header.getByRole("button", { name: "更多统计" }).hover();
+  const card = (await page.getByTestId("session-details").boundingBox())!;
+  expect(card.x + card.width).toBeLessThanOrEqual(960);
 });

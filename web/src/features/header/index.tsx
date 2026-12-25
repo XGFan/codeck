@@ -1,5 +1,5 @@
 import { Bug, Copy, Ellipsis, FolderOpen, Info } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef, type ReactNode } from "react";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -23,18 +23,11 @@ import {
 import { useLeadingInset } from "@/features/layout";
 import { LiveDot } from "@/components/LiveDot";
 import { api } from "@/ipc";
-import type { LiveState, ModelCost } from "@/ipc/bindings";
+import type { LiveState, SessionDetail } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
 import { formatCost, formatDuration, formatRelative, formatTokens } from "@/lib/format";
 import { useSession } from "@/queries";
 import { useUi } from "@/state/ui";
-
-/** Hover text of the cost: per model (main + Subagents), then what was left out. */
-function costBreakdown(costs: ModelCost[], unpriced: number): string {
-  const lines = costs.map((m) => `${m.model}  ${m.unpricedMessages > 0 ? "无价格" : formatCost(m.cost)}`);
-  if (unpriced > 0) lines.push(`${unpriced} 条消息的模型无价格，未计入`);
-  return ["Cost：按 API 单价估算（含 Subagent）", ...lines].join("\n");
-}
 
 export function SessionHeader() {
   const sessionId = useUi((s) => s.sessionId);
@@ -62,97 +55,112 @@ export function SessionHeader() {
     if (!unindexed) return null;
     const cwd = connected?.cwd ?? lsCwd ?? connected?.newIn ?? null;
     return (
-      <header
-        data-testid="header"
-        data-tauri-drag-region="deep"
-        className={cn("flex shrink-0 flex-col gap-1.5 py-2.5 pr-5 pl-6", inset)}
-      >
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="m-0 min-w-60 flex-1 truncate text-[14px] font-semibold">新 Session</h1>
-          {/* Keyed: one per opening of a Session (自动 Connect tries once per opening). */}
-          <ConnectButton key={sessionId} sessionId={sessionId} />
-          <MoreMenu sessionId={sessionId} resumeCommand={null} />
-        </div>
-        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-[12px] text-secondary">
-          <StateWord sessionId={sessionId} live={null} lastActiveMs={null} />
-          {cwd && <span className="truncate">{cwd}</span>}
-        </div>
-      </header>
+      <HeaderBar title="新 Session" inset={inset}>
+        <StateWord sessionId={sessionId} live={null} lastActiveMs={null} />
+        {cwd && <span className={PLACE}>{cwd}</span>}
+        <span className="flex-1" />
+        {/* Keyed: one per opening of a Session (自动 Connect tries once per opening). */}
+        <ConnectButton key={sessionId} sessionId={sessionId} />
+        <MoreMenu sessionId={sessionId} resumeCommand={null} />
+      </HeaderBar>
     );
   }
 
   const s = d.summary;
-  const t = s.tokens;
   const project = d.projectPath.split("/").filter(Boolean).pop() ?? d.projectPath;
 
+  return (
+    <HeaderBar title={s.title} inset={inset}>
+      <StateWord sessionId={sessionId} live={s.live} lastActiveMs={s.lastActiveMs} />
+      <span className={PLACE}>
+        {project}
+        {s.gitBranch && ` · ${s.gitBranch}`}
+      </span>
+      <span className="flex-1" />
+      <ForkPending sessionId={sessionId} />
+      <SessionDetails d={d} />
+      <ConnectButton
+        key={sessionId}
+        sessionId={sessionId}
+        resume={{ cwd: d.cwd, cwdMissing: d.cwdMissing, live: s.live != null }}
+      />
+      <MoreMenu sessionId={sessionId} resumeCommand={d.resumeCommand} />
+    </HeaderBar>
+  );
+}
+
+/** Where the Session runs: the first to give way in a narrow window, before the title. */
+const PLACE = "min-w-0 shrink-[1000] truncate";
+
+/** One line, level with the traffic lights and the toolbar: the title, then `children` (its state, where it runs, the buttons at the right end). */
+function HeaderBar({ title, inset, children }: { title: string; inset: string | undefined; children: ReactNode }) {
   return (
     <header
       data-testid="header"
       data-tauri-drag-region="deep"
-      className={cn("flex shrink-0 flex-col gap-1.5 py-2.5 pr-5 pl-6", inset)}
+      className={cn("flex h-[40px] shrink-0 items-center gap-2.5 pr-4 pb-2 pl-6 text-[12px] text-secondary", inset)}
     >
-      <div className="flex flex-wrap items-center gap-2.5">
-        <h1 className="m-0 min-w-60 flex-1 truncate text-[14px] font-semibold">{s.title}</h1>
-        <ForkPending sessionId={sessionId} />
-        <ConnectButton
-          key={sessionId}
-          sessionId={sessionId}
-          resume={{ cwd: d.cwd, cwdMissing: d.cwdMissing, live: s.live != null }}
-        />
-        <MoreMenu sessionId={sessionId} resumeCommand={d.resumeCommand} />
-      </div>
-      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-[12px] text-secondary">
-        <StateWord sessionId={sessionId} live={s.live} lastActiveMs={s.lastActiveMs} />
-        <span className="text-text/80">
-          {project}
-          {s.gitBranch && <span className="text-secondary"> · {s.gitBranch}</span>}
-        </span>
-        <span data-testid="session-cost" title={costBreakdown(d.modelCosts, s.unpricedMessages)}>
-          Cost {formatCost(s.cost)}
-          {s.unpricedMessages > 0 && "+"}
-        </span>
-        <span>{formatDuration(d.durationMs)}</span>
-        <span>{s.messageCount} 条消息</span>
-        <span className="group/info relative flex items-center">
-          <button
-            type="button"
-            aria-label="更多统计"
-            className="flex items-center rounded text-secondary hover:text-text focus-ring"
-          >
-            <Info size={13} strokeWidth={1.7} aria-hidden />
-          </button>
-          <span
-            role="tooltip"
-            data-testid="session-details"
-            className="invisible absolute top-full left-0 z-20 mt-1.5 grid w-max grid-cols-[auto_auto] gap-x-4 gap-y-1 rounded-xl bg-ground px-3 py-2 text-[12px] tabular-nums shadow-float group-focus-within/info:visible group-hover/info:visible"
-          >
-            <span>输出</span>
-            <span className="text-right text-text">{formatTokens(t.output)}</span>
-            {/* Two rows, no brackets: a full-width bracket's built-in space throws off the right-aligned column. */}
-            <span>输入</span>
-            <span className="text-right text-text">{formatTokens(t.input + t.cacheRead + t.cacheCreation)}</span>
-            <span>缓存读取</span>
-            <span className="text-right text-text">{formatTokens(t.cacheRead)}</span>
-            <span>工具调用</span>
-            <span className="text-right text-text">{s.toolCallCount} 次</span>
-            {s.subagentCount > 0 && (
-              <>
-                <span>Subagent</span>
-                <span className="text-right text-text">{s.subagentCount} 个</span>
-              </>
-            )}
-            {s.primaryModel && (
-              <>
-                <span>模型</span>
-                <span className="text-right text-text">{s.primaryModel}</span>
-              </>
-            )}
-          </span>
-        </span>
-      </div>
+      <h1 title={title} className="m-0 min-w-24 truncate text-[14px] font-semibold text-text">
+        {title}
+      </h1>
+      {children}
     </header>
   );
 }
+
+/** 「ⓘ」: what the Session took, on hover or focus. Cost comes per model (main + Subagents), then what was left out. */
+function SessionDetails({ d }: { d: SessionDetail }) {
+  const s = d.summary;
+  const t = s.tokens;
+  const row = (label: string, value: string) => (
+    <>
+      <span>{label}</span>
+      <span className="text-right text-text">{value}</span>
+    </>
+  );
+  return (
+    <span className="group/info relative flex shrink-0 items-center">
+      <button
+        type="button"
+        aria-label="更多统计"
+        className="flex size-7 items-center justify-center rounded-lg text-text hover:bg-selection focus-ring"
+      >
+        <Info size={14} strokeWidth={1.6} aria-hidden />
+      </button>
+      <span
+        role="tooltip"
+        data-testid="session-details"
+        className="invisible absolute top-full right-0 z-20 mt-1.5 flex w-max flex-col gap-2 rounded-xl bg-ground px-3 py-2.5 tabular-nums shadow-float group-focus-within/info:visible group-hover/info:visible"
+      >
+        <span data-testid="session-cost" className={DETAIL_GRID}>
+          {row("Cost（按 API 单价估算，含 Subagent）", `${formatCost(s.cost)}${s.unpricedMessages > 0 ? "+" : ""}`)}
+          {d.modelCosts.map((m) => (
+            <Fragment key={m.model}>
+              <span className="pl-3 text-tertiary">{m.model}</span>
+              <span className="text-right">{m.unpricedMessages > 0 ? "无价格" : formatCost(m.cost)}</span>
+            </Fragment>
+          ))}
+          {s.unpricedMessages > 0 && (
+            <span className="col-span-2 text-tertiary">{s.unpricedMessages} 条消息的模型无价格，未计入</span>
+          )}
+        </span>
+        <span className={cn(DETAIL_GRID, "border-t border-border pt-2")}>
+          {row("时长", formatDuration(d.durationMs))}
+          {row("消息", `${s.messageCount} 条`)}
+          {row("工具调用", `${s.toolCallCount} 次`)}
+          {s.subagentCount > 0 && row("Subagent", `${s.subagentCount} 个`)}
+          {s.primaryModel && row("模型", s.primaryModel)}
+          {row("输出", formatTokens(t.output))}
+          {/* Two rows, no brackets: a full-width bracket's built-in space throws off the right-aligned column. */}
+          {row("输入", formatTokens(t.input + t.cacheRead + t.cacheCreation))}
+          {row("缓存读取", formatTokens(t.cacheRead))}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+const DETAIL_GRID = "grid grid-cols-[1fr_auto] gap-x-6 gap-y-1";
 
 /**
  * The Session's state in one word, after a dot while its process runs: the connection's state while
@@ -173,7 +181,7 @@ function StateWord({
   const status = connected ? connected.state : (live?.status ?? null);
   if (!status) {
     return (
-      <span data-testid="live-state">
+      <span data-testid="live-state" className="shrink-0">
         {lastActiveMs != null ? `已结束 · ${formatRelative(lastActiveMs)}` : "已结束"}
       </span>
     );
@@ -182,7 +190,10 @@ function StateWord({
   return (
     <span
       data-testid="live-state"
-      className={cn("flex items-center gap-1.5 font-semibold", waiting ? "text-live-waiting" : "text-live")}
+      className={cn(
+        "flex shrink-0 items-center gap-1.5",
+        waiting ? "font-medium text-live-waiting" : status !== "idle" && "font-medium text-live",
+      )}
     >
       <LiveDot state={waiting ? "waiting" : status === "busy" ? "busy" : "idle"} />
       <span data-testid={connected ? "connect-state" : undefined} data-state={status}>
@@ -208,7 +219,7 @@ function MoreMenu({ sessionId, resumeCommand }: { sessionId: string; resumeComma
           type="button"
           data-testid="header-more"
           aria-label="更多操作"
-          className="flex size-7 items-center justify-center rounded-lg hover:bg-selection data-[state=open]:bg-selection focus-ring"
+          className="flex size-7 shrink-0 items-center justify-center rounded-lg text-text hover:bg-selection data-[state=open]:bg-selection focus-ring"
         >
           <Ellipsis size={14} strokeWidth={1.6} aria-hidden />
         </button>

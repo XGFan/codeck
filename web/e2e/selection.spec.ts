@@ -67,7 +67,7 @@ test("标题栏的文字不可选中；对话只选出正文，不夹带按钮�
   await openRich(page, { folded: true });
   const header = page.getByTestId("header");
   expect(await dragSelect(page, header.getByRole("heading"))).toBe("");
-  expect(await dragSelect(page, header.getByTestId("session-cost"))).toBe("");
+  expect(await dragSelect(page, header.getByTestId("live-state"))).toBe("");
 
   const bubble = page.getByTestId("user-bubble").first();
   await revealTranscript(page, bubble);

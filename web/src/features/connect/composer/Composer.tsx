@@ -643,12 +643,12 @@ export function Composer({ c }: { c: ConnState }) {
     ? "连接中…"
     : state === "busy"
       ? c.queue.some((q) => q.editable)
-        ? "按 ↑ 取回排队的消息（⌘Enter 中断本轮、立即发送，Esc 中止）"
-        : "插话，当前工具调用结束后送达（⌘Enter 中断本轮、立即发送，Esc 中止）"
+        ? "按 ↑ 取回排队的消息"
+        : "插话（Esc 中止）"
       : state === "waiting"
-        ? "先回答上面的请求（Esc 中止）"
+        ? "先回答上面的请求"
         : state === "idle"
-          ? "给 Claude 发消息（Shift+Enter 换行，可粘贴截图）"
+          ? "给 Claude 发消息"
           : "启动中…";
 
   return (

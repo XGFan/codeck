@@ -105,7 +105,7 @@ function Tool({ node, call }: { node: Node; call: ToolCallBlock }) {
 }
 
 /**
- * One line for a run of calls: what they did (「读取 1 个文件、编辑 2 个文件、运行 1 条命令」) and on what;
+ * One line for a run of calls: what they did (「读取 1 个文件、编辑 2 个文件、运行 1 条命令」), on what for a single one (else its hover text);
  * collapsed unless the user opened it; failed calls are counted at the end.
  */
 function ToolGroup({ row }: { row: Extract<Row, { kind: "group" }> }) {
@@ -129,6 +129,7 @@ function ToolGroup({ row }: { row: Extract<Row, { kind: "group" }> }) {
       <button
         type="button"
         aria-expanded={open}
+        title={targets.join("\n") || undefined}
         onClick={() => useUi.getState().setExpanded(row.key, !open)}
         className="flex min-h-7 max-w-full items-center gap-2 text-[13px] text-secondary hover:text-text"
       >
@@ -141,7 +142,9 @@ function ToolGroup({ row }: { row: Extract<Row, { kind: "group" }> }) {
         {current ? (
           <CurrentCall node={current.node} call={current.call} />
         ) : (
-          <span className="min-w-0 truncate font-mono text-[12px] text-secondary">{targets.join(" · ")}</span>
+          targets.length === 1 && (
+            <span className="min-w-0 truncate font-mono text-[12px] text-tertiary">{targets[0]}</span>
+          )
         )}
         {failed && (
           <span className="flex shrink-0 items-center gap-1 text-error">

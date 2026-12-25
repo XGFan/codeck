@@ -684,13 +684,14 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
                 data-testid="sidebar-sub"
                 aria-expanded={it.open}
                 onClick={() => toggle(it.key, it.open)}
-                className={cn(ROW, "pl-[22px]", MENU_OPEN)}
+                className={cn(ROW, "group/row pl-[22px]", MENU_OPEN)}
               >
                 <Chevron open={it.open} />
                 <span className="min-w-0 flex-1 truncate">{it.sub.name}</span>
                 {!it.open && it.sub.sessions.some((s) => s.live) && <LiveDot state={liveOf(it.sub.sessions)!} />}
                 <span className="shrink-0 text-[11px] text-tertiary">
-                  {formatCount(it.sub.sessions.length)} · {formatRelative(it.sub.lastMs)}
+                  <span className={WHEN}>{formatRelative(it.sub.lastMs)} · </span>
+                  {formatCount(it.sub.sessions.length)}
                 </span>
               </button>
             </ContextMenuTrigger>
@@ -797,6 +798,8 @@ function ProjectList({ data, sel }: { data: SidebarData; sel: Selection }) {
 
 export const ROW =
   "flex h-[28px] w-full cursor-default items-center gap-[7px] rounded-lg pr-[8px] text-left text-[13px] text-text hover:bg-black/[0.04] focus-ring-inset dark:hover:bg-white/[0.05]";
+/** A row's time, only under the pointer (`group/row`) or with its menu open: the lists are in time order already. */
+const WHEN = "hidden group-hover/row:inline group-data-[state=open]/row:inline";
 /** A row whose context menu is open stays lit, as under the pointer. */
 const MENU_OPEN = "data-[state=open]:bg-black/[0.04] dark:data-[state=open]:bg-white/[0.05]";
 const ICON =
@@ -876,11 +879,6 @@ function GroupHeader({
             <span className="shrink-0 text-[11px] font-normal text-tertiary tabular-nums">{formatCount(g.total)}</span>
             {!open && g.live && <LiveDot state={g.live} title="有 Live Session" />}
             <span className="flex-1" />
-            {!open && g.lastMs > 0 && (
-              <span className="shrink-0 text-[11px] font-normal text-tertiary group-hover/g:hidden group-has-[[data-state=open]]/g:hidden">
-                {formatRelative(g.lastMs)}
-              </span>
-            )}
           </button>
           <span className="hidden items-center group-hover/g:flex group-focus-within/g:flex group-has-[[data-state=open]]/g:flex">
             <button
@@ -927,7 +925,7 @@ function GroupHeader({
 
 /**
  * One Session on one line: Live dot (blue while 「已完成」), title, 「等待作答」 or 「已完成」, a tag (its Project in 「Live」 / 「Recent」 /
- * a filtered list, a pending Session's directory), the time of its latest user input.
+ * a filtered list, a pending Session's directory); under the pointer, the time of its latest user input.
  */
 export function Row({
   s,
@@ -979,7 +977,12 @@ export function Row({
           data-pending={s.pending ? "" : undefined}
           onClick={() => onOpen(s.id)}
           title={s.pending ? (s.cwd ?? undefined) : undefined}
-          className={cn(ROW, indent, selected ? "bg-selection hover:bg-selection" : ["text-text/78", MENU_OPEN])}
+          className={cn(
+            ROW,
+            "group/row",
+            indent,
+            selected ? "bg-selection hover:bg-selection" : ["text-text/78", MENU_OPEN],
+          )}
         >
           {done ? (
             <span
@@ -1034,7 +1037,11 @@ export function Row({
           {plainTag && !s.pending && tag && (
             <span className={cn("max-w-[88px] shrink-0 truncate text-[11px]", meta)}>{tag}</span>
           )}
-          {time && !s.pending && <span className={cn("shrink-0 text-[11px]", meta)}>{formatRelative(s.timeMs)}</span>}
+          {time && !s.pending && (
+            <span data-testid="row-time" className={cn("shrink-0 text-[11px]", WHEN, meta)}>
+              {formatRelative(s.timeMs)}
+            </span>
+          )}
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -1059,12 +1066,12 @@ function WorkerRow({ owner, w, depth }: { owner: SideSession; w: HaaWorkerRef; d
       className={cn(
         ROW,
         depth === 2 ? "pl-[62px]" : depth === 1 ? "pl-[46px]" : "pl-[26px]",
-        "text-text/78 hover:bg-text/5",
+        "group/row text-text/78 hover:bg-text/5",
       )}
     >
       <span className="w-[72px] shrink-0 truncate font-mono text-[11px] text-agy">{w.name ?? "—"}</span>
       <span className="min-w-0 flex-1 truncate">{w.title ?? ""}</span>
-      <span className="shrink-0 text-[11px] text-tertiary">{formatRelative(w.startedMs)}</span>
+      <span className={cn("shrink-0 text-[11px] text-tertiary", WHEN)}>{formatRelative(w.startedMs)}</span>
     </button>
   );
 }

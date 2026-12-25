@@ -49,7 +49,7 @@ export const STATE_WORD: Record<string, string> = {
 const AUTO_CONNECT_DELAY_MS = 300;
 
 export const pill =
-  "flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[12px] hover:bg-selection focus-ring disabled:opacity-50 disabled:hover:bg-transparent";
+  "flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] whitespace-nowrap text-text hover:bg-selection focus-ring disabled:opacity-50 disabled:hover:bg-transparent";
 
 /** A quiet button in the input box's foot. */
 export const footBtn =

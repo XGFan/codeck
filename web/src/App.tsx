@@ -26,7 +26,10 @@ export default function App() {
   useTerminalWindows();
 
   return (
-    <div className="grid h-full grid-rows-[1fr]" style={{ "--conv-w": `${convWidth}px` } as React.CSSProperties}>
+    <div
+      className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[1fr]"
+      style={{ "--conv-w": `${convWidth}px` } as React.CSSProperties}
+    >
       <div className="grid min-h-0" style={{ gridTemplateColumns: `${hideList ? 0 : sidebarWidth}px 1fr` }}>
         <section
           data-testid="pane-sessions"

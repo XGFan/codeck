@@ -559,7 +559,7 @@ test("当前 Session 被移除后会话区回到空状态", async ({ page }) => 
   expect(await page.evaluate(() => window.__cvStore!.getState().sessionId)).toBeNull();
 });
 
-test("按轮折叠：每轮的过程收成「已处理 … · N 段说明、N 次工具调用」，点开按顺序排开；回答在外面，下方是复制与时间；你的消息时间在气泡下方", async ({
+test("按轮折叠：每轮的过程收成「已处理 …」，点开按顺序排开；回答在外面，下方是复制与时间；你的消息时间在气泡下方", async ({
   page,
 }) => {
   await openSession(page, RICH_TITLE, { folded: true });
@@ -567,7 +567,7 @@ test("按轮折叠：每轮的过程收成「已处理 … · N 段说明、N �
   await scrollBy(t, 1e7);
   const prompt = t.locator('[data-row="prompt"]').filter({ hasText: "接下来把限流参数" });
   const fold = t.locator('[data-row="fold"]').last();
-  await expect(fold).toHaveText(/^已处理 \d+ (秒|分 \d\d 秒)\s?· .*次工具调用$/);
+  await expect(fold).toHaveText(/^已处理 \d+ (秒|分 \d\d 秒)$/);
   await expect(t.locator('[data-row="tool"]').filter({ hasText: "config.rs" })).toHaveCount(0);
   await expect(t.getByText("默认值保持 120，未配置时沿用。")).toBeVisible();
   const actions = t.getByTestId("answer-actions").last();

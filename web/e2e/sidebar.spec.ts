@@ -41,7 +41,12 @@ test("侧栏三块：Live 列出 Live Session，Project 按添加的顺序分组
   await expect(page.getByTestId("session-row").filter({ hasText: RICH_TITLE })).toHaveCount(1);
   await expect(page.getByTestId("recent-toggle")).toContainText("9");
   await expect(page.getByTestId("recent-row").filter({ hasText: RICH_TITLE })).toHaveCount(0);
-  await expect(page.getByTestId("recent-row").first()).toContainText("认证模块重构");
+  const first = page.getByTestId("recent-row").first();
+  await expect(first).toContainText("认证模块重构");
+  // Its time shows only under the pointer.
+  await expect(first.getByTestId("row-time")).toBeHidden();
+  await first.hover();
+  await expect(first.getByTestId("row-time")).toBeVisible();
 
   await live.nth(2).click();
   await expect(page.getByTestId("header").getByRole("heading")).toContainText("优化首页首屏加载");

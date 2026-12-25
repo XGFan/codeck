@@ -564,17 +564,17 @@ test("单日交互：点 Session 行打开该 Session，点「查看这天的 Se
 test.describe(() => {
   test.beforeEach(({ page }) => disableAutoConnect(page));
 
-  test("头部显示 Cost，悬停可看按模型明细；其余统计在 ⓘ 的悬停卡片里", async ({ page }) => {
+  test("Cost（含按模型明细）、时长与其余统计在标题栏 ⓘ 的悬停卡片里", async ({ page }) => {
     await openRich(page);
-    const cost = page.getByTestId("header").getByTestId("session-cost");
-    await expect(cost).toHaveText(/^Cost \$\d+\.\d{2}$/);
     const details = page.getByTestId("session-details");
     await expect(details).toBeHidden();
     await page.getByTestId("header").getByRole("button", { name: "更多统计" }).hover();
     await expect(details).toBeVisible();
     await expect(details).toContainText("工具调用");
-    const title = (await cost.getAttribute("title"))!;
-    expect(title).toContain("claude-sonnet-5-5");
-    expect(title).toContain("claude-haiku-4-5");
+    await expect(details).toContainText("时长");
+    const cost = details.getByTestId("session-cost");
+    await expect(cost).toContainText(/\$\d+\.\d{2}/);
+    await expect(cost).toContainText("claude-sonnet-5-5");
+    await expect(cost).toContainText("claude-haiku-4-5");
   });
 });
