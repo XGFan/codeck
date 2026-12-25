@@ -1,4 +1,4 @@
-import { useHotkey } from "@/lib/hotkeys";
+import { popupOpen, useHotkey } from "@/lib/hotkeys";
 import { cn } from "@/lib/cn";
 import { selectOverlayOpen, useUi } from "@/state/ui";
 import { setCurrentTurn, type TurnInfo, useReading } from "../transcript/reading";
@@ -11,10 +11,10 @@ function goTo(t: TurnInfo) {
   scrollToNode({ scope: { kind: "main" }, nodeId: t.nodeId, flashMs: 1200 });
 }
 
-/** `j` / `k` turn navigation and ⌘↑ / ⌘↓ (top / bottom); inactive while typing in an input or with ⌘K / Settings open. */
+/** `j` / `k` turn navigation and ⌘↑ / ⌘↓ (top / bottom); inactive while typing in an input or with overlays / popups open. */
 function useTurnKeys() {
   const step = (d: 1 | -1) => {
-    if (selectOverlayOpen(useUi.getState())) return;
+    if (selectOverlayOpen(useUi.getState()) || popupOpen()) return;
     const { turns, current } = useReading.getState();
     const t = d === 1 ? turns.find((x) => x.turn > current) : [...turns].reverse().find((x) => x.turn < current);
     if (t) goTo(t);

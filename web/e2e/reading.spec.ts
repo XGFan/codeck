@@ -61,6 +61,46 @@ test("j/k 按轮次跳转，大纲高亮当前轮；点击大纲刻度跳转", a
   await expect(page.getByTestId("outline-tip").first()).toBeVisible();
 });
 
+test("菜单打开时 j/k 不跳轮次；关闭单键快捷键后 j/k 失效，⌘K / ⌘, / ⌘↓ / Esc 仍有效", async ({ page }) => {
+  await openRichFolded(page);
+  const ticks = page.getByTestId("outline-tick");
+  await ticks.first().click();
+  await expect(ticks.first()).toHaveAttribute("data-current", "true");
+
+  // With a Radix dropdown menu open, j/k must not step turns even when single-key shortcuts are on.
+  await page.getByTestId("header-more").click();
+  await expect(page.getByTestId("header-menu")).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(ticks.first()).toHaveAttribute("data-current", "true");
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("header-menu")).toHaveCount(0);
+
+  // Turn off single-key shortcuts in Settings.
+  await page.keyboard.press("Meta+,");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId("single-key-shortcuts-false").click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // Bare j/k no longer navigate turns.
+  await page.keyboard.press("j");
+  await page.waitForTimeout(150);
+  await expect(ticks.first()).toHaveAttribute("data-current", "true");
+
+  // Modifier shortcuts and Escape still work.
+  await page.keyboard.press("Meta+K");
+  await expect(page.getByTestId("search")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("search")).toBeHidden();
+
+  const transcript = page.getByTestId("transcript");
+  await page.keyboard.press("Meta+ArrowDown");
+  await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press("Meta+ArrowUp");
+  await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0);
+});
+
 test("大纲浮在对话左侧、滚动条浮在右侧，都不占对话区宽度；拖动滚动条滑块滚动", async ({ page }) => {
   await openRichFolded(page);
   await unfoldAll(page);

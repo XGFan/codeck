@@ -442,6 +442,8 @@ function GeneralTab() {
   const setAutoConnect = useUi((s) => s.setAutoConnect);
   const quotaAuto = useUi((s) => s.quotaAutoRefresh);
   const setQuotaAuto = useUi((s) => s.setQuotaAutoRefresh);
+  const singleKeyShortcuts = useUi((s) => s.singleKeyShortcuts);
+  const setSingleKeyShortcuts = useUi((s) => s.setSingleKeyShortcuts);
   return (
     <div className="divide-y divide-border">
       <Row label="界面主题" testId="set-theme">
@@ -486,6 +488,23 @@ function GeneralTab() {
           </div>
         </Row>
       )}
+      <Row label="单键快捷键" testId="set-single-key-shortcuts">
+        <div className="flex flex-col gap-1.5">
+          <Segmented
+            label="单键快捷键"
+            value={singleKeyShortcuts}
+            options={[
+              { value: true, label: "开启" },
+              { value: false, label: "关闭" },
+            ]}
+            onChange={setSingleKeyShortcuts}
+            testId="single-key-shortcuts"
+          />
+          <div className="text-[12px] text-secondary">
+            关闭后禁用不带修饰键的快捷键（j / k 切换轮次、1–N 卡片作答）；⌘K、⌘, 等组合键与 Esc 不受影响。
+          </div>
+        </div>
+      </Row>
       {notifyAvailable && (
         <>
           <Row label="等待作答通知" testId="set-notify-waiting">

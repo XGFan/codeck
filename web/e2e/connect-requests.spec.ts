@@ -602,3 +602,37 @@ test("识别中的界面：卡片写「正在识别界面…」，没学会时�
   await emit({ type: "request_end", request_id: "dialog:7" });
   await expect(card).toHaveCount(0);
 });
+
+test("单键快捷键作用域与开关：焦点在输入区按钮上按 1 不审批；关闭后隐藏提示且卡片内按 1 也不作答", async ({ page }) => {
+  await connectTo(page, TOOLS);
+  await expect(state(page)).toContainText("空闲");
+  await send(page, "MOCK-TOOL please");
+  const card = page.getByTestId("permission-card");
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("按数字键作答");
+
+  // Focus on a composer button inside [data-connect-panel] outside [data-connect-requests]: pressing 1 must not approve.
+  const stopBtn = page.getByTestId("stop");
+  await stopBtn.focus();
+  await expect(stopBtn).toBeFocused();
+  await page.keyboard.press("1");
+  await page.waitForTimeout(150);
+  await expect(card).toBeVisible();
+  expect(await lastSent(page, "answer_permission")).toBeUndefined();
+
+  // Disable single-key shortcuts: CardFoot hides the number-key hint and pressing 1 inside the card does not answer.
+  await page.keyboard.press("Meta+,");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId("single-key-shortcuts-false").click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await expect(card).not.toContainText("按数字键作答");
+  await card.getByTestId("allow").focus();
+  await expect(card.getByTestId("allow")).toBeFocused();
+  await page.keyboard.press("1");
+  await page.waitForTimeout(150);
+  await expect(card).toBeVisible();
+  expect(await lastSent(page, "answer_permission")).toBeUndefined();
+});

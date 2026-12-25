@@ -298,9 +298,11 @@ function OptionRow({
 
 /** Under a card's answers: the number keys hint, an error, and `children` at the right. */
 function CardFoot({ error, children }: { error?: string | null; children?: React.ReactNode }) {
+  const singleKeyShortcuts = useUi((s) => s.singleKeyShortcuts);
+  if (!singleKeyShortcuts && !error && !children) return null;
   return (
     <div className="flex min-h-6 items-center gap-2 text-[11.5px] text-secondary">
-      <span className="shrink-0">按数字键作答</span>
+      {singleKeyShortcuts && <span className="shrink-0">按数字键作答</span>}
       {error && <span className="min-w-0 text-[12px] text-error">{error}</span>}
       {children && <span className="ml-auto flex shrink-0 items-center">{children}</span>}
     </div>

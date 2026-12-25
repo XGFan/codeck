@@ -383,3 +383,24 @@ test("更改数据目录调用 API 并更新显示，恢复默认；应用后清
   await dialog.getByTestId("set-rebuild").click();
   await expect(dialog.getByTestId("set-index-status")).toContainText("已索引");
 });
+
+test("单键快捷键：默认开启，关闭后刷新仍记住", async ({ page }) => {
+  await openGeneral(page);
+  const row = page.getByTestId("set-single-key-shortcuts");
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("j / k");
+  await expect(row).toContainText("1–N");
+  await expect(page.getByTestId("single-key-shortcuts-true")).toHaveAttribute("aria-checked", "true");
+
+  await page.getByTestId("single-key-shortcuts-false").click();
+  await expect(page.getByTestId("single-key-shortcuts-false")).toHaveAttribute("aria-checked", "true");
+  expect(await page.evaluate(() => localStorage.getItem("codeck.singleKeyShortcuts"))).toBe('{"on":false}');
+
+  await page.reload();
+  await page.getByTestId("settings-button").click();
+  await page.getByRole("tab", { name: "通用" }).click();
+  await expect(page.getByTestId("single-key-shortcuts-false")).toHaveAttribute("aria-checked", "true");
+
+  await page.getByTestId("single-key-shortcuts-true").click();
+  await expect(page.getByTestId("single-key-shortcuts-true")).toHaveAttribute("aria-checked", "true");
+});

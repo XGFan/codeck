@@ -22,9 +22,27 @@ export function useAnswer(c: ConnState) {
 }
 
 /**
- * Number keys pick the n-th button of the first card, only while focus is inside the input area (a card
- * button, e.g. after Enter while waiting) and not in an editable field: reading the transcript with a card
- * pending must not answer it.
+ * Returns the 0-based action index for a `1`–`N` key press when single-key shortcuts are enabled and focus is inside
+ * `[data-connect-requests]` (outside editable fields, agent tables, overlays, and popups), or `null` otherwise.
+ */
+export function numberKeyActionIndex(e: KeyboardEvent, count: number): number | null {
+  const ui = useUi.getState();
+  if (!ui.singleKeyShortcuts) return null;
+  const el = e.target as HTMLElement | null;
+  if (!el?.closest?.("[data-connect-requests]") || el.closest("[data-agent-table]")) return null;
+  if (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.tagName === "SELECT" || el.isContentEditable)
+    return null;
+  if (isComposingKey(e) || e.metaKey || e.ctrlKey || e.altKey) return null;
+  if (selectOverlayOpen(ui) || popupOpen()) return null;
+  const n = Number(e.key);
+  if (Number.isInteger(n) && n >= 1 && n <= count) return n - 1;
+  return null;
+}
+
+/**
+ * Number keys pick the n-th button of the first card, only while single-key shortcuts are enabled and focus is inside
+ * `[data-connect-requests]` (a card button, e.g. after Enter while waiting) and not in an editable field: reading the
+ * transcript or using composer controls with a card pending must not answer it.
  */
 export function useNumberKeys(enabled: boolean, actions: (() => void)[]) {
   const ref = useRef(actions);
@@ -32,17 +50,10 @@ export function useNumberKeys(enabled: boolean, actions: (() => void)[]) {
   useEffect(() => {
     if (!enabled) return;
     const on = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (!el?.closest?.("[data-connect-panel]") || el.closest("[data-agent-table]")) return;
-      if (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.tagName === "SELECT" || el.isContentEditable)
-        return;
-      if (isComposingKey(e) || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (selectOverlayOpen(useUi.getState()) || popupOpen()) return;
-      const n = Number(e.key);
-      if (n >= 1 && n <= ref.current.length) {
-        e.preventDefault();
-        ref.current[n - 1]!();
-      }
+      const idx = numberKeyActionIndex(e, ref.current.length);
+      if (idx == null) return;
+      e.preventDefault();
+      ref.current[idx]!();
     };
     window.addEventListener("keydown", on);
     return () => window.removeEventListener("keydown", on);

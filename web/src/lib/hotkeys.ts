@@ -1,14 +1,27 @@
 import { useEffect, useRef } from "react";
+import { useUi } from "@/state/ui";
 
 interface HotkeyOptions {
   enableInInputs?: boolean;
 }
 
 /** combo 形如 "Meta+K"、"Meta+Shift+F"、"Escape"；修饰键顺序无关，大小写不敏感。 */
-function matches(e: KeyboardEvent, combo: string): boolean {
+function parseCombo(combo: string): { key: string; mods: Set<string> } {
   const parts = combo.split("+").map((p) => p.toLowerCase());
-  const key = parts[parts.length - 1];
-  const mods = new Set(parts.slice(0, -1));
+  return {
+    key: parts[parts.length - 1] ?? "",
+    mods: new Set(parts.slice(0, -1)),
+  };
+}
+
+/** True when `combo` is a single-character shortcut without Meta, Ctrl, or Alt (WCAG 2.1.4). */
+export function isSingleKeyCombo(combo: string): boolean {
+  const { key, mods } = parseCombo(combo);
+  return [...key].length === 1 && !mods.has("meta") && !mods.has("ctrl") && !mods.has("alt");
+}
+
+function matches(e: KeyboardEvent, combo: string): boolean {
+  const { key, mods } = parseCombo(combo);
   return (
     e.key.toLowerCase() === key &&
     e.metaKey === mods.has("meta") &&
@@ -47,7 +60,9 @@ export function useHotkey(
   const ref = useRef(handler);
   ref.current = handler;
   useEffect(() => {
+    const singleKey = isSingleKeyCombo(combo);
     const onKeyDown = (e: KeyboardEvent) => {
+      if (singleKey && !useUi.getState().singleKeyShortcuts) return;
       if (isComposingKey(e) || (!enableInInputs && inEditable(e.target))) return;
       if (!matches(e, combo)) return;
       e.preventDefault();
