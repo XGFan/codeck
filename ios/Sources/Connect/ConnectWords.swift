@@ -87,11 +87,22 @@ enum ConnectWords {
         return "$" + Int(usd.rounded()).formatted(.number.locale(Locale(identifier: "en_US")))
     }
 
-    /// How full the context is; until Claude Code says the capacity, 1M for the `[1m]` models, else 200K.
+    /// How full the context is.
     static func context(_ c: ConnState) -> (used: Double, capacity: Double)? {
         guard let used = c.contextTokens else { return nil }
-        let big = (c.model?.id ?? c.model?.name)?.lowercased().contains("1m") == true
-        return (used, c.contextWindowSize.map(Double.init) ?? (big ? 1_000_000 : 200_000))
+        return (used, c.contextWindowSize.map(Double.init) ?? estimatedWindow(c.model))
+    }
+
+    /// The capacity until Claude Code says it (Model.tsx `estimatedWindow`): 1M for the `[1m]` models and Claude's
+    /// since 4.6; 200K for those before and for models not known.
+    static func estimatedWindow(_ model: ConnState.Model?) -> Double {
+        let key = (model?.id ?? model?.name ?? "").lowercased()
+        if key.contains("1m") { return 1_000_000 }
+        let version = #/(?:opus|fable|mythos|sonnet|haiku)(?:[- ](\d{1,2})(?!\d)(?:[-.](\d{1,2})(?!\d))?)?/#
+        guard let m = key.firstMatch(of: version) else { return 200_000 }
+        // A name without a version is the newest.
+        guard let major = m.1.flatMap({ Int($0) }) else { return 1_000_000 }
+        return major * 100 + (m.2.flatMap { Int($0) } ?? 0) < 406 ? 200_000 : 1_000_000
     }
 
     /// Task kinds in list order (Tasks.tsx `KINDS`).

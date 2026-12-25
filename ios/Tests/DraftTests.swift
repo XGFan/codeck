@@ -93,6 +93,14 @@ final class DraftTests: XCTestCase {
         XCTAssertEqual(ConnectWords.context(c)?.capacity, 200_000)
         c.model = .init(id: "claude-sonnet-5-6[1m]", name: "Sonnet 5.6")
         XCTAssertEqual(ConnectWords.context(c)?.capacity, 1_000_000)
+        let window = { (id: String?, name: String) in ConnectWords.estimatedWindow(.init(id: id, name: name)) }
+        for id in ["claude-opus-5-6", "claude-fable-5", "claude-opus-4-6"] { XCTAssertEqual(window(id, ""), 1_000_000, id) }
+        for id in ["claude-sonnet-4-5-20250929", "claude-haiku-4-5", "claude-opus-4-20250514", "gateway"] {
+            XCTAssertEqual(window(id, ""), 200_000, id)
+        }
+        XCTAssertEqual(window(nil, "Opus 5.6"), 1_000_000)
+        XCTAssertEqual(window(nil, "Haiku 4.5"), 200_000)
+        XCTAssertEqual(window(nil, "Opus"), 1_000_000)
         c.contextWindowSize = 500_000
         XCTAssertEqual(ConnectWords.context(c)?.capacity, 500_000)
     }

@@ -26,6 +26,19 @@ export const modelFamily = (model: ModelInfo | null) => {
   return FAMILIES.find((f) => key?.includes(f)) ?? null;
 };
 
+/**
+ * The context's capacity until a main-line hook reports it (a Connect to an idle Session has none yet): 1M for the
+ * `[1m]` models and Claude's since 4.6; 200K for those before and for models not known.
+ */
+export function estimatedWindow(model: ModelInfo | null): number {
+  const key = model?.id ?? model?.name ?? "";
+  if (/1m/i.test(key)) return 1_000_000;
+  const m = /(?:opus|fable|mythos|sonnet|haiku)(?:[- ](\d{1,2})(?!\d)(?:[-.](\d{1,2})(?!\d))?)?/i.exec(key);
+  if (!m) return 200_000;
+  // A name without a version is the newest.
+  return m[1] && Number(m[1]) * 100 + Number(m[2] ?? 0) < 406 ? 200_000 : 1_000_000;
+}
+
 /** Effort levels as Desktop shows them: xhigh is 「Extra」. */
 export const EFFORTS = [
   { level: "low", label: "Low" },

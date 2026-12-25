@@ -17,8 +17,7 @@ import { errorText } from "@/lib/errors";
 import { formatTokens } from "@/lib/format";
 import { useUi } from "@/state/ui";
 import type { ConnState } from "./state/conn";
-import type { ModelInfo } from "@/ipc/protocol/ccrpc";
-import { ModelPicker } from "./Model";
+import { estimatedWindow, ModelPicker } from "./Model";
 import { useOpened, useOpening } from "./composer/native";
 import { resumeOffer } from "./state/resume";
 import { connFor, errorKey, holderConnected, isLive, lsEntryFor, useConnect } from "./state/store";
@@ -318,12 +317,6 @@ function ConnectError({ errKey, text }: { errKey: string; text: string }) {
     </button>
   );
 }
-
-/** Until a main-line hook reports the capacity: 1M for the `[1m]` models, else 200K. */
-const estimatedWindow = (model: ModelInfo | null) => {
-  const key = model?.id ?? model?.name;
-  return key && /\[1m\]|1m/i.test(key) ? 1_000_000 : 200_000;
-};
 
 /** How full the context is, as a small ring (Codex style). */
 function ContextRing({ tokens, capacity }: { tokens: number; capacity: number }) {
