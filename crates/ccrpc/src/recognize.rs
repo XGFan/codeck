@@ -877,6 +877,15 @@ pub fn trust_dialog(lines: &[String]) -> Option<TrustDialog> {
     })
 }
 
+/// A starting claude has drawn nothing yet: the screen is blank, or ends with the shell's line that
+/// starts it (`ccrpc new` types `command claude …`).
+pub fn nothing_drawn(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .rfind(|l| !l.trim().is_empty())
+        .is_none_or(|l| l.contains("command claude"))
+}
+
 pub const TRUST_TITLE: &str = "Is this a project you created or one you trust?";
 const TRUST_TITLE_354: &str = "Trust this folder?";
 pub const ADD_DIR_TITLE: &str = "Adding a new directory:";
@@ -2217,6 +2226,18 @@ mod tests {
         assert_eq!(trust_dialog(&no("No, exit")).unwrap().no, "No, exit");
         assert_eq!(trust_dialog(&no("No, leave it out")), None);
         assert_eq!(trust_dialog(&screen("idle_prompt.txt")), None);
+    }
+
+    #[test]
+    fn nothing_drawn_while_claude_starts() {
+        let lines = |s: &str| s.lines().map(str::to_string).collect::<Vec<_>>();
+        let shell = "Welcome to fish\n~/w main\n❯ command claude --settings \"$TOH_ARG_3\"\n\n";
+        assert!(nothing_drawn(&lines(shell)));
+        assert!(nothing_drawn(&lines("\n\n")));
+        assert!(!nothing_drawn(&lines(&format!(
+            "{shell}Choose the text style"
+        ))));
+        assert!(!nothing_drawn(&screen("trust_folder_354.txt")));
     }
 
     #[test]

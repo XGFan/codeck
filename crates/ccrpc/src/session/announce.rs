@@ -65,21 +65,14 @@ impl Announced {
 }
 
 impl Engine {
-    /// Startup screens (onboarding, folder trust) come before the Process File: report each
-    /// distinct one, checking at most once a second. One request for the whole startup: each
-    /// screen updates it.
+    /// Startup screens (onboarding, folder trust) come before the Process File. A trust dialog is
+    /// reported as soon as it shows; of the others each distinct one, once claude has had
+    /// [`STARTUP_DIALOG_AFTER`] to start, checking at most once a second. One request for the whole
+    /// startup: each screen updates it.
     pub(super) fn report_startup_screen(&mut self) {
         let Some(seen) = self.claude_seen_at else {
             return;
         };
-        if seen.elapsed() < STARTUP_DIALOG_AFTER
-            || self
-                .startup_checked
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
-        {
-            return;
-        }
-        self.startup_checked = Some(Instant::now());
         let lines = self.screen().map(|s| s.lines).unwrap_or_default();
         // A trust dialog is answered as a choice; several `--add-dir` ask one after the other.
         if let Some(d) = recognize::trust_dialog(&lines) {
@@ -113,8 +106,20 @@ impl Engine {
             }
             return;
         }
+        if seen.elapsed() < STARTUP_DIALOG_AFTER
+            || self
+                .startup_checked
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.startup_checked = Some(Instant::now());
         if self.announced.as_ref().is_some_and(Announced::is_trust) {
             self.announced = None;
+        }
+        // Still starting (waiting for the network, say), not a dialog.
+        if recognize::nothing_drawn(&lines) && seen.elapsed() < STARTUP_BLANK_AFTER {
+            return;
         }
         if self.startup_last.as_ref() != Some(&lines) {
             self.startup_last = Some(lines.clone());

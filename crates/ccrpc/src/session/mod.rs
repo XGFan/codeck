@@ -104,6 +104,8 @@ const TRUST_ADD_DIR_LAYOUT: &str = "trust_add_dir";
 const DIALOG_SETTLE: Duration = Duration::from_millis(500);
 /// No Process File yet while claude runs: report the startup screen after this long.
 const STARTUP_DIALOG_AFTER: Duration = Duration::from_secs(3);
+/// The same while claude has drawn nothing: something is wrong by then.
+const STARTUP_BLANK_AFTER: Duration = Duration::from_secs(20);
 /// Keys are written apart so Claude Code reads each one on its own: at least this long, and up to
 /// [`KEY_SETTLE`] while the screen has not reacted yet.
 const KEY_MIN_GAP: Duration = Duration::from_millis(50);
@@ -1357,7 +1359,7 @@ impl Engine {
             if !self.procfile_warned
                 && self
                     .claude_seen_at
-                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(20))
+                    .is_some_and(|t| t.elapsed() >= STARTUP_BLANK_AFTER)
             {
                 self.procfile_warned = true;
                 eprintln!(

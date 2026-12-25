@@ -1525,9 +1525,15 @@ fn mock_model_session() {
     let ready = rpc.event("ready", Duration::from_secs(20));
     rpc.shell_pid = shell_pid(&env, ready["holder_id"].as_str().unwrap());
 
-    // The folder trust dialog is a choice.
+    // The folder trust dialog is a choice, reported as it shows (not after `STARTUP_DIALOG_AFTER`).
+    let shown = Instant::now();
     let c = rpc.until("trust", Duration::from_secs(30), |v| v["type"] == "choice");
     assert_eq!(c["layout"], "trust_folder", "{c}");
+    assert!(
+        shown.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        shown.elapsed()
+    );
     let d = rpc.call(
         "t1",
         json!({"type": "answer_choice", "request_id": c["request_id"], "option_id": "1"}),
