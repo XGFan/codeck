@@ -88,6 +88,7 @@ final class DraftTests: XCTestCase {
         XCTAssertEqual([0, 999, 48_300, 200_000, 999_999, 1_210_000].map(ConnectWords.tokens), ["0", "999", "48.3K", "200K", "1M", "1.21M"])
         var c = conn(sid)
         XCTAssertNil(ConnectWords.context(c))
+        XCTAssertEqual([0, 0.004, 3.456, 12_345.6].map(ConnectWords.cost), ["$0", "<$0.01", "$3.46", "$12,346"])
         c.contextTokens = 50_000
         XCTAssertEqual(ConnectWords.context(c)?.capacity, 200_000)
         c.model = .init(id: "claude-sonnet-5-6[1m]", name: "Sonnet 5.6")

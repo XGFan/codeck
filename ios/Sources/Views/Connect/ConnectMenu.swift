@@ -18,6 +18,8 @@ struct ConnectMenu: View {
     @State private var confirming = false
     @State private var closing = false
     @State private var confirmingFork = false
+    @State private var renaming = false
+    @State private var newTitle = ""
 
     var body: some View {
         let c = model.connect.conn(for: sessionId).flatMap { $0.isLive && !model.connect.isResuming(sessionId) ? $0 : nil }
@@ -33,6 +35,9 @@ struct ConnectMenu: View {
             Section {
                 Button("Session 详情", systemImage: "info.circle", action: onInfo)
                     .disabled(detail == nil)
+                if let c, c.sessionId != nil {
+                    Button("重命名", systemImage: "pencil", action: askTitle)
+                }
                 if fork != .hidden {
                     let forking = model.connect.isForking(sessionId)
                     Button {
@@ -84,6 +89,22 @@ struct ConnectMenu: View {
                 Text("在新的 Pane 里起一个新 Session，复制这个 Session 的全部对话，原 Session 不受影响。")
             }
         }
+        .background {
+            Color.clear.alert("重命名 Session", isPresented: $renaming) {
+                TextField("标题", text: $newTitle)
+                Button("取消", role: .cancel) {}
+                Button("重命名") {
+                    let title = newTitle
+                    if let c { Task { _ = await model.connect.rename(c, sessionId, to: title) } }
+                }
+                .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .onChange(of: model.connect.renameAsked.contains(sessionId)) { _, asked in
+            guard asked else { return }
+            model.connect.renameAsked.remove(sessionId)
+            askTitle()
+        }
         .sensoryFeedback(.warning, trigger: confirming) { _, new in new }
         .onChange(of: model.connect.closeAsked.contains(sessionId)) { _, asked in
             guard asked else { return }
@@ -92,6 +113,11 @@ struct ConnectMenu: View {
             flow = CloseFlow()
             confirming = true
         }
+    }
+
+    private func askTitle() {
+        newTitle = title ?? detail?.summary.title ?? ""
+        renaming = true
     }
 
     private var forkOffer: StartOffer {

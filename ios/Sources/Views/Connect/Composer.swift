@@ -297,6 +297,17 @@ struct Composer<Footer: View>: View {
         case "exit":
             text = ""
             store.closeAsked.insert(sessionId)
+        case "rename" where args.isEmpty:
+            guard c.sessionId != nil else {
+                store.setError(sessionId, "这个 Session 还没有对话")
+                return nil
+            }
+            text = ""
+            store.renameAsked.insert(sessionId)
+        case "rename":
+            sending = true
+            if await store.rename(c, sessionId, to: args) { text = "" }
+            sending = false
         case "status", "hooks", "permissions", "skills":
             text = ""
             viewing = Viewed(id: name)

@@ -31,6 +31,9 @@ struct SessionDetailView: View {
     @State private var findState: FindState?
     @State private var showingTurns = false
     @State private var showHidden = false
+    @AppStorage(ConnectStore.autoConnectKey) private var autoConnect = true
+    /// The Session this opening has connected, or tried to: 自动 Connect does it once, not again after a Disconnect.
+    @State private var autoTried: String?
 
     enum Phase: Equatable {
         case loading, ready
@@ -61,6 +64,15 @@ struct SessionDetailView: View {
             return .connected(c)
         }
         return summary?.live.map { HeaderStatus(text: $0.status.label, dot: $0.status.color) }
+    }
+
+    private var connectSeen: Bool {
+        model.connect.conn(for: sessionId) != nil || model.connect.connecting.contains(sessionId)
+    }
+
+    private var autoHolder: String? {
+        guard autoConnect, autoTried != sessionId, scenePhase == .active else { return nil }
+        return model.connect.autoHolder(for: sessionId)
     }
 
     private var hasRequests: Bool {
@@ -168,7 +180,11 @@ struct SessionDetailView: View {
                                     finding = true
                                 },
                                 onTurns: { showingTurns = true },
-                                onInfo: { showingInfo = true }
+                                onInfo: {
+                                    showingInfo = true
+                                    // Its title, Cost and tokens as they are now.
+                                    Task { await loadDetail() }
+                                }
                             )
                         }
                     }
@@ -222,6 +238,17 @@ struct SessionDetailView: View {
             AgentsSheet(agents: agents, conn: model.connect.liveConn(for: sessionId), onOpen: open)
         }
         .task(id: sessionId) { await loadDetail() }
+        .onChange(of: connectSeen ? sessionId : nil, initial: true) { _, seen in
+            if let seen { autoTried = seen }
+        }
+        .task(id: autoHolder) {
+            // Only a page that stays open a moment.
+            guard autoHolder != nil, (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
+            let id = sessionId
+            autoTried = id
+            // Not in this task: it ends as soon as the Connect is on its way.
+            Task { await model.connect.connect(sessionId: id) }
+        }
         .onChange(of: unindexed) { was, now in
             // Indexed after its first prompt: the page refetches by itself.
             if was, !now {
@@ -356,6 +383,29 @@ struct SessionInfoSheet: View {
                     if let branch = detail.summary.gitBranch { LabeledContent("Git 分支", value: branch) }
                     if let model = detail.summary.primaryModel { LabeledContent("模型", value: model) }
                     LabeledContent("消息", value: "\(detail.summary.messageCount) 条")
+                    if let n = detail.summary.toolCallCount { LabeledContent("工具调用", value: "\(n) 次") }
+                    if let n = detail.summary.subagentCount, n > 0 { LabeledContent("Subagent", value: "\(n) 个") }
+                }
+                if let cost = detail.summary.cost {
+                    let unpriced = detail.summary.unpricedMessages ?? 0
+                    Section {
+                        LabeledContent("Cost", value: ConnectWords.cost(cost) + (unpriced > 0 ? "+" : "")).bold()
+                        if let costs = detail.modelCosts, costs.count > 1 {
+                            ForEach(costs, id: \.model) { m in
+                                LabeledContent(m.model, value: m.unpricedMessages > 0 ? "无价格" : ConnectWords.cost(m.cost))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } footer: {
+                        if unpriced > 0 { Text("\(unpriced) 条消息的模型无价格，未计入") }
+                    }
+                }
+                if let t = detail.summary.tokens {
+                    Section("Tokens") {
+                        LabeledContent("输出", value: ConnectWords.tokens(t.output))
+                        LabeledContent("输入", value: ConnectWords.tokens(t.input + t.cacheRead + t.cacheCreation))
+                        LabeledContent("缓存读取", value: ConnectWords.tokens(t.cacheRead))
+                    }
                 }
                 Section {
                     LabeledContent("Session ID") {

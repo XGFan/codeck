@@ -29,6 +29,21 @@ struct LiveState: Codable, Hashable, Sendable {
     var pid: Int?
 }
 
+/// `TokenTotals` in bindings.ts.
+struct TokenTotals: Codable, Hashable, Sendable {
+    var input: Double
+    var output: Double
+    var cacheRead: Double
+    var cacheCreation: Double
+}
+
+/// `ModelCost` in bindings.ts.
+struct ModelCost: Codable, Hashable, Sendable {
+    var model: String
+    var cost: Double
+    var unpricedMessages: Int
+}
+
 /// `SessionSummary` in bindings.ts (the subset the app shows).
 struct SessionSummary: Codable, Hashable, Identifiable, Sendable {
     var id: String
@@ -41,6 +56,12 @@ struct SessionSummary: Codable, Hashable, Identifiable, Sendable {
     var live: LiveState?
     var primaryModel: String?
     var editedProjectIds: [String]?
+    var cost: Double?
+    /// Messages of a model without a price: not in `cost`.
+    var unpricedMessages: Int?
+    var tokens: TokenTotals?
+    var toolCallCount: Int?
+    var subagentCount: Int?
 
     var lastActive: Date { Date(timeIntervalSince1970: lastActiveMs / 1000) }
 }
@@ -64,6 +85,8 @@ struct SessionDetail: Codable, Sendable {
     /// `cwd` no longer exists on the Host.
     var cwdMissing: Bool?
     var projectPath: String
+    /// Main conversation and Subagents, most expensive first.
+    var modelCosts: [ModelCost]?
     /// The Session this one is carried on in; the app opens that one instead.
     var supersededBy: String?
 }

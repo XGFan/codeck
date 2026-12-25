@@ -280,6 +280,23 @@ final class RewindTests: XCTestCase {
             .contains(#""tasks":[{"id":"t1","idle":true,"kind":"agent","status":"running","tool_use_id":"toolu_1"}]"#))
     }
 
+    func testAutoConnectOnlyWhatCanBeConnectedAndIsNot() {
+        let ls = { (plugin: Bool) in #"[{"holder_id":"h1","session_id":"s1","plugin":\#(plugin)}]"# }
+        let store = ConnectStore()
+        XCTAssertNil(store.autoHolder(for: "s1"), "not in clay")
+        store.applyLs(ls(false))
+        XCTAssertNil(store.autoHolder(for: "s1"), "without the plugin")
+        store.applyLs(ls(true))
+        XCTAssertEqual(store.autoHolder(for: "s1"), "h1")
+        store.errors["s1"] = "连接失败"
+        XCTAssertNil(store.autoHolder(for: "s1"))
+        store.errors["s1"] = nil
+        var c = ConnState(conn: "c1")
+        c.holderId = "h1"
+        store.apply(c)
+        XCTAssertNil(store.autoHolder(for: "s1"), "connected already")
+    }
+
     func testAPromptSentIsKeptUntilThePageShowsIt() {
         let store = ConnectStore()
         let c = ConnState(conn: "c1")
@@ -802,7 +819,7 @@ final class SlashRulesTests: XCTestCase {
     }
 
     func testWhatTheIPhoneCannotDoIsBlocked() {
-        XCTAssertEqual(SlashRules.decide("/rename x", hosted, busy: false), .blocked("/rename 在 iPhone 上没有对应界面"))
+        XCTAssertEqual(SlashRules.decide("/rename x", hosted, busy: false), .native("rename", "x"))
         XCTAssertEqual(SlashRules.decide("/usage", hosted, busy: false), .blocked("/usage 在 iPhone 上没有对应界面"))
         XCTAssertEqual(SlashRules.decide("/diff", hosted, busy: false), .blocked("/diff 在 iPhone 上没有对应界面"))
         XCTAssertEqual(SlashRules.decide("/login", hosted, busy: false), .blocked("/login 需要在终端里操作"))

@@ -16,6 +16,7 @@ struct SessionListView: View {
     @State private var openError: String?
     /// Under the Live ones: the Projects instead of the latest Sessions.
     @AppStorage("codeck.list.byProject") private var byProject = false
+    @AppStorage(ConnectStore.autoConnectKey) private var autoConnect = true
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -211,6 +212,7 @@ struct SessionListView: View {
                         Text(address.display)
                     }
                 }
+                Toggle("打开 Session 时自动 Connect", systemImage: "cable.connector", isOn: $autoConnect)
                 Button("重新扫码", systemImage: "qrcode.viewfinder") { changingHost = true }
             } label: {
                 Image(systemName: "desktopcomputer")

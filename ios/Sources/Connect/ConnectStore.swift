@@ -16,6 +16,9 @@ struct SentPrompt: Encodable, Equatable {
 @MainActor
 @Observable
 final class ConnectStore {
+    /// 「自动 Connect」 (on unless turned off): opening a Session that can be Connected connects it.
+    static let autoConnectKey = "codeck.autoConnect"
+
     /// By conn id.
     private(set) var conns: [String: ConnState] = [:]
     private(set) var ls: [LsEntry] = []
@@ -25,6 +28,8 @@ final class ConnectStore {
     var errors: [String: String] = [:]
     /// Sessions whose input box asked for 「关闭 Session」 (`/exit`): the header's menu takes it from here.
     var closeAsked: Set<String> = []
+    /// Sessions whose input box asked for a new title (`/rename`): the header's menu asks for it.
+    var renameAsked: Set<String> = []
     /// Sessions a Connect is on its way for.
     private(set) var connecting: Set<String> = []
     /// Connects this app is ending (Disconnect, 关闭 Session, a failed start): gone without a trace when the Host
@@ -327,6 +332,27 @@ final class ConnectStore {
             ending.remove(c.conn)
             if let id = c.sessionId { errors[id] = "Disconnect 失败：\(Self.text(error))" }
         }
+    }
+
+    /// `/rename`, answered once the transcript has the title; ccrpc takes it on one line only.
+    func rename(_ c: ConnState, _ sessionId: String, to title: String) async -> Bool {
+        let line = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let r = await command(c.conn, ["type": "rename", "title": .string(line)])
+        setError(sessionId, r.success ? nil : "重命名失败：\(r.errorText)")
+        if r.success, let id = c.sessionId {
+            // The list has it at once, not after the Host's watcher.
+            _ = try? await client?.call("sync_session", args: ["sessionId": id], as: JSONValue.self)
+        }
+        return r.success
+    }
+
+    /// What 自动 Connect would connect for this Session: in clay with the plugin, and nothing tried, failed or connected.
+    func autoHolder(for sessionId: String) -> String? {
+        guard let entry = lsEntry(for: sessionId), entry.plugin, lsError == nil, errors[sessionId] == nil,
+              conn(for: sessionId) == nil, !connecting.contains(sessionId), !isResuming(sessionId),
+              !holderConnected(entry.holderId)
+        else { return nil }
+        return entry.holderId
     }
 
     /// One ccrpc command; a failure to reach the Host comes back as an unsuccessful response.

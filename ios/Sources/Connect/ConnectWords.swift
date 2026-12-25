@@ -79,6 +79,14 @@ enum ConnectWords {
         return String(Int(n))
     }
 
+    /// `formatCost` in web/src/lib/format.ts.
+    static func cost(_ usd: Double) -> String {
+        if usd <= 0 { return "$0" }
+        if usd < 0.01 { return "<$0.01" }
+        if usd < 1000 { return String(format: "$%.2f", usd) }
+        return "$" + Int(usd.rounded()).formatted(.number.locale(Locale(identifier: "en_US")))
+    }
+
     /// How full the context is; until Claude Code says the capacity, 1M for the `[1m]` models, else 200K.
     static func context(_ c: ConnState) -> (used: Double, capacity: Double)? {
         guard let used = c.contextTokens else { return nil }
@@ -269,7 +277,7 @@ enum SlashDecision: Equatable {
 enum SlashRules {
     /// The commands the iPhone does itself, by the names a Host may report them under.
     private static let canonical = ["bashes": "tasks", "quit": "exit", "checkpoint": "rewind", "undo": "rewind"]
-    private static let handled: Set<String> = ["help", "model", "effort", "plan", "tasks", "exit", "rewind"]
+    private static let handled: Set<String> = ["help", "model", "effort", "plan", "tasks", "exit", "rewind", "rename"]
     /// The read-only views (and `/export`) the iPhone shows itself; another command the Host calls a view has no screen here.
     private static let viewed: Set<String> = ["status", "hooks", "permissions", "skills", "export"]
 

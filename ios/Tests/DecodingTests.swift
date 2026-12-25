@@ -8,7 +8,7 @@ final class DecodingTests: XCTestCase {
       "id": "7c1e", "projectId": "p1", "title": "修复侧栏滚动", "titleSource": "ai",
       "createdMs": 1762650000000, "lastActiveMs": 1762653600000, "lastPromptMs": 1762653000000,
       "messageCount": 42, "toolCallCount": 10, "subagentCount": 1,
-      "tokens": {"input": 1, "output": 2, "cacheRead": 3, "cacheWrite": 4},
+      "tokens": {"input": 1, "output": 2, "cacheRead": 3, "cacheCreation": 4},
       "cost": 0.12, "unpricedMessages": 0, "gitBranch": null,
       "live": {"status": "waiting", "rawStatus": "waiting", "waitingFor": "permission prompt", "pid": 123},
       "forkOrigin": null, "primaryModel": "claude-opus-5-5", "editedProjectIds": ["p1"]
@@ -24,6 +24,8 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(s.live?.status, .waiting)
         XCTAssertEqual(s.live?.waitingFor, "permission prompt")
         XCTAssertEqual(s.lastActive, Date(timeIntervalSince1970: 1_762_653_600))
+        XCTAssertEqual(s.cost, 0.12)
+        XCTAssertEqual(s.tokens?.cacheCreation, 4)
     }
 
     func testProjectGroupsFollowTheSidebar() {
