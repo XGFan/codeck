@@ -517,21 +517,46 @@ pub fn superseded_into(conn: &Connection, id: &str) -> CoreResult<Vec<String>> {
     Ok(out)
 }
 
+const SQL_IN_CHUNK: usize = 500;
+
+fn placeholders(n: usize) -> String {
+    let mut s = String::with_capacity(n * 2);
+    for i in 0..n {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push('?');
+    }
+    s
+}
+
 /// Every superseded session with the listed session carrying it on (as [`superseded_by`]),
 /// nearest first (fewest `continued-in` hops, then by id): the order `scan::adopt` gives
 /// precedence by.
 pub fn adoptions(conn: &Connection) -> CoreResult<Vec<(String, String)>> {
-    let mut st = conn.prepare_cached("SELECT id FROM sessions WHERE superseded = 1")?;
-    let ids: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-    let mut out = Vec::new();
-    for id in ids {
-        if let Some((to, hops)) = successor(conn, &id)? {
-            out.push((hops, id, to));
-        }
-    }
-    out.sort();
-    Ok(out.into_iter().map(|(_, id, to)| (id, to)).collect())
+    let mut st = conn.prepare_cached(ADOPTIONS_SQL)?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
+
+const ADOPTIONS_SQL: &str = "WITH RECURSIVE chain(orig, cur, hops, path) AS (
+         SELECT id, continued_in_id, 1, char(31) || id || char(31) || continued_in_id || char(31)
+         FROM sessions
+         WHERE superseded = 1 AND continued_in_id IS NOT NULL AND continued_in_id != id
+         UNION ALL
+         SELECT c.orig, s.continued_in_id, c.hops + 1, c.path || s.continued_in_id || char(31)
+         FROM chain c
+         JOIN sessions s ON s.id = c.cur AND s.superseded = 1
+         WHERE s.continued_in_id IS NOT NULL
+           AND instr(c.path, char(31) || s.continued_in_id || char(31)) = 0
+     )
+     SELECT orig, cur
+     FROM (
+         SELECT orig, cur, max(hops) AS hops
+         FROM chain
+         GROUP BY orig
+     )
+     ORDER BY hops, orig, cur";
 
 /// Sessions outside `scope` whose `files` rows hold one of `paths` (a file adopted by, or still
 /// recorded under, a session the scan did not reach).
@@ -540,15 +565,18 @@ pub fn owners_outside<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     scope: &BTreeSet<String>,
 ) -> CoreResult<BTreeSet<String>> {
-    let mut st = conn.prepare_cached("SELECT session_id FROM files WHERE path = ?1")?;
+    let paths: Vec<&str> = paths.into_iter().collect();
     let mut out = BTreeSet::new();
-    for p in paths {
-        if let Some(sid) = st
-            .query_row([p], |r| r.get::<_, String>(0))
-            .optional()?
-            .filter(|s| !scope.contains(s))
-        {
-            out.insert(sid);
+    for chunk in paths.chunks(SQL_IN_CHUNK) {
+        let marks = placeholders(chunk.len());
+        let sql = format!("SELECT DISTINCT session_id FROM files WHERE path IN ({marks})");
+        let mut st = conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(chunk.iter()), |r| r.get::<_, String>(0))?;
+        for r in rows {
+            let sid = r?;
+            if !scope.contains(&sid) {
+                out.insert(sid);
+            }
         }
     }
     Ok(out)
@@ -557,25 +585,39 @@ pub fn owners_outside<'a>(
 /// `sids` and every session linked to one of them by `continued-in`, either way and through
 /// chains (superseded or not): their agent files may move between them.
 pub fn with_continued(conn: &Connection, sids: &BTreeSet<String>) -> CoreResult<BTreeSet<String>> {
-    let mut st = conn.prepare_cached(
-        "SELECT id, continued_in_id FROM sessions WHERE continued_in_id IS NOT NULL",
-    )?;
-    let edges: Vec<(String, String)> = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<Result<_, _>>()?;
+    if sids.is_empty() {
+        return Ok(BTreeSet::new());
+    }
     let mut out = sids.clone();
-    loop {
-        let before = out.len();
-        for (a, b) in &edges {
-            if out.contains(a) || out.contains(b) {
-                out.insert(a.clone());
-                out.insert(b.clone());
+    let mut frontier: Vec<String> = sids.iter().cloned().collect();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for chunk in frontier.chunks(SQL_IN_CHUNK) {
+            let marks = placeholders(chunk.len());
+            let fwd_sql = format!(
+                "SELECT continued_in_id FROM sessions WHERE id IN ({marks}) AND continued_in_id IS NOT NULL"
+            );
+            let mut fwd = conn.prepare(&fwd_sql)?;
+            for r in fwd.query_map(params_from_iter(chunk.iter()), |r| r.get::<_, String>(0))? {
+                let target = r?;
+                if out.insert(target.clone()) {
+                    next.push(target);
+                }
+            }
+            let bwd_sql = format!(
+                "SELECT id FROM sessions WHERE continued_in_id IS NOT NULL AND continued_in_id IN ({marks})"
+            );
+            let mut bwd = conn.prepare(&bwd_sql)?;
+            for r in bwd.query_map(params_from_iter(chunk.iter()), |r| r.get::<_, String>(0))? {
+                let src = r?;
+                if out.insert(src.clone()) {
+                    next.push(src);
+                }
             }
         }
-        if out.len() == before {
-            return Ok(out);
-        }
+        frontier = next;
     }
+    Ok(out)
 }
 
 /// Those of `ids` that are superseded.
@@ -679,11 +721,281 @@ pub fn sessions_with_text<'a>(
     conn: &Connection,
     sids: impl IntoIterator<Item = &'a String>,
 ) -> CoreResult<HashSet<String>> {
+    let sids: Vec<&str> = sids.into_iter().map(String::as_str).collect();
     let mut out = HashSet::new();
-    for sid in sids {
-        if super::writer::has_text_rows(conn, sid)? {
-            out.insert(sid.clone());
+    for chunk in sids.chunks(SQL_IN_CHUNK) {
+        let marks = placeholders(chunk.len());
+        let sql = format!("SELECT DISTINCT session_id FROM msg_text WHERE session_id IN ({marks})");
+        let mut st = conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(chunk.iter()), |r| r.get::<_, String>(0))?;
+        for r in rows {
+            out.insert(r?);
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::schema::DDL;
+
+    fn test_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.create_scalar_function(
+            "cv_han_pairs",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
+                | rusqlite::functions::FunctionFlags::SQLITE_INNOCUOUS,
+            |ctx| Ok(crate::index::text::han_pairs(ctx.get_raw(0).as_str()?)),
+        )
+        .unwrap();
+        conn.execute_batch(DDL).unwrap();
+        conn
+    }
+
+    fn insert_session(conn: &Connection, id: &str, continued_in_id: Option<&str>, superseded: i64) {
+        conn.execute(
+            "INSERT INTO sessions (
+                id, project_id, title, title_source, last_active_ms,
+                message_count, tool_call_count, subagent_count,
+                in_tok, out_tok, cr_tok, cc_tok,
+                main_in_tok, main_out_tok, main_cr_tok, main_cc_tok,
+                continued_in_id, superseded
+            ) VALUES (?1, 'p1', '', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?2, ?3)",
+            params![id, continued_in_id, superseded],
+        )
+        .unwrap();
+    }
+
+    fn insert_file(conn: &Connection, path: &str, session_id: &str) {
+        conn.execute(
+            "INSERT INTO files (
+                path, dev, ino, role, session_id, size, mtime_ns, head, parsed_offset
+            ) VALUES (?1, 0, 0, 1, ?2, 0, 0, X'', 0)",
+            params![path, session_id],
+        )
+        .unwrap();
+    }
+
+    fn insert_text(conn: &Connection, session_id: &str, uuid: &str) {
+        conn.execute(
+            "INSERT INTO msg_text (file_id, session_id, node_uuid, block_idx, role, body)
+             VALUES (1, ?1, ?2, 0, 0, 'hello')",
+            params![session_id, uuid],
+        )
+        .unwrap();
+    }
+
+    /// Reference implementation of `adoptions` using per-row `successor` traversal.
+    fn reference_adoptions(conn: &Connection) -> Vec<(String, String)> {
+        let mut st = conn
+            .prepare("SELECT id FROM sessions WHERE superseded = 1")
+            .unwrap();
+        let ids: Vec<String> = st
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut out = Vec::new();
+        for id in ids {
+            if let Some((to, hops)) = successor(conn, &id).unwrap() {
+                out.push((hops, id, to));
+            }
+        }
+        out.sort();
+        out.into_iter().map(|(_, id, to)| (id, to)).collect()
+    }
+
+    fn explain_plan(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        st.query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn adoptions_matches_reference_on_chains_cycles_and_empty_db() {
+        let conn = test_conn();
+        assert_eq!(adoptions(&conn).unwrap(), Vec::<(String, String)>::new());
+
+        // Non-superseded, null continued_in, and self-loop should all be ignored.
+        insert_session(&conn, "active", Some("other"), 0);
+        insert_session(&conn, "null_target", None, 1);
+        insert_session(&conn, "self_loop", Some("self_loop"), 1);
+
+        // 3-hop chain: c1 -> c2 -> c3 -> c4 (active).
+        insert_session(&conn, "c1", Some("c2"), 1);
+        insert_session(&conn, "c2", Some("c3"), 1);
+        insert_session(&conn, "c3", Some("c4"), 1);
+        insert_session(&conn, "c4", None, 0);
+
+        // Chain ending in superseded session with NULL continued_in_id: n1 -> n2 -> n3(null).
+        insert_session(&conn, "n1", Some("n2"), 1);
+        insert_session(&conn, "n2", Some("n3"), 1);
+        insert_session(&conn, "n3", None, 1);
+
+        // Chain ending in missing session id: m1 -> missing.
+        insert_session(&conn, "m1", Some("missing"), 1);
+
+        // Chain pointing into a non-superseded session that itself has continued_in_id.
+        insert_session(&conn, "s1", Some("s2"), 1);
+        insert_session(&conn, "s2", Some("s3"), 0);
+        insert_session(&conn, "s3", None, 0);
+
+        // 2-cycle: cyc_a <-> cyc_b.
+        insert_session(&conn, "cyc_a", Some("cyc_b"), 1);
+        insert_session(&conn, "cyc_b", Some("cyc_a"), 1);
+
+        // Lasso cycle: las_1 -> las_2 -> las_3 -> las_2.
+        insert_session(&conn, "las_1", Some("las_2"), 1);
+        insert_session(&conn, "las_2", Some("las_3"), 1);
+        insert_session(&conn, "las_3", Some("las_2"), 1);
+
+        // Edge into a self-loop: to_self -> self_loop.
+        insert_session(&conn, "to_self", Some("self_loop"), 1);
+
+        let expected = reference_adoptions(&conn);
+        let actual = adoptions(&conn).unwrap();
+        assert_eq!(actual, expected);
+
+        // Verify key ordering invariants: 1-hop entries precede 2-hop, which precede 3-hop.
+        let pos = |id: &str| actual.iter().position(|(o, _)| o == id).unwrap();
+        assert!(pos("c3") < pos("c2"));
+        assert!(pos("c2") < pos("c1"));
+        assert!(actual.contains(&("c1".into(), "c4".into())));
+        assert!(actual.contains(&("n1".into(), "n3".into())));
+        assert!(actual.contains(&("m1".into(), "missing".into())));
+        assert!(actual.contains(&("s1".into(), "s2".into())));
+        assert!(actual.contains(&("cyc_a".into(), "cyc_b".into())));
+        assert!(actual.contains(&("cyc_b".into(), "cyc_a".into())));
+        assert!(actual.contains(&("las_1".into(), "las_3".into())));
+        assert!(actual.contains(&("to_self".into(), "self_loop".into())));
+    }
+
+    #[test]
+    fn with_continued_handles_empty_chains_cycles_branches_and_large_chunks() {
+        let conn = test_conn();
+        let empty = BTreeSet::new();
+        assert_eq!(with_continued(&conn, &empty).unwrap(), empty);
+
+        // Unrelated component that must not be pulled in.
+        insert_session(&conn, "unrel_a", Some("unrel_b"), 1);
+        insert_session(&conn, "unrel_b", None, 0);
+
+        // Branching + multi-hop component: b1 -> mid, b2 -> mid, mid -> tail -> missing_tail.
+        insert_session(&conn, "b1", Some("mid"), 1);
+        insert_session(&conn, "b2", Some("mid"), 1);
+        insert_session(&conn, "mid", Some("tail"), 1);
+        insert_session(&conn, "tail", Some("missing_tail"), 0);
+
+        // Cycle component: cyc1 -> cyc2 -> cyc1.
+        insert_session(&conn, "cyc1", Some("cyc2"), 1);
+        insert_session(&conn, "cyc2", Some("cyc1"), 1);
+
+        let got = with_continued(&conn, &BTreeSet::from(["b1".to_owned()])).unwrap();
+        assert_eq!(
+            got,
+            BTreeSet::from([
+                "b1".to_owned(),
+                "b2".to_owned(),
+                "mid".to_owned(),
+                "tail".to_owned(),
+                "missing_tail".to_owned(),
+            ])
+        );
+
+        let cyc = with_continued(&conn, &BTreeSet::from(["cyc1".to_owned()])).unwrap();
+        assert_eq!(cyc, BTreeSet::from(["cyc1".to_owned(), "cyc2".to_owned()]));
+
+        // > 500 items chunking: 650 leaf sessions all pointing to a shared hub.
+        insert_session(&conn, "hub", None, 0);
+        let mut expected_large = BTreeSet::from(["hub".to_owned()]);
+        for i in 0..650 {
+            let id = format!("leaf_{i:04}");
+            insert_session(&conn, &id, Some("hub"), 1);
+            expected_large.insert(id);
+        }
+        let from_hub = with_continued(&conn, &BTreeSet::from(["hub".to_owned()])).unwrap();
+        assert_eq!(from_hub, expected_large);
+
+        // Also test starting with > 500 seed IDs directly.
+        let seeds: BTreeSet<String> = (0..650).map(|i| format!("leaf_{i:04}")).collect();
+        let from_leaves = with_continued(&conn, &seeds).unwrap();
+        assert_eq!(from_leaves, expected_large);
+    }
+
+    #[test]
+    fn owners_outside_and_sessions_with_text_handle_empty_and_large_chunks() {
+        let conn = test_conn();
+        let scope = BTreeSet::from(["in_scope".to_owned()]);
+        assert!(
+            owners_outside(&conn, std::iter::empty::<&str>(), &scope)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            sessions_with_text(&conn, std::iter::empty::<&String>())
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut paths = Vec::new();
+        let mut sids = Vec::new();
+        for i in 0..1_100 {
+            let path = format!("/tmp/agent_{i:04}.jsonl");
+            let owner = if i % 3 == 0 {
+                "in_scope".to_owned()
+            } else {
+                format!("out_{i:04}")
+            };
+            insert_file(&conn, &path, &owner);
+            paths.push(path);
+
+            let sid = format!("sess_{i:04}");
+            if i % 2 == 0 {
+                insert_text(&conn, &sid, "u1");
+            }
+            sids.push(sid);
+        }
+
+        let outside = owners_outside(&conn, paths.iter().map(String::as_str), &scope).unwrap();
+        assert!(!outside.contains("in_scope"));
+        assert_eq!(outside.len(), (0..1_100).filter(|i| i % 3 != 0).count());
+
+        let with_text = sessions_with_text(&conn, &sids).unwrap();
+        assert_eq!(with_text.len(), 550);
+        assert!(with_text.contains("sess_0000"));
+        assert!(!with_text.contains("sess_0001"));
+        assert!(with_text.contains("sess_1098"));
+        assert!(!with_text.contains("sess_1099"));
+    }
+
+    #[test]
+    fn query_plans_use_partial_indexes() {
+        let conn = test_conn();
+
+        let adopt_plan = explain_plan(&conn, ADOPTIONS_SQL);
+        let adopt_text = adopt_plan.join("\n");
+        assert!(
+            adopt_text.contains("sessions_superseded"),
+            "expected sessions_superseded in plan:\n{adopt_text}"
+        );
+        assert!(
+            !adopt_plan.iter().any(|l| l.ends_with("SCAN sessions")),
+            "unexpected full table scan in plan:\n{adopt_text}"
+        );
+
+        let bwd_plan = explain_plan(
+            &conn,
+            "SELECT id FROM sessions WHERE continued_in_id IS NOT NULL AND continued_in_id IN ('a', 'b')",
+        );
+        let bwd_text = bwd_plan.join("\n");
+        assert!(
+            bwd_text.contains("sessions_continued_in"),
+            "expected sessions_continued_in in plan:\n{bwd_text}"
+        );
+    }
 }

@@ -5,7 +5,7 @@ mod compute;
 mod plan;
 mod write;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use rayon::prelude::*;
@@ -291,11 +291,17 @@ impl Engine {
         cs.changed.dedup();
         cs.removed.sort();
         let adopt_after = self.index.read(reader::adoptions)?;
+        let before_map: HashMap<&str, &str> = adopt_before
+            .iter()
+            .map(|(o, t)| (o.as_str(), t.as_str()))
+            .collect();
+        let after_map: HashMap<&str, &str> = adopt_after
+            .iter()
+            .map(|(o, t)| (o.as_str(), t.as_str()))
+            .collect();
         let mut moved: BTreeSet<String> = flipped.into_iter().collect();
         for (old, to) in adopt_before.iter().chain(&adopt_after) {
-            let before = adopt_before.iter().find(|(o, _)| o == old).map(|(_, t)| t);
-            let after = adopt_after.iter().find(|(o, _)| o == old).map(|(_, t)| t);
-            if before != after {
+            if before_map.get(old.as_str()) != after_map.get(old.as_str()) {
                 moved.insert(old.clone());
                 moved.insert(to.clone());
             }
