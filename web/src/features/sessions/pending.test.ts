@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LsEntry } from "@/ipc/protocol/ccrpc";
 import type { ProjectSummary } from "@/ipc/bindings";
-import { pendingSessions, projectOfCwd } from "./pending";
+import { NO_PENDING, pendingSessions, projectOfCwd, stablePending, type PendingSession } from "./pending";
 
 const project = (id: string, path: string): ProjectSummary =>
   ({ id, path, displayName: id, missing: false }) as ProjectSummary;
@@ -54,5 +54,58 @@ describe("pendingSessions", () => {
     expect(ids(["pkg"])).toEqual(["a"]);
     expect(ids(["mono"])).toEqual([]);
     expect(ids(["other", "pkg"])).toEqual(["a", "b"]);
+  });
+
+  it("returns the shared NO_PENDING reference when empty", () => {
+    expect(pendingSessions([], new Set(), none, PROJECTS)).toBe(NO_PENDING);
+    expect(pendingSessions([entry("a", "/w/mono")], new Set(["a"]), none, PROJECTS)).toBe(NO_PENDING);
+    expect(pendingSessions([entry("a", "/w/mono")], null, none, PROJECTS)).toBe(NO_PENDING);
+  });
+});
+
+describe("stablePending", () => {
+  const item = (
+    id: string,
+    cwd: string | null = "/w/mono",
+    status: PendingSession["status"] = "idle",
+  ): PendingSession => ({
+    id,
+    cwd,
+    status,
+  });
+
+  it("returns NO_PENDING for empty arrays regardless of previous value", () => {
+    expect(stablePending(NO_PENDING, [])).toBe(NO_PENDING);
+    expect(stablePending([item("a")], [])).toBe(NO_PENDING);
+  });
+
+  it("keeps the previous array reference when all items match on id, cwd, and status", () => {
+    const prev = [item("a", "/w/mono", "idle"), item("b", null, "busy")];
+    const next = [item("a", "/w/mono", "idle"), item("b", null, "busy")];
+    expect(stablePending(prev, next)).toBe(prev);
+  });
+
+  it("returns the new array when an item status changes", () => {
+    const prev = [item("a", "/w/mono", "idle")];
+    const next = [item("a", "/w/mono", "busy")];
+    expect(stablePending(prev, next)).toBe(next);
+  });
+
+  it("returns the new array when an item cwd changes", () => {
+    const prev = [item("a", "/w/mono", "idle")];
+    const next = [item("a", "/w/other", "idle")];
+    expect(stablePending(prev, next)).toBe(next);
+  });
+
+  it("returns the new array when items are added, removed, or reordered", () => {
+    const prev = [item("a", "/w/mono", "idle")];
+    const added = [item("a", "/w/mono", "idle"), item("b", "/w/other", "waiting")];
+    expect(stablePending(prev, added)).toBe(added);
+
+    const removed = [item("a", "/w/mono", "idle")];
+    expect(stablePending(added, removed)).toBe(removed);
+
+    const reordered = [item("b", "/w/other", "waiting"), item("a", "/w/mono", "idle")];
+    expect(stablePending(added, reordered)).toBe(reordered);
   });
 });

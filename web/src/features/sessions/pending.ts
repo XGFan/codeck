@@ -23,6 +23,30 @@ export function projectOfCwd(cwd: string | null, projects: ProjectSummary[]): st
   return best?.id ?? null;
 }
 
+/** Shared empty list so callers see a stable reference when there are no pending Sessions. */
+export const NO_PENDING: PendingSession[] = [];
+
+/**
+ * Keeps `prev` when `next` has the same pending Sessions in the same order (`id`, `cwd`, `status`),
+ * or returns `NO_PENDING` when `next` is empty.
+ */
+export function stablePending(prev: PendingSession[], next: PendingSession[]): PendingSession[] {
+  if (next.length === 0) return NO_PENDING;
+  if (prev.length === next.length) {
+    let same = true;
+    for (let i = 0; i < next.length; i++) {
+      const a = prev[i]!;
+      const b = next[i]!;
+      if (a.id !== b.id || a.cwd !== b.cwd || a.status !== b.status) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return prev;
+  }
+  return next;
+}
+
 /**
  * The placeholder rows: `ccrpc ls` entries whose Session is not in `indexed` (every indexed Session id; null while
  * unknown, then none). Under a Project filter only those whose cwd is in a filtered Project; none under a stats drill.
@@ -33,18 +57,22 @@ export function pendingSessions(
   filter: { projectIds: string[]; drill: boolean },
   projects: ProjectSummary[],
 ): PendingSession[] {
-  if (!indexed || filter.drill) return [];
-  const out: PendingSession[] = [];
-  const seen = new Set<string>();
+  if (!indexed || filter.drill) return NO_PENDING;
+  let out: PendingSession[] | null = null;
+  let seen: Set<string> | null = null;
   for (const e of ls) {
     const id = e.session_id;
-    if (!id || indexed.has(id) || seen.has(id)) continue;
+    if (!id || indexed.has(id) || seen?.has(id)) continue;
     if (filter.projectIds.length > 0) {
       const p = projectOfCwd(e.cwd, projects);
       if (!p || !filter.projectIds.includes(p)) continue;
     }
-    seen.add(id);
-    out.push({ id, cwd: e.cwd, status: e.status === "busy" ? "busy" : e.status === "waiting" ? "waiting" : "idle" });
+    (seen ??= new Set()).add(id);
+    (out ??= []).push({
+      id,
+      cwd: e.cwd,
+      status: e.status === "busy" ? "busy" : e.status === "waiting" ? "waiting" : "idle",
+    });
   }
-  return out;
+  return out ?? NO_PENDING;
 }

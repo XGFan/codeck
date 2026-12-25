@@ -8,11 +8,12 @@ import { formatCount } from "@/lib/format";
 import { useAllSessions, useProjects, useSessionList } from "@/queries";
 import { useUi } from "@/state/ui";
 import { buildSidebar, ROW_PX, type SideSession } from "./groups";
-import { forkingSessions, pendingSessions } from "./pending";
 import { LIST_FOCUS, Row, SidebarColumn, SidebarDialogs, useSidebar, type Selection } from "./Sidebar";
+import { usePendingSessions } from "./usePendingSessions";
 
 /** Stable while the list loads, so the rows are not rebuilt on every render. */
 const NO_SESSIONS: SessionSummary[] = [];
+const NO_PROJECTS: ProjectSummary[] = [];
 
 /**
  * The left column: 「Live」, the added Projects, 「Recent」; while a Project filter (from ⌘K) or a stats drill is on,
@@ -34,18 +35,27 @@ export function SessionList() {
  * Once indexed they are ordinary rows with the same id.
  */
 function usePending(list: SessionSummary[] | undefined, projects: ProjectSummary[] | undefined) {
-  const ls = useConnect((s) => s.ls);
-  const forking = useConnect((s) => s.forking);
+  const hasLsSessions = useConnect((s) => s.ls.some((e) => Boolean(e.session_id)));
   const projectIds = useUi((s) => s.projectIds);
   const drill = useUi((s) => s.statsDrill);
-  const wanted = !drill && ls.some((e) => e.session_id);
+  const wanted = !drill && hasLsSessions;
   // Every Session: which ones are indexed while the filter hides some.
   const { data: all } = useAllSessions(wanted);
-  return useMemo(() => {
-    if (!wanted || !list) return [];
-    const indexed = all ? new Set([...all.map((s) => s.id), ...forkingSessions(forking)]) : null;
-    return pendingSessions(ls, indexed, { projectIds, drill: drill != null }, projects ?? []);
-  }, [wanted, list, all, ls, forking, projectIds, drill, projects]);
+  return usePendingSessions(all, projectIds, drill != null, projects ?? NO_PROJECTS, wanted && list != null);
+}
+
+/** Rows for `FilteredList`, kept stable across unrelated `ccrpc ls` updates when pending Sessions do not change. */
+export function useFilteredRows(data: SessionSummary[] | undefined, projects: ProjectSummary[] | undefined) {
+  const pending = usePending(data, projects);
+  return useMemo<SideSession[]>(() => {
+    // The same rows the sidebar builds (Live state, pending placeholders), as one list.
+    const sb = buildSidebar(data ?? NO_SESSIONS, pending, projects ?? NO_PROJECTS, [], Date.now());
+    const pend = sb.live.filter((s) => s.pending);
+    const rest = [...sb.live.filter((s) => !s.pending), ...sb.recent].sort(
+      (a, b) => b.timeMs - a.timeMs || a.id.localeCompare(b.id),
+    );
+    return [...pend, ...rest];
+  }, [data, pending, projects]);
 }
 
 /**
@@ -59,17 +69,7 @@ function FilteredList({ sel }: { sel: Selection }) {
   const drill = useUi((s) => s.statsDrill);
   const setDrill = useUi((s) => s.setStatsDrill);
   const setProjectIds = useUi((s) => s.setProjectIds);
-  const pending = usePending(data, projects);
-
-  const rows = useMemo<SideSession[]>(() => {
-    // The same rows the sidebar builds (Live state, pending placeholders), as one list.
-    const sb = buildSidebar(data ?? NO_SESSIONS, pending, projects ?? [], [], Date.now());
-    const pend = sb.live.filter((s) => s.pending);
-    const rest = [...sb.live.filter((s) => !s.pending), ...sb.recent].sort(
-      (a, b) => b.timeMs - a.timeMs || a.id.localeCompare(b.id),
-    );
-    return [...pend, ...rest];
-  }, [data, pending, projects]);
+  const rows = useFilteredRows(data, projects);
   const names = useMemo(() => new Map((projects ?? []).map((p) => [p.id, p.displayName])), [projects]);
   const tagOf = (s: SideSession) =>
     s.projectId && !projectIds.includes(s.projectId) ? (names.get(s.projectId) ?? null) : null;

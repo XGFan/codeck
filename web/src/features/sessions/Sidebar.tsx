@@ -46,11 +46,12 @@ import {
 } from "./groups";
 import { NewSessionDialog } from "./NewSessionDialog";
 import { RenameDialog } from "./RenameDialog";
-import { forkingSessions, pendingSessions } from "./pending";
+import { usePendingSessions } from "./usePendingSessions";
 import { openWorkerLaunch } from "./workerLaunch";
 
 const NO_PROJECTS: ProjectSummary[] = [];
 const NO_SESSIONS: SideSession[] = [];
+const NO_PROJECT_IDS: string[] = [];
 
 /** The sidebar's lists from every Session, the `ccrpc ls` placeholders and the added Projects. */
 export function useSidebar(): {
@@ -67,17 +68,13 @@ export function useSidebar(): {
     () => (saved ? saved.filter((e, i) => saved.findIndex((o) => o.path === e.path) === i) : saved),
     [saved],
   );
-  const ls = useConnect((s) => s.ls);
-  const forking = useConnect((s) => s.forking);
+  const pending = usePendingSessions(sessions, NO_PROJECT_IDS, false, projects ?? NO_PROJECTS);
   const qc = useQueryClient();
   const sidebar = useMemo(() => {
     // Without the Projects no Session would find its group for a moment.
     if (!sessions || !projects || entries === undefined) return null;
-    // A Fork under way has no placeholder row: it shows once done (and indexed).
-    const known = new Set([...sessions.map((s) => s.id), ...forkingSessions(forking)]);
-    const pending = pendingSessions(ls, known, { projectIds: [], drill: false }, projects);
     return buildSidebar(sessions, pending, projects, entries ?? [], Date.now());
-  }, [sessions, projects, entries, ls, forking]);
+  }, [sessions, pending, projects, entries]);
   const saves = useRef(0);
   const save = (next: SidebarProject[]) => {
     qc.setQueryData(queryKeys.sidebarProjects, next);
