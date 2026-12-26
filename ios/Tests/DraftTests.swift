@@ -82,6 +82,9 @@ final class DraftTests: XCTestCase {
         XCTAssertEqual(some?.count(for: "限流器"), "", "typed on: that answer is for the text before")
         XCTAssertEqual(FindState(["query": "x", "total": 0, "index": -1])?.count(for: "x"), "无结果")
         XCTAssertEqual(FindState(["query": "x", "total": NSNull(), "index": -1])?.count(for: "x"), "")
+        let failed = FindState(["query": "x", "total": NSNull(), "index": -1, "error": "查找失败：Host 已断开"])
+        XCTAssertEqual(failed?.count(for: "x"), "查找失败")
+        XCTAssertEqual(failed?.count(for: "xy"), "")
     }
 
     func testContextUse() {

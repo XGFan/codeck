@@ -60,9 +60,11 @@ struct FindState: Equatable {
         error = body["error"] as? String
     }
 
-    /// 「2 / 14」 for what is typed now.
+    /// 「2 / 14」 for what is typed now, or that finding it failed.
     func count(for typed: String) -> String {
-        guard typed == query, !typed.trimmingCharacters(in: .whitespaces).isEmpty, let total else { return "" }
+        guard typed == query, !typed.trimmingCharacters(in: .whitespaces).isEmpty else { return "" }
+        if error != nil { return "查找失败" }
+        guard let total else { return "" }
         return total == 0 ? "无结果" : "\(index + 1) / \(total)"
     }
 }
