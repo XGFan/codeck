@@ -60,6 +60,19 @@ test("看着它时一轮结束不标「已完成」", async ({ page }) => {
   await expect(page.getByTestId("done-tag")).toHaveCount(0);
 });
 
+test("设置盖着它时一轮结束标「已完成」，关掉设置即清除", async ({ page }) => {
+  await page.goto("/");
+  await liveRow(page, RICH_TITLE).click();
+  await expect(page.getByTestId("header").getByRole("heading", { name: RICH_TITLE })).toBeVisible();
+  await page.keyboard.press("Meta+,");
+  await expect.poll(() => probe(page, (p) => p.viewing.at(-1))).toBe(null);
+  const id = await endTurn(page);
+  await expect(liveRow(page, RICH_TITLE).getByTestId("done-tag")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => probe(page, (p) => p.viewing.at(-1))).toBe(id);
+  await expect(page.getByTestId("done-tag")).toHaveCount(0);
+});
+
 test("点通知打开它说的 Session", async ({ page }) => {
   await page.goto("/");
   const id = await liveRow(page, WAITING_TITLE).getAttribute("data-session-id");

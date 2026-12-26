@@ -15,10 +15,11 @@ export function useDone(sessionId: string): boolean {
   return useAttentionStore((s) => s.done.includes(sessionId));
 }
 
-/** The Session being looked at: the window is in front and shows it. */
+/** The Session being looked at: the window is in front and shows it (a full page like 「设置」 covers it). */
 function viewing(): string | null {
   if (document.visibilityState !== "visible" || !document.hasFocus()) return null;
-  return useUi.getState().sessionId;
+  const { sessionId, page } = useUi.getState();
+  return page == null ? sessionId : null;
 }
 
 /** Delays an earlier version kept in localStorage go to the Host's settings, once. */
@@ -48,7 +49,7 @@ export function useAttention() {
     window.addEventListener("blur", report);
     document.addEventListener("visibilitychange", report);
     const unUi = useUi.subscribe((s, p) => {
-      if (s.sessionId !== p.sessionId) report();
+      if (s.sessionId !== p.sessionId || s.page !== p.page) report();
     });
 
     const store = useAttentionStore.getState();
