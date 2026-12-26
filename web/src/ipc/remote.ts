@@ -336,10 +336,22 @@ export function createRemoteApi(target: string | RemoteTransport): RemoteApi {
         const workers = parseHaaWorkers(raw);
         if (workers && haaId) cb(haaId, workers);
       };
-      const read = () => void (haaId && rpc<string>("haa_workers").then(give, () => {}));
+      // What came or was asked for after a read went out is newer than its answer.
+      let latest = 0;
+      const read = () => {
+        if (!haaId) return;
+        const at = ++latest;
+        void rpc<string>("haa_workers").then(
+          (raw) => at === latest && give(raw),
+          () => {},
+        );
+      };
       haaReads.add(read);
       resyncs.add(read);
-      const un = await listen<{ workers: string }>("haa-workers-event", (p) => give(p.workers));
+      const un = await listen<{ workers: string }>("haa-workers-event", (p) => {
+        latest++;
+        give(p.workers);
+      });
       return () => {
         haaReads.delete(read);
         resyncs.delete(read);
