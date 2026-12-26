@@ -234,7 +234,7 @@ struct Composer<Footer: View>: View {
             case .blocked(let why): return model.connect.setError(sessionId, why)
             case .native(let name, let args):
                 // `/plan <words>`: the words go as typed, now in plan mode.
-                guard let words = await native(name, args) else { return }
+                guard let words = await native(name, args, typed: body) else { return }
                 // Not over what was typed meanwhile.
                 guard body_ == body else { return }
                 text = words
@@ -276,8 +276,12 @@ struct Composer<Footer: View>: View {
     }
 
     /// A command CoDeck does itself; the box is emptied once it is taken. Returns what to send after it, if anything.
-    private func native(_ name: String, _ args: String) async -> String? {
+    private func native(_ name: String, _ args: String, typed body: String) async -> String? {
         let store = model.connect
+        // Not of what was typed while the command ran.
+        func empty() {
+            if body_ == body { text = "" }
+        }
         switch name {
         case "help":
             text = "/"
@@ -285,12 +289,12 @@ struct Composer<Footer: View>: View {
             text = ""
             picking = name == "model" ? .model : .effort
         case "model":
-            if await run(["type": "set_model", "model": .string(args)], "切换模型") { text = "" }
+            if await run(["type": "set_model", "model": .string(args)], "切换模型") { empty() }
         case "effort":
-            if await run(["type": "set_effort", "level": .string(args)], "切换思考等级") { text = "" }
+            if await run(["type": "set_effort", "level": .string(args)], "切换思考等级") { empty() }
         case "plan":
             guard await run(["type": "set_mode", "mode": "plan"], "切换权限模式") else { return nil }
-            if args.isEmpty || args == "open" { text = "" } else { return args }
+            if args.isEmpty || args == "open" { empty() } else { return args }
         case "tasks":
             text = ""
             showingTasks = true
@@ -306,7 +310,7 @@ struct Composer<Footer: View>: View {
             store.renameAsked.insert(sessionId)
         case "rename":
             sending = true
-            if await store.rename(c, sessionId, to: args) { text = "" }
+            if await store.rename(c, sessionId, to: args) { empty() }
             sending = false
         case "status", "hooks", "permissions", "skills":
             text = ""
@@ -320,7 +324,7 @@ struct Composer<Footer: View>: View {
             defer { sending = false }
             do {
                 exported = Exported(markdown: try await store.exportMarkdown(sessionId: id))
-                text = ""
+                empty()
                 store.setError(sessionId, nil)
             } catch {
                 store.setError(sessionId, "导出失败：\(ConnectStore.text(error))")
