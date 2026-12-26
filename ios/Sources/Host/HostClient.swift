@@ -162,6 +162,13 @@ struct HostClient: Sendable {
         try await call("attention_done", args: [String: String]())
     }
 
+    /// The zone the Host counts the statistics' days in; nil from an older Host.
+    func timeZone() async throws -> TimeZone? {
+        struct AppInfo: Decodable { var timeZone: String? }
+        let info: AppInfo = try await call("get_app_info", args: [String: String]())
+        return info.timeZone.flatMap(TimeZone.init(identifier:))
+    }
+
     /// Usage and Cost over `range` (nil: everything).
     func stats(_ range: TimeRange?) async throws -> Stats {
         try await call("get_stats", args: ["req": ["timeRange": range]])

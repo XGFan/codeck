@@ -218,6 +218,20 @@ final class StatsTests: XCTestCase {
         XCTAssertNil(none)
     }
 
+    /// A Host elsewhere: a month is its month, so the days it counted are all in the bars.
+    func testDaysAreTheHosts() {
+        Calendar.hostZone.withLock { $0 = TimeZone(identifier: "UTC") }
+        defer { Calendar.hostZone.withLock { $0 = nil } }
+        // 2026-12-01 00:30 in Shanghai, still November there.
+        let now = at("2026-12-01 00:30")
+        let month = StatsRange(kind: .month).resolve(now: now, anchorMs: nil)
+        XCTAssertEqual(month.start, at("2026-11-01 08:00"))
+        let daily = [row("2026-11-30", cost: 2, requests: 3)]
+        XCTAssertEqual(UsageSeries(daily, metric: .cost, range: month, now: now).bars.map(\.total).reduce(0, +), 2)
+        XCTAssertTrue(Frequency.months(daily, range: month, now: now).summary.hasPrefix("1 天有请求"))
+        XCTAssertEqual(Calendar.statsNote(now: now).isEmpty, TimeZone.current.secondsFromGMT(for: now) == 0)
+    }
+
     // MARK: Store
 
     private func plan(resets: Double) -> PlanUsage {

@@ -55,6 +55,15 @@ pub(crate) fn local_time(ts_ms: i64) -> Option<NaiveDateTime> {
         .map(|d| d.naive_local())
 }
 
+/// The name of the zone [`local_time`] is in: `TZ` first, as chrono reads it.
+pub(crate) fn time_zone() -> Option<String> {
+    std::env::var("TZ")
+        .ok()
+        .map(|tz| tz.trim_start_matches(':').to_owned())
+        .filter(|tz| !tz.is_empty())
+        .or_else(|| iana_time_zone::get_timezone().ok())
+}
+
 /// Inclusive `[from, to]` bounds of an optional time range (unbounded sides are `i64` extremes).
 pub(crate) fn range_bounds(r: Option<&TimeRange>) -> (i64, i64) {
     let from = r.and_then(|r| r.from_ms).map_or(i64::MIN, |v| v as i64);

@@ -22,6 +22,8 @@ pub struct AppInfo {
     pub data_root_exists: bool,
     pub cache_dir: String,
     pub schema_version: u32,
+    /// The zone the statistics' days are in (`Asia/Shanghai`); `None` when the system does not say.
+    pub time_zone: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Type, Clone, Copy, Debug, Default, PartialEq, Eq)]

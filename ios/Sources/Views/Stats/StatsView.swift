@@ -103,6 +103,11 @@ struct StatsView: View {
     private func load() async {
         guard let client = model.client else { return }
         let model = model, generation = model.generation
+        // Before the range is worked out: its days are the Host's. Should this fail, reading the figures says so.
+        do {
+            let zone = try await client.timeZone()
+            Calendar.hostZone.withLock { $0 = zone }
+        } catch {}
         await store.load(range) { range in
             try await Self.reporting(model, generation) { try await client.stats(range) }
         }
@@ -168,8 +173,9 @@ private struct RangeBar: View {
                     step("chevron.right", "下一\(unit)", by: 1).disabled(range.offset >= 0)
                 }
             }
-            if !resolved.detail.isEmpty {
-                Text(resolved.detail).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+            let detail = [resolved.detail, Calendar.statsNote(now: now)].filter { !$0.isEmpty }.joined(separator: " · ")
+            if !detail.isEmpty {
+                Text(detail).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
             }
         }
         .padding(.horizontal, 4)

@@ -22,6 +22,7 @@ export const appInfo = {
   dataRootExists: true,
   cacheDir: "/Users/dev/Library/Caches/dev.joy.codeck",
   schemaVersion: 1,
+  timeZone: "Asia/Shanghai",
 } satisfies AppInfo;
 
 export const indexStatus = {

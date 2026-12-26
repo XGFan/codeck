@@ -21,6 +21,7 @@ aho-corasick.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 chrono.workspace = true
+iana-time-zone.workspace = true
 libc.workspace = true
 parking_lot.workspace = true
 crossbeam-channel.workspace = true

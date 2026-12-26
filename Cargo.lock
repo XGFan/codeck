@@ -725,6 +725,7 @@ dependencies = [
  "chrono",
  "crossbeam-channel",
  "dirs",
+ "iana-time-zone",
  "libc",
  "memchr",
  "parking_lot",

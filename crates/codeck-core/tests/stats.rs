@@ -428,6 +428,8 @@ fn tz_probe() {
         return;
     }
     let env = scanned(MIXED);
+    // The iPhone counts its days in the zone this names.
+    assert_eq!(env.engine.app_info().time_zone, std::env::var("TZ").ok());
     let st = all_time(&env);
     let mut by_day: BTreeMap<String, u32> = BTreeMap::new();
     for d in &st.daily {

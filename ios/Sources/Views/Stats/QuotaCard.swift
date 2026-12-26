@@ -54,7 +54,7 @@ struct QuotaCard: View {
     }
 
     private func note(_ usage: PlanUsage, _ error: String?) -> String {
-        let time = DayKey.time(Date(timeIntervalSince1970: usage.fetchedMs / 1000), .stats)
+        let time = DayKey.time(Date(timeIntervalSince1970: usage.fetchedMs / 1000), .current)
         if error != nil { return "读取失败，显示的是 \(time) 的数据" }
         return [usage.plan.map { $0.prefix(1).uppercased() + $0.dropFirst() }, "\(time) 更新"].compactMap { $0 }.joined(separator: " · ")
     }

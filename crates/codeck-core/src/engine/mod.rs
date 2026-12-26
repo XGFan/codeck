@@ -247,6 +247,7 @@ impl Engine {
             data_root_exists: self.cfg.data_root.is_dir(),
             cache_dir: self.cfg.cache_dir.display().to_string(),
             schema_version: SCHEMA_VERSION,
+            time_zone: crate::stats::time_zone(),
         }
     }
 

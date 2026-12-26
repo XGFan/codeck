@@ -247,6 +247,8 @@ export type AppInfo = {
 	dataRootExists: boolean,
 	cacheDir: string,
 	schemaVersion: number,
+	/**  The zone the statistics' days are in (`Asia/Shanghai`); `None` when the system does not say. */
+	timeZone: string | null,
 };
 
 export type AssistantBlock = ({ kind: "text"; text: string }) & { blockType?: never; rawJson?: never } | 

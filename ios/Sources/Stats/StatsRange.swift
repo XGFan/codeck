@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The statistics' time range (web/src/features/stats/range.ts): a day, a usage cycle or a calendar month (paged with
 /// `offset`, 0 = the current one), the last N days up to now, or everything.
@@ -128,11 +129,19 @@ struct ResolvedRange: Equatable, Sendable {
 }
 
 extension Calendar {
-    /// The Host's days are Gregorian, whichever calendar the iPhone is set to.
+    /// The zone the Host counts days in; nil until it said (an older Host never does): this iPhone's.
+    static let hostZone = OSAllocatedUnfairLock<TimeZone?>(initialState: nil)
+
+    /// The Host's days: Gregorian and in its zone, whichever calendar and zone the iPhone is set to.
     static var stats: Calendar {
         var c = Calendar(identifier: .gregorian)
-        c.timeZone = .current
+        c.timeZone = hostZone.withLock { $0 } ?? .current
         return c
+    }
+
+    /// Said beside the times shown when the Host's clock is not this iPhone's.
+    static func statsNote(now: Date) -> String {
+        stats.timeZone.secondsFromGMT(for: now) == TimeZone.current.secondsFromGMT(for: now) ? "" : "按 Host 的时区"
     }
 }
 
