@@ -776,9 +776,9 @@ impl Engine {
         if self.queue.is_empty() {
             return err("bad_request", "队列里没有要发的内容");
         }
+        self.keys(key::CTRL_ENTER)?;
         let out = self.turns.send_now();
         self.apply_turns(out);
-        self.keys(key::CTRL_ENTER)?;
         if self.wait_after_keys(Duration::from_secs(5), |e| e.queue.is_empty()) {
             Ok(json!({}))
         } else {
