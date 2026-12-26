@@ -174,3 +174,21 @@ test("新建 Session 失败：页面上写明原因，没有输入框，不显�
   await expect(page.getByText("ccrpc 已退出")).toHaveCount(0);
   expect(await lastSent(page, "exit")).toBeUndefined();
 });
+
+test("启动中发的提示词，启动失败后在同一目录再新建时回到输入框", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => Object.assign(window.__cvCcrpc!, { newFails: true, newStartMs: 1500 }));
+  await page.getByTestId("new-session").click();
+  await page.getByTestId("new-session-other").click();
+  await page.getByTestId("connect-input").fill("先看看目录结构");
+  await page.getByTestId("connect-input").press("Enter");
+  await expect(page.getByTestId("header").getByTestId("connect-error")).toBeVisible();
+  await expect(page.getByTestId("connect-input")).toHaveCount(0);
+
+  await page.getByTestId("new-session").click();
+  await page.getByTestId("new-session-other").click();
+  await expect(page.getByTestId("connect-input")).toHaveValue("先看看目录结构");
+  await expect(state(page)).toContainText("空闲");
+  await expect(page.getByTestId("connect-input")).toHaveValue("先看看目录结构");
+  expect(await lastSent(page, "prompt")).toBeUndefined();
+});

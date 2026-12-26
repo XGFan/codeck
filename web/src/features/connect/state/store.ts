@@ -578,6 +578,15 @@ export const useConnect = create<ConnectStore>((set, get) => {
         const conn = await api.ccrpcNew(dir);
         // Its page opens now, on the connection's id; claude names the Session in a second or two.
         select(conn);
+        // A New here that did not start left its prompt behind: it goes into this one's box.
+        const failed = Object.values(get().conns).find(
+          (c) => c.newIn === dir && !c.sessionId && !isLive(c) && get().drafts[c.conn],
+        );
+        if (failed)
+          set((s) => {
+            const { [failed.conn]: draft, ...drafts } = s.drafts;
+            return { drafts: { ...drafts, [conn]: draft } };
+          });
         addConn(conn, null, null, null, dir);
       } catch (e) {
         set({ newError: `新建 Session 失败：${errorText(e)}` });
