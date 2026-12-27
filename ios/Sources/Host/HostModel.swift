@@ -365,8 +365,24 @@ final class HostModel {
         )
     }
 
+    /// Reads the zone the Host counts the statistics' days in. A read that fails leaves the one known; without one it
+    /// throws, as the days would be another zone's.
+    func readZone() async throws {
+        guard let client else { return }
+        let gen = generation
+        do {
+            let zone = try await client.timeZone()
+            guard generation == gen else { return }
+            Calendar.hostZone.withLock { $0 = zone }
+        } catch {
+            guard generation == gen, Calendar.hostZone.withLock({ $0 }) == nil else { return }
+            throw error
+        }
+    }
+
     private func use(_ paired: PairedHost) {
         generation += 1
+        Calendar.hostZone.withLock { $0 = nil }
         let gen = generation
         disconnectEpoch += 1
         stream?.stop()

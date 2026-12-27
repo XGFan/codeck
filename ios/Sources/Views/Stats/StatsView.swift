@@ -103,13 +103,15 @@ struct StatsView: View {
     private func load() async {
         guard let client = model.client else { return }
         let model = model, generation = model.generation
-        // Before the range is worked out: its days are the Host's. Should this fail, reading the figures says so.
-        do {
-            let zone = try await client.timeZone()
-            Calendar.hostZone.withLock { $0 = zone }
-        } catch {}
-        await store.load(range) { range in
-            try await Self.reporting(model, generation) { try await client.stats(range) }
+        // Before the range is worked out: its days are the Host's.
+        var unknownZone: (any Error)?
+        do { try await model.readZone() } catch { unknownZone = error }
+        guard model.generation == generation else { return }
+        await store.load(range) { [unknownZone] range in
+            try await Self.reporting(model, generation) {
+                if let unknownZone { throw unknownZone }
+                return try await client.stats(range)
+            }
         }
     }
 

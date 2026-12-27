@@ -1236,6 +1236,60 @@ final class PairingTests: XCTestCase {
         XCTAssertFalse(model.isRedeeming)
     }
 
+    /// The statistics' zone is the Host's: not the one before it, nor from an answer of it that comes late.
+    @MainActor
+    func testHostModelZoneIsOfTheCurrentHost() async throws {
+        let suite = "PairingTests.zone.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            Calendar.hostZone.withLock { $0 = nil }
+        }
+        let store = HostStore(defaults: defaults, keychain: MemoryKeychain(), allowLoopback: false)
+        try store.save(PairedHost(
+            address: HostAddress(host: "10.0.0.1", port: 38471), fingerprint: Self.validFP, deviceId: "devA", token: "tokA"
+        ))
+        let asked = CallRecorder(), releaseA = DispatchSemaphore(value: 0)
+        let stubSession = StubURLProtocol.makeSession()
+        StubURLProtocol.handler = { req in
+            guard String(decoding: StubURLProtocol.body(of: req), as: UTF8.self).contains("get_app_info") else {
+                return (200, Data(#"{"result":[]}"#.utf8), [:])
+            }
+            guard req.url?.host == "10.0.0.1" else { return (500, Data(), [:]) }
+            asked.record("A")
+            if asked.calls.count > 1 { _ = releaseA.wait(timeout: .now() + 5) }
+            return (200, Data(#"{"result":{"timeZone":"Pacific/Kiritimati"}}"#.utf8), [:])
+        }
+        let model = HostModel(
+            store: store,
+            clientFactory: { host, _ in HostClient(host: host, session: stubSession) },
+            streamFactory: { host, _ in EventStream(host: host, session: stubSession) }
+        )
+        model.pause()
+        try await model.readZone()
+        XCTAssertEqual(Calendar.stats.timeZone.identifier, "Pacific/Kiritimati")
+
+        let late = Task { try await model.readZone() }
+        for _ in 0..<200 where asked.calls.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        let deps = PairingDependencies(
+            checkHealth: { _, _, _ in HostHealth(product: "CoDeck", apiVersion: 2, version: nil) },
+            checkToken: { _, _, _ in },
+            pair: { _, _, _, _ in ("devB", "tokB") },
+            save: { try store.save($0) }
+        )
+        let link = PairingLink(hosts: ["10.0.0.2"], port: 38471, fingerprint: Self.otherFP, key: Self.validKey)
+        let paired = try await model.pair(with: link, dependencies: deps)
+        model.pause()
+        XCTAssertTrue(paired)
+        releaseA.signal()
+        try await late.value
+        XCTAssertNil(Calendar.hostZone.withLock { $0 })
+        do {
+            try await model.readZone()
+            XCTFail("The zone of B is not known")
+        } catch {}
+    }
+
     @MainActor
     func testHostModelDeletesOldKeychainItemOnlyAfterUseSwitchesConnection() async throws {
         let suite = "PairingTests.keychainOrder.\(UUID().uuidString)"
