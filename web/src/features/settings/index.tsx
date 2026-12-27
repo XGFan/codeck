@@ -11,7 +11,7 @@ import {
   SquareTerminal,
 } from "lucide-react";
 import { Tabs } from "radix-ui";
-import { type ReactNode, useEffect, useLayoutEffect } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { notifyAvailable } from "@/features/attention";
 import { CcrpcSettings } from "@/features/connect";
@@ -32,9 +32,10 @@ interface PageDef {
   body: () => ReactNode;
 }
 
-const NAV: { title: string; pages: PageDef[] }[] = [
-  { title: "用量", pages: [{ id: "stats", label: "统计", icon: ChartColumn, body: StatsPage }] },
+const NAV: { id: string; title: string; pages: PageDef[] }[] = [
+  { id: "usage", title: "用量", pages: [{ id: "stats", label: "统计", icon: ChartColumn, body: StatsPage }] },
   {
+    id: "app",
     title: "应用",
     pages: [
       { id: "general", label: "通用", icon: SlidersHorizontal, body: GeneralPage },
@@ -43,6 +44,7 @@ const NAV: { title: string; pages: PageDef[] }[] = [
     ],
   },
   {
+    id: "claude-code",
     title: "Claude Code",
     pages: [
       { id: "data", label: "数据", icon: Database, body: DataPage },
@@ -54,6 +56,14 @@ const NAV: { title: string; pages: PageDef[] }[] = [
 
 const ROW =
   "flex h-[30px] w-full cursor-default items-center gap-[8px] rounded-lg px-[10px] text-left text-[13px] focus-ring-inset";
+
+function isFocusableVisible(el: HTMLElement | null): el is HTMLElement {
+  if (!el || !el.isConnected) return false;
+  if (el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") return false;
+  const style = getComputedStyle(el);
+  if (style.visibility === "hidden" || style.display === "none") return false;
+  return el.getClientRects().length > 0;
+}
 
 /** ⌘, opens 「设置」 where it was last, or leaves it. Mounted all the time; the pages only while open. */
 export function SettingsRoot() {
@@ -76,13 +86,54 @@ export function SettingsRoot() {
 function SettingsView({ page }: { page: SettingsPageId }) {
   const setPage = useUi((s) => s.setPage);
   const sidebarWidth = useUi((s) => s.sidebarWidth);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const restoreTimerRef = useRef<number | null>(null);
 
-  // What had the keyboard has it again on return (once it is shown). Until then nothing has: Tab starts at 「返回」, and
-  // no page's row is ringed for being clicked after ⌘,.
+  // Capture the opener once (StrictMode runs layout effects twice), move focus into the active tab on open,
+  // and restore focus to the opener (or visible settings button) on close unless another overlay took focus.
   useLayoutEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    before?.blur();
-    return () => void setTimeout(() => before?.isConnected && before.focus(), 0);
+    if (restoreTimerRef.current !== null) {
+      window.clearTimeout(restoreTimerRef.current);
+      restoreTimerRef.current = null;
+    }
+
+    const root = rootRef.current;
+    if (openerRef.current === null) {
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        !root?.contains(active)
+      ) {
+        openerRef.current = active;
+      }
+    }
+
+    const activeTab = root?.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"], [role="tab"][data-state="active"]',
+    );
+    (activeTab ?? backRef.current)?.focus();
+
+    return () => {
+      restoreTimerRef.current = window.setTimeout(() => {
+        restoreTimerRef.current = null;
+        if (useUi.getState().page != null || popupOpen()) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        const opener = openerRef.current;
+        if (isFocusableVisible(opener)) {
+          opener.focus();
+          return;
+        }
+        const fallback = document.querySelector<HTMLElement>('[data-testid="settings-button"]');
+        if (isFocusableVisible(fallback)) {
+          fallback.focus();
+        }
+      }, 0);
+    };
   }, []);
 
   // Before the popups' own Esc (radix listens on the document): with one open the key is that one's.
@@ -99,6 +150,7 @@ function SettingsView({ page }: { page: SettingsPageId }) {
 
   return (
     <Tabs.Root
+      ref={rootRef}
       data-testid="settings"
       orientation="vertical"
       value={page}
@@ -114,6 +166,7 @@ function SettingsView({ page }: { page: SettingsPageId }) {
         <div data-tauri-drag-region="deep" className="h-10 shrink-0" />
         <div className="shrink-0 px-[6px]">
           <button
+            ref={backRef}
             type="button"
             data-testid="settings-back"
             title="返回（Esc）"
@@ -124,33 +177,39 @@ function SettingsView({ page }: { page: SettingsPageId }) {
             返回
           </button>
         </div>
-        <Tabs.List className="flex min-h-0 flex-1 flex-col gap-[14px] overflow-y-auto px-[6px] pt-[14px] pb-[10px]">
-          {NAV.map((g) => (
-            <div key={g.title} role="presentation" className="flex flex-col">
-              <div
-                role="presentation"
-                className="flex h-[26px] items-center px-[10px] text-[11px] font-medium text-tertiary"
-              >
-                {g.title}
-              </div>
-              {g.pages.map((p) => (
-                <Tabs.Trigger
-                  key={p.id}
-                  value={p.id}
-                  // A click does not take the keyboard: after ⌘, WebKit would ring the row it lands on.
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setPage(p.id)}
-                  className={cn(
-                    ROW,
-                    "text-text/78 hover:bg-text/4 data-[state=active]:bg-selection data-[state=active]:text-text",
-                  )}
+        <Tabs.List
+          aria-label="设置分类"
+          className="flex min-h-0 flex-1 flex-col gap-[14px] overflow-y-auto px-[6px] pt-[14px] pb-[10px]"
+        >
+          {NAV.map((g) => {
+            const headingId = `settings-group-${g.id}`;
+            return (
+              <div key={g.id} role="presentation" className="flex flex-col">
+                <div
+                  id={headingId}
+                  aria-hidden="true"
+                  className="flex h-[26px] items-center px-[10px] text-[11px] font-medium text-tertiary"
                 >
-                  <p.icon size={15} strokeWidth={1.6} className="shrink-0 text-secondary" aria-hidden />
-                  {p.label}
-                </Tabs.Trigger>
-              ))}
-            </div>
-          ))}
+                  {g.title}
+                </div>
+                {g.pages.map((p) => (
+                  <Tabs.Trigger
+                    key={p.id}
+                    value={p.id}
+                    aria-describedby={headingId}
+                    onClick={() => setPage(p.id)}
+                    className={cn(
+                      ROW,
+                      "text-text/78 hover:bg-text/4 data-[state=active]:bg-selection data-[state=active]:text-text",
+                    )}
+                  >
+                    <p.icon size={15} strokeWidth={1.6} className="shrink-0 text-secondary" aria-hidden />
+                    {p.label}
+                  </Tabs.Trigger>
+                ))}
+              </div>
+            );
+          })}
         </Tabs.List>
       </nav>
       <main className="relative min-w-0 flex-1">

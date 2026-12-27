@@ -397,10 +397,16 @@ test("设置占满窗口，返回后对话的位置与草稿还在；从设置�
   await expect(settings.getByRole("tab", { name: "通用" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByTestId("header")).toBeHidden();
   await expect(input).toBeHidden();
-  await settings.getByRole("tab", { name: "数据" }).click();
-  // Clicked, not reached by the keyboard: no focus ring.
-  await expect(settings.getByRole("tab", { name: "数据" })).toHaveAttribute("aria-selected", "true");
-  await expect(settings.getByRole("tab", { name: "数据" })).not.toBeFocused();
+  const dataTab = settings.getByRole("tab", { name: "数据" });
+  await dataTab.click();
+  // Clicked, not reached by the keyboard: no visible focus ring.
+  await expect(dataTab).toHaveAttribute("aria-selected", "true");
+  const clickFocus = await dataTab.evaluate((el) => ({
+    matchesFocusVisible: el.matches(":focus-visible"),
+    outlineStyle: getComputedStyle(el).outlineStyle,
+  }));
+  expect(clickFocus.matchesFocusVisible).toBe(false);
+  expect(clickFocus.outlineStyle).toBe("none");
 
   await settings.getByTestId("settings-back").click();
   await expect(settings).toHaveCount(0);
@@ -414,4 +420,51 @@ test("设置占满窗口，返回后对话的位置与草稿还在；从设置�
   await page.keyboard.press("Meta+k");
   await expect(page.getByTestId("search")).toBeVisible();
   await expect(settings).toHaveCount(0);
+});
+
+test("设置导航 tablist 具备可访问名称与分组描述，打开与关闭正确管理焦点", async ({ page }) => {
+  await openApp(page);
+  const settingsBtn = page.getByTestId("settings-button");
+  const settings = page.getByTestId("settings");
+
+  // Open via Enter on settings-button -> focus moves to the active tab.
+  await settingsBtn.focus();
+  await expect(settingsBtn).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(settings).toBeVisible();
+
+  const tablist = settings.getByRole("tablist", { name: "设置分类" });
+  await expect(tablist).toBeVisible();
+  await expect(tablist).toMatchAriaSnapshot(`
+    - tablist "设置分类":
+      - tab "统计"
+      - tab "通用" [selected]
+      - tab "通知"
+      - tab "iPhone"
+      - tab "数据"
+      - tab "ccrpc"
+      - tab "格式兼容性"
+  `);
+
+  const generalTab = tablist.getByRole("tab", { name: "通用" });
+  await expect(generalTab).toBeFocused();
+  const groupId = await generalTab.getAttribute("aria-describedby");
+  expect(groupId).toBeTruthy();
+  const groupHeading = settings.locator(`#${groupId}`);
+  await expect(groupHeading).toHaveAttribute("aria-hidden", "true");
+  await expect(groupHeading).toHaveText("应用");
+
+  // Close via Escape -> focus returns to settings-button.
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await expect(settingsBtn).toBeFocused();
+
+  // Open via Meta+, -> focus moves to the active tab; close via settings-back click -> focus returns to settings-button.
+  await page.keyboard.press("Meta+,");
+  await expect(settings).toBeVisible();
+  await expect(tablist.getByRole("tab", { name: "通用" })).toBeFocused();
+
+  await settings.getByTestId("settings-back").click();
+  await expect(settings).toHaveCount(0);
+  await expect(settingsBtn).toBeFocused();
 });
