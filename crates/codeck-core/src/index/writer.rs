@@ -883,17 +883,6 @@ pub fn prune_projects(conn: &Connection) -> CoreResult<usize> {
     )?)
 }
 
-/// Distinct files the edit tools of a session (main and subagents) wrote; rejected or failed calls
-/// wrote nothing.
-pub fn edited_paths(conn: &Connection, session_id: &str) -> CoreResult<Vec<String>> {
-    let mut st = conn.prepare_cached(
-        "SELECT DISTINCT file_path FROM tool_calls
-         WHERE session_id=?1 AND file_path IS NOT NULL AND is_error = 0",
-    )?;
-    let rows = st.query_map([session_id], |r| r.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
 /// Replaces the Projects a session edited; returns true when the set changed.
 pub fn write_session_projects(
     conn: &Connection,

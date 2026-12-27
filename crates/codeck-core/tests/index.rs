@@ -964,3 +964,155 @@ fn after_a_failed_sync_the_next_batch_scans_everything() {
     env.apply(&basic);
     assert_eq!(messages(&db, ids::BRANCH), before + 1);
 }
+
+#[test]
+fn incremental_append_gates_edited_projects_and_handles_tool_errors() {
+    use codeck_core::model::SessionQuery;
+    let work = tempfile::tempdir().unwrap();
+    let ws = fs::canonicalize(work.path()).unwrap().join("ws");
+    for repo in ["api", "web", "lib"] {
+        fs::create_dir_all(ws.join(repo).join(".git")).unwrap();
+    }
+    let root = tempfile::tempdir().unwrap();
+    let sid = "22222222-3333-4444-5555-666666666666";
+    let dir = root.path().join("projects/-ws");
+    fs::create_dir_all(&dir).unwrap();
+    let main = dir.join(format!("{sid}.jsonl"));
+
+    let edit_with_id = |id: &str, file: &Path| {
+        format!(
+            r#"[{{"type":"tool_use","id":"{id}","name":"Edit","input":{{"file_path":"{f}"}}}}]"#,
+            f = file.display()
+        )
+    };
+    let tool_err = |id: &str| {
+        format!(
+            r#"[{{"type":"tool_result","tool_use_id":"{id}","is_error":true,"content":"failed"}}]"#
+        )
+    };
+
+    fs::write(
+        &main,
+        entry_line("user", "u1", "", sid, &ws, r#""edit repos""#)
+            + &entry_line(
+                "assistant",
+                "a1",
+                "u1",
+                sid,
+                &ws,
+                &edit_with_id("tu-api-1", &ws.join("api/a.rs")),
+            )
+            + &entry_line(
+                "assistant",
+                "a2",
+                "a1",
+                sid,
+                &ws,
+                &edit_with_id("tu-api-2", &ws.join("api/a.rs")),
+            )
+            + &entry_line(
+                "assistant",
+                "a3",
+                "a2",
+                sid,
+                &ws,
+                &edit_with_id("tu-lib-1", &ws.join("lib/b.rs")),
+            )
+            + &entry_line(
+                "assistant",
+                "a4",
+                "a3",
+                sid,
+                &ws,
+                &edit_with_id("tu-web-1", &ws.join("web/c.rs")),
+            )
+            + &entry_line(
+                "assistant",
+                "a5",
+                "a4",
+                sid,
+                &ws,
+                &edit_with_id("tu-web-2", &ws.join("web/d.rs")),
+            ),
+    )
+    .unwrap();
+
+    let cache = tempfile::tempdir().unwrap();
+    let engine = open_engine(root.path(), cache.path());
+    engine.scan_all(&|_| {}).unwrap();
+
+    let id = |name: &str| ws.join(name).to_string_lossy().into_owned();
+    let edited_ids = || {
+        let mut v = engine
+            .list_sessions(&SessionQuery::default())
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap()
+            .edited_project_ids;
+        v.sort();
+        v
+    };
+    assert_eq!(edited_ids(), vec![id("api"), id("lib"), id("web")]);
+
+    // 1. Non-edit append: projects_changed stays false and edited_project_ids is preserved.
+    append(
+        &main,
+        &(entry_line("user", "u2", "a5", sid, &ws, r#""just chatting""#)
+            + &entry_line(
+                "assistant",
+                "a6",
+                "u2",
+                sid,
+                &ws,
+                r#"[{"type":"text","text":"ok"}]"#,
+            )),
+    );
+    let cs = engine.apply_changes(std::slice::from_ref(&main)).unwrap();
+    assert!(!cs.projects_changed);
+    assert_eq!(edited_ids(), vec![id("api"), id("lib"), id("web")]);
+
+    // 2. Appending is_error:true for the sole `lib` edit removes `lib` from session_projects.
+    append(
+        &main,
+        &entry_line("user", "u3", "a6", sid, &ws, &tool_err("tu-lib-1")),
+    );
+    let cs = engine.apply_changes(std::slice::from_ref(&main)).unwrap();
+    assert!(cs.projects_changed);
+    assert_eq!(edited_ids(), vec![id("api"), id("web")]);
+
+    // 3. Appending is_error:true for one of two `api/a.rs` edits keeps `api`.
+    append(
+        &main,
+        &entry_line("user", "u4", "u3", sid, &ws, &tool_err("tu-api-1")),
+    );
+    let cs = engine.apply_changes(std::slice::from_ref(&main)).unwrap();
+    assert!(!cs.projects_changed);
+    assert_eq!(edited_ids(), vec![id("api"), id("web")]);
+
+    // 4. Appending is_error:true for `web/c.rs` keeps `web` (since `web/d.rs` is still valid),
+    //    then failing `web/d.rs` removes `web`.
+    append(
+        &main,
+        &entry_line("user", "u5", "u4", sid, &ws, &tool_err("tu-web-1")),
+    );
+    let cs = engine.apply_changes(std::slice::from_ref(&main)).unwrap();
+    assert!(!cs.projects_changed);
+    assert_eq!(edited_ids(), vec![id("api"), id("web")]);
+
+    append(
+        &main,
+        &entry_line("user", "u6", "u5", sid, &ws, &tool_err("tu-web-2")),
+    );
+    let cs = engine.apply_changes(std::slice::from_ref(&main)).unwrap();
+    assert!(cs.projects_changed);
+    assert_eq!(edited_ids(), vec![id("api")]);
+
+    // 5. Incremental DB state matches a fresh full-scan oracle identically.
+    let oracle_cache = tempfile::tempdir().unwrap();
+    let oracle_engine = open_engine(root.path(), oracle_cache.path());
+    oracle_engine.scan_all(&|_| {}).unwrap();
+    let db = Connection::open(cache.path().join("index.sqlite")).unwrap();
+    let oracle = Connection::open(oracle_cache.path().join("index.sqlite")).unwrap();
+    assert_eq!(index_dump(&db), index_dump(&oracle));
+}

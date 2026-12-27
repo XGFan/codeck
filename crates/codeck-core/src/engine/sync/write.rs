@@ -1,6 +1,6 @@
 //! Writing computed sessions, edited Projects and billing inside the sync transactions.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -8,7 +8,6 @@ use super::compute::SessionWork;
 use crate::engine::ChangeSet;
 use crate::error::CoreResult;
 use crate::index::writer::{self, FileWrite, ProjectRow, SessionRow};
-use crate::project;
 
 // -------------------------------------------------------------------- write
 
@@ -80,7 +79,6 @@ pub(super) fn write_work(
     w: &SessionWork,
     cs: &mut ChangeSet,
     neighbors: &mut HashSet<String>,
-    resolver: &mut project::Resolver,
 ) -> CoreResult<()> {
     for (id, size, mtime) in &w.stat_only {
         writer::write_file_stat(conn, *id, *size, *mtime)?;
@@ -174,7 +172,9 @@ pub(super) fn write_work(
     {
         cs.projects_changed = true;
     }
-    if write_edited_projects(conn, &w.sid, &s.project, resolver)? {
+    if let Some(edited) = &w.edited_projects
+        && write_edited_projects(conn, &w.sid, edited)?
+    {
         cs.projects_changed = true;
     }
     if let Some(ms) = &w.main_set
@@ -186,25 +186,18 @@ pub(super) fn write_work(
     Ok(())
 }
 
-/// Re-derives the Projects a session edited from every edit path recorded for it (main file and
-/// subagents); returns true when the set or any Project row changed.
+/// Writes pre-resolved edited Projects for a session; returns true when the set or any Project row
+/// changed.
 pub(super) fn write_edited_projects(
     conn: &Connection,
     sid: &str,
-    start: &ProjectRow,
-    resolver: &mut project::Resolver,
+    rows: &[ProjectRow],
 ) -> CoreResult<bool> {
-    let mut rows: BTreeMap<String, ProjectRow> = BTreeMap::new();
-    for path in writer::edited_paths(conn, sid)? {
-        if let Some(p) = resolver.edit_project(&path, start) {
-            rows.entry(p.id.clone()).or_insert(p);
-        }
-    }
     let mut changed = false;
-    for p in rows.values() {
+    for p in rows {
         changed |= writer::write_project(conn, p)?;
     }
-    let ids: Vec<String> = rows.into_keys().collect();
+    let ids: Vec<String> = rows.iter().map(|p| p.id.clone()).collect();
     changed |= writer::write_session_projects(conn, sid, &ids)?;
     Ok(changed)
 }

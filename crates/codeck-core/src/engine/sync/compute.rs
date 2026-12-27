@@ -42,11 +42,23 @@ pub(super) struct SessionWork {
     pub(super) stat_only: Vec<(i64, u64, i64)>,
     /// `None` when the session has no readable main file.
     pub(super) summary: Option<SessionSummaryOut>,
+    /// Pre-resolved edited Projects to write; `None` when no edit-relevant change occurred.
+    pub(super) edited_projects: Option<Vec<ProjectRow>>,
     pub(super) agents: Vec<AgentRow>,
     pub(super) subagent_count: u32,
     pub(super) main_set: Option<HashSet<String>>,
     pub(super) cache: Option<CachedSession>,
     pub(super) bytes: u64,
+}
+
+impl SessionWork {
+    /// Whether any newly ingested file chunk contains an edit tool call or a tool error.
+    pub(super) fn has_edit_changes(&self) -> bool {
+        self.files.iter().any(|f| {
+            !f.rows.tool_errors.is_empty()
+                || f.rows.tool_calls.iter().any(|t| t.file_path.is_some())
+        })
+    }
 }
 
 /// Reads and parses a dirty session's files (no DB access; runs on the rayon pool).
@@ -64,6 +76,7 @@ pub(super) fn compute_session(
         files: Vec::new(),
         stat_only: plan.stat_only,
         summary: None,
+        edited_projects: None,
         agents: Vec::new(),
         subagent_count: 0,
         main_set: None,

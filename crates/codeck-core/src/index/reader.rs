@@ -687,3 +687,35 @@ pub fn sessions_with_text<'a>(
     }
     Ok(out)
 }
+
+/// Start `project_id` of an existing session row.
+pub fn session_project_id(conn: &Connection, session_id: &str) -> CoreResult<Option<String>> {
+    Ok(conn
+        .prepare_cached("SELECT project_id FROM sessions WHERE id=?1")?
+        .query_row([session_id], |r| r.get(0))
+        .optional()?)
+}
+
+/// Recorded edit tool call row for a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditedToolCall {
+    pub tool_use_id: String,
+    pub file_path: String,
+    pub is_error: bool,
+}
+
+/// Recorded edit tool calls for a session (main and subagents).
+pub fn edited_tool_calls(conn: &Connection, session_id: &str) -> CoreResult<Vec<EditedToolCall>> {
+    let mut st = conn.prepare_cached(
+        "SELECT tool_use_id, file_path, is_error FROM tool_calls
+         WHERE session_id=?1 AND file_path IS NOT NULL",
+    )?;
+    let rows = st.query_map([session_id], |r| {
+        Ok(EditedToolCall {
+            tool_use_id: r.get(0)?,
+            file_path: r.get(1)?,
+            is_error: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}

@@ -91,8 +91,54 @@ impl Resolver {
         if let Some(r) = self.existing.get(dir) {
             return r.clone();
         }
-        let found = dir.ancestors().find_map(|a| fs::canonicalize(a).ok());
-        self.existing.insert(dir.to_path_buf(), found.clone());
+        // Fast path: if `dir`'s parent is already cached and `dir` is not a symlink, a single
+        // `lstat` suffices instead of a full `canonicalize` walk from `/`.
+        let is_plain_child = |p: &Path| {
+            let b = p.as_os_str().as_encoded_bytes();
+            !b.ends_with(b"/") && !b.ends_with(b"/.") && !b.ends_with(b"\\") && !b.ends_with(b"\\.")
+        };
+        if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name())
+            && is_plain_child(dir)
+            && let Some(Some(parent_real)) = self.existing.get(parent)
+        {
+            match fs::symlink_metadata(dir) {
+                Ok(meta) if !meta.file_type().is_symlink() => {
+                    let real = parent_real.join(name);
+                    self.existing.insert(dir.to_path_buf(), Some(real.clone()));
+                    return Some(real);
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    let found = Some(parent_real.clone());
+                    self.existing.insert(dir.to_path_buf(), found.clone());
+                    return found;
+                }
+            }
+        }
+        let mut visited = Vec::new();
+        let mut found = None;
+        for a in dir.ancestors() {
+            if let Some(r) = self.existing.get(a) {
+                found = r.clone();
+                break;
+            }
+            visited.push(a);
+            if let Ok(real) = fs::canonicalize(a) {
+                if let (Some(parent), Some(real_parent)) = (a.parent(), real.parent())
+                    && is_plain_child(a)
+                    && !self.existing.contains_key(parent)
+                    && fs::symlink_metadata(a).is_ok_and(|m| !m.file_type().is_symlink())
+                {
+                    self.existing
+                        .insert(parent.to_path_buf(), Some(real_parent.to_path_buf()));
+                }
+                found = Some(real);
+                break;
+            }
+        }
+        for a in visited {
+            self.existing.insert(a.to_path_buf(), found.clone());
+        }
         found
     }
 
@@ -101,8 +147,14 @@ impl Resolver {
         if let Some(r) = self.roots.get(dir) {
             return r.clone();
         }
+        let mut visited = Vec::new();
         let mut found = None;
         for a in dir.ancestors() {
+            if let Some(r) = self.roots.get(a) {
+                found = r.clone();
+                break;
+            }
+            visited.push(a);
             if a.parent().is_none() || self.home.as_deref() == Some(a) {
                 break;
             }
@@ -116,7 +168,9 @@ impl Resolver {
                 break;
             }
         }
-        self.roots.insert(dir.to_path_buf(), found.clone());
+        for a in visited {
+            self.roots.insert(a.to_path_buf(), found.clone());
+        }
         found
     }
 }
@@ -261,5 +315,124 @@ mod tests {
         let mut r = Resolver::new(Some(home.clone()), None);
         let ws = r.start_project(Some(&s(&home.join("ws/notes"))), Path::new("/m"));
         assert_eq!(ws.id, s(&home.join("ws/notes")));
+    }
+
+    #[test]
+    fn existing_ancestor_caches_intermediate_ancestors() {
+        let (_t, home) = layout();
+        let mut r = Resolver::new(Some(home.clone()), None);
+        let src = home.join("ws/api/src");
+        let l1 = src.join("missing1");
+        let l2 = l1.join("missing2");
+        let l3 = l2.join("missing3");
+        assert_eq!(r.existing_ancestor(&l3), Some(src.clone()));
+        for dir in [&l3, &l2, &l1, &src] {
+            assert_eq!(
+                r.existing.get(dir),
+                Some(&Some(src.clone())),
+                "cached {}",
+                dir.display()
+            );
+        }
+        // Removing `src` proves a sibling under `missing2` hits the cached `missing2` entry
+        // instead of re-walking the filesystem.
+        fs::remove_dir_all(&src).unwrap();
+        let sibling = l2.join("other");
+        assert_eq!(r.existing_ancestor(&sibling), Some(src.clone()));
+        assert_eq!(r.existing.get(&sibling), Some(&Some(src)));
+    }
+
+    #[test]
+    fn repo_root_caches_intermediate_ancestors_worktrees_and_boundaries() {
+        let (_t, home) = layout();
+        let api = home.join("ws/api");
+        let deep = api.join("a/b/c/d/e");
+        fs::create_dir_all(&deep).unwrap();
+        let wt_deep = home.join("wt/src/sub/leaf");
+        fs::create_dir_all(&wt_deep).unwrap();
+        let notes_deep = home.join("ws/notes/sub/leaf");
+        fs::create_dir_all(&notes_deep).unwrap();
+        let sub_repo = api.join("vendor/sub");
+        let sub_src = sub_repo.join("src");
+        fs::create_dir_all(sub_repo.join(".git")).unwrap();
+        fs::create_dir_all(&sub_src).unwrap();
+        let vendor_other = api.join("vendor/other");
+        fs::create_dir_all(&vendor_other).unwrap();
+
+        let mut r = Resolver::new(Some(home.clone()), None);
+
+        // Deep repo path caches every visited intermediate directory up to the repo root.
+        assert_eq!(r.repo_root(&deep), Some(api.clone()));
+        for dir in [
+            deep.clone(),
+            api.join("a/b/c/d"),
+            api.join("a/b/c"),
+            api.join("a/b"),
+            api.join("a"),
+            api.clone(),
+        ] {
+            assert_eq!(
+                r.roots.get(&dir),
+                Some(&Some(api.clone())),
+                "cached {}",
+                dir.display()
+            );
+        }
+
+        // Linked worktree caches every visited intermediate directory to the main repo root.
+        assert_eq!(r.repo_root(&wt_deep), Some(api.clone()));
+        for dir in [
+            wt_deep.clone(),
+            home.join("wt/src/sub"),
+            home.join("wt/src"),
+            home.join("wt"),
+        ] {
+            assert_eq!(
+                r.roots.get(&dir),
+                Some(&Some(api.clone())),
+                "cached {}",
+                dir.display()
+            );
+        }
+
+        // Non-repo path caches every visited intermediate directory up to `$HOME` as `None`.
+        assert_eq!(r.repo_root(&notes_deep), None);
+        for dir in [
+            notes_deep.clone(),
+            home.join("ws/notes/sub"),
+            home.join("ws/notes"),
+            home.join("ws"),
+            home.clone(),
+        ] {
+            assert_eq!(r.roots.get(&dir), Some(&None), "cached {}", dir.display());
+        }
+
+        // Nested repository is not shadowed by the already-cached outer repo root.
+        assert_eq!(r.repo_root(&sub_src), Some(sub_repo.clone()));
+        assert_eq!(r.roots.get(&sub_src), Some(&Some(sub_repo.clone())));
+        assert_eq!(r.roots.get(&sub_repo), Some(&Some(sub_repo)));
+        assert_eq!(r.repo_root(&vendor_other), Some(api.clone()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_ancestor_fast_path_respects_symlinks() {
+        let (_t, home) = layout();
+        let src = home.join("ws/api/src");
+        let a = src.join("a");
+        fs::create_dir_all(&a).unwrap();
+        let link = src.join("link_to_notes");
+        std::os::unix::fs::symlink(home.join("ws/notes"), &link).unwrap();
+        let broken = src.join("broken_link");
+        std::os::unix::fs::symlink(home.join("no/such/target"), &broken).unwrap();
+
+        let mut r = Resolver::new(Some(home.clone()), None);
+        // Populates `src` in `r.existing` via `a`'s parent memoization.
+        assert_eq!(r.existing_ancestor(&a), Some(a.clone()));
+        assert_eq!(r.existing.get(&src), Some(&Some(src.clone())));
+        // Symlink child resolves to its target, not `src/link_to_notes`.
+        assert_eq!(r.existing_ancestor(&link), Some(home.join("ws/notes")));
+        // Broken symlink falls back to `src`.
+        assert_eq!(r.existing_ancestor(&broken), Some(src));
     }
 }
