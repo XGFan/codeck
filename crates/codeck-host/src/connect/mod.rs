@@ -5,13 +5,14 @@
 
 pub mod state;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use codeck_core::model::{AppError, ErrorCode};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -35,7 +36,10 @@ const ENDED_CONN_WAIT: Duration = Duration::from_secs(10);
 const CONTINUE: &str = "continue";
 
 pub struct ConnectHub {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
+    coalescer_cv: Arc<Condvar>,
+    gone_cv: Condvar,
+    coalescer: Mutex<Option<JoinHandle<()>>>,
     events: EventSink,
     writer: Writer,
     throttle: Duration,
@@ -70,6 +74,62 @@ struct Inner {
     pending: HashMap<String, Pending>,
     /// Connections whose ccrpc exited: lines or a registration coming late do not bring them back.
     gone: HashSet<String>,
+    /// Set by `stop()` to terminate the persistent coalescer thread.
+    stopped: bool,
+    /// The earliest deadline the coalescer thread is currently parked on, if any.
+    next_wake: Option<Instant>,
+}
+
+/// Serializes event emission for a single connection outside `hub.inner`, preserving strict
+/// commit order (`ConnectState` snapshots never overtake each other, and `ConnectState` precedes
+/// `ConnectRemoved` and `CcrpcExit` on exit).
+///
+/// Lock order: `hub.inner` -> `pending`, and `sending` -> `pending`. Never lock `hub.inner` while
+/// holding `sending` or `pending`, and never invoke `EventSink` while holding `hub.inner` or `pending`.
+struct ConnEmitter {
+    pending: Mutex<VecDeque<HostEvent>>,
+    sending: Mutex<()>,
+}
+
+impl ConnEmitter {
+    fn new() -> Self {
+        Self {
+            pending: Mutex::default(),
+            sending: Mutex::new(()),
+        }
+    }
+
+    fn push(&self, event: HostEvent) {
+        self.pending.lock().push_back(event);
+    }
+
+    fn push_two(&self, first: HostEvent, second: HostEvent) {
+        let mut q = self.pending.lock();
+        q.push_back(first);
+        q.push_back(second);
+    }
+
+    fn flush(&self, events: &EventSink) {
+        let _guard = self.sending.lock();
+        loop {
+            let next = self.pending.lock().pop_front();
+            let Some(ev) = next else {
+                break;
+            };
+            (events)(ev);
+        }
+    }
+}
+
+enum ChangeAction {
+    None,
+    Flush(Arc<ConnEmitter>),
+    NotifyCoalescer,
+}
+
+enum ExitEmit {
+    Emitter(Arc<ConnEmitter>),
+    Direct(HostEvent, HostEvent),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -86,10 +146,12 @@ enum Continued {
 struct Entry {
     state: ConnState,
     last_emit: Option<Instant>,
-    /// A trailing emit is due.
-    scheduled: bool,
+    /// When the next throttled emit is due, if one is scheduled.
+    due: Option<Instant>,
     /// The turn the Host's own `continue` started.
     continued: Option<Continued>,
+    /// Per-connection off-lock ordered emitter.
+    emitter: Arc<ConnEmitter>,
 }
 
 impl Entry {
@@ -97,8 +159,9 @@ impl Entry {
         Entry {
             state: ConnState::new(conn, None),
             last_emit: None,
-            scheduled: false,
+            due: None,
             continued: None,
+            emitter: Arc::new(ConnEmitter::new()),
         }
     }
 
@@ -158,8 +221,22 @@ impl ConnectHub {
     }
 
     fn with_throttle(events: EventSink, writer: Writer, throttle: Duration) -> Arc<Self> {
+        let inner = Arc::new(Mutex::new(Inner::default()));
+        let coalescer_cv = Arc::new(Condvar::new());
+        let handle = {
+            let inner = inner.clone();
+            let cv = coalescer_cv.clone();
+            let events = events.clone();
+            std::thread::Builder::new()
+                .name("connect-hub-coalescer".into())
+                .spawn(move || run_coalescer(inner, cv, events))
+                .expect("spawn connect-hub coalescer")
+        };
         Arc::new(ConnectHub {
-            inner: Mutex::default(),
+            inner,
+            coalescer_cv,
+            gone_cv: Condvar::new(),
+            coalescer: Mutex::new(Some(handle)),
             events,
             writer,
             throttle,
@@ -200,27 +277,34 @@ impl ConnectHub {
 
     /// A connection was just started (`holder_id` for `attach`): its state, before its first line.
     pub fn register(self: &Arc<Self>, conn: &str, holder_id: Option<String>) {
-        let mut inner = self.inner.lock();
-        if inner.gone.contains(conn) {
-            return;
-        }
-        let e = inner
-            .conns
-            .entry(conn.to_string())
-            .or_insert_with(|| Entry::new(conn));
-        if e.state.holder_id.is_none() {
-            e.state.holder_id = holder_id;
-        }
-        self.changed(&mut inner, conn);
+        let action = {
+            let mut inner = self.inner.lock();
+            if inner.gone.contains(conn) {
+                return;
+            }
+            let e = inner
+                .conns
+                .entry(conn.to_string())
+                .or_insert_with(|| Entry::new(conn));
+            if e.state.holder_id.is_none() {
+                e.state.holder_id = holder_id;
+            }
+            self.changed(&mut inner, conn)
+        };
+        self.finish_change(action);
     }
 
     /// A client is disconnecting the connection: its coming exit is deliberate.
     pub fn mark_disconnected(self: &Arc<Self>, conn: &str) {
-        let mut inner = self.inner.lock();
-        if let Some(e) = inner.conns.get_mut(conn) {
+        let action = {
+            let mut inner = self.inner.lock();
+            let Some(e) = inner.conns.get_mut(conn) else {
+                return;
+            };
             e.state.disconnected = true;
-            self.changed(&mut inner, conn);
-        }
+            self.changed(&mut inner, conn)
+        };
+        self.finish_change(action);
     }
 
     /// False when the line is the Host's own (the response to a command it sent and still waits for): not
@@ -234,26 +318,31 @@ impl ConnectHub {
                 .as_str()
                 .is_some_and(|id| self.on_response(id, v.clone()));
         }
-        let mut inner = self.inner.lock();
-        if inner.gone.contains(conn) {
-            return true;
-        }
-        let e = inner
-            .conns
-            .entry(conn.to_string())
-            .or_insert_with(|| Entry::new(conn));
-        let changed = e.state.apply(&v);
-        if v["type"] == "turn_end" {
-            e.bind_continued(&v["prompt_id"]);
-        }
-        let resume = v["type"] == "settled"
-            && !self.stopped()
-            && self.auto_continue.load(Ordering::Relaxed)
-            && e.resume_cut_turn();
-        if changed {
-            self.changed(&mut inner, conn);
-        }
-        drop(inner);
+        let (resume, action) = {
+            let mut inner = self.inner.lock();
+            if inner.gone.contains(conn) {
+                return true;
+            }
+            let e = inner
+                .conns
+                .entry(conn.to_string())
+                .or_insert_with(|| Entry::new(conn));
+            let changed = e.state.apply(&v);
+            if v["type"] == "turn_end" {
+                e.bind_continued(&v["prompt_id"]);
+            }
+            let resume = v["type"] == "settled"
+                && !self.stopped()
+                && self.auto_continue.load(Ordering::Relaxed)
+                && e.resume_cut_turn();
+            let action = if changed {
+                self.changed(&mut inner, conn)
+            } else {
+                ChangeAction::None
+            };
+            (resume, action)
+        };
+        self.finish_change(action);
         self.observers
             .lock()
             .retain(|(c, tx)| c != conn || tx.send(v.clone()).is_ok());
@@ -337,30 +426,47 @@ impl ConnectHub {
     }
 
     fn on_exit(&self, conn: &str, code: Option<i32>, stderr: String) {
-        let mut inner = self.inner.lock();
-        inner.gone.insert(conn.to_string());
-        let ids: Vec<String> = inner
-            .pending
-            .iter()
-            .filter(|(_, p)| p.conn == conn)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let waiting: Vec<Pending> = ids
-            .iter()
-            .filter_map(|id| inner.pending.remove(id))
-            .collect();
-        // Exited before its first line or its registration (e.g. `attach` refused, only stderr): still said,
-        // so a client learns why.
-        let mut state = inner
-            .conns
-            .remove(conn)
-            .map_or_else(|| ConnState::new(conn, None), |e| e.state);
-        state.proc_exit(code, stderr);
-        (self.events)(HostEvent::ConnectState(Box::new(state)));
-        (self.events)(HostEvent::ConnectRemoved {
-            conn: conn.to_string(),
-        });
-        drop(inner);
+        let (waiting, emit) = {
+            let mut inner = self.inner.lock();
+            inner.gone.insert(conn.to_string());
+            let ids: Vec<String> = inner
+                .pending
+                .iter()
+                .filter(|(_, p)| p.conn == conn)
+                .map(|(id, _)| id.clone())
+                .collect();
+            let waiting: Vec<Pending> = ids
+                .iter()
+                .filter_map(|id| inner.pending.remove(id))
+                .collect();
+            // Exited before its first line or its registration (e.g. `attach` refused, only stderr): still said,
+            // so a client learns why.
+            let (emitter, mut state) = match inner.conns.remove(conn) {
+                Some(e) => (Some(e.emitter), e.state),
+                None => (None, ConnState::new(conn, None)),
+            };
+            state.proc_exit(code, stderr);
+            let final_state = HostEvent::ConnectState(Box::new(state));
+            let removed = HostEvent::ConnectRemoved {
+                conn: conn.to_string(),
+            };
+            let emit = match emitter {
+                Some(em) => {
+                    em.push_two(final_state, removed);
+                    ExitEmit::Emitter(em)
+                }
+                None => ExitEmit::Direct(final_state, removed),
+            };
+            (waiting, emit)
+        };
+        self.gone_cv.notify_all();
+        match emit {
+            ExitEmit::Emitter(em) => em.flush(&self.events),
+            ExitEmit::Direct(s, r) => {
+                (self.events)(s);
+                (self.events)(r);
+            }
+        }
         for p in waiting {
             if let Some(w) = p.waiter {
                 let _ = w.send(exited_response(&p.command));
@@ -368,34 +474,43 @@ impl ConnectHub {
         }
     }
 
-    /// The connection's state changed: out now, or once the throttle allows. Emitted under the lock, so
-    /// snapshots go out in order (the event sink must not call back into the hub).
-    fn changed(self: &Arc<Self>, inner: &mut Inner, conn: &str) {
+    /// The connection's state changed: queue an immediate off-lock emit, or schedule a trailing
+    /// emit on the persistent coalescer thread.
+    fn changed(&self, inner: &mut Inner, conn: &str) -> ChangeAction {
         let Some(e) = inner.conns.get_mut(conn) else {
-            return;
+            return ChangeAction::None;
         };
-        if e.scheduled {
-            return;
+        if e.due.is_some() {
+            return ChangeAction::None;
         }
         let now = Instant::now();
-        let since = e.last_emit.map(|t| now - t);
+        let since = e.last_emit.map(|t| now.saturating_duration_since(t));
         match since {
             Some(since) if since < self.throttle => {
-                e.scheduled = true;
-                let (hub, conn, wait) = (self.clone(), conn.to_string(), self.throttle - since);
-                std::thread::spawn(move || {
-                    std::thread::sleep(wait);
-                    let mut inner = hub.inner.lock();
-                    if let Some(e) = inner.conns.get_mut(&conn) {
-                        e.scheduled = false;
-                        e.last_emit = Some(Instant::now());
-                        (hub.events)(HostEvent::ConnectState(Box::new(e.state.clone())));
-                    }
-                });
+                let deadline = now + (self.throttle - since);
+                e.due = Some(deadline);
+                if inner.next_wake.is_none_or(|w| deadline < w) {
+                    ChangeAction::NotifyCoalescer
+                } else {
+                    ChangeAction::None
+                }
             }
             _ => {
                 e.last_emit = Some(now);
-                (self.events)(HostEvent::ConnectState(Box::new(e.state.clone())));
+                e.emitter
+                    .push(HostEvent::ConnectState(Box::new(e.state.clone())));
+                ChangeAction::Flush(e.emitter.clone())
+            }
+        }
+    }
+
+    /// Executes the off-lock follow-up returned by [`Self::changed`] after releasing `hub.inner`.
+    fn finish_change(&self, action: ChangeAction) {
+        match action {
+            ChangeAction::None => {}
+            ChangeAction::Flush(emitter) => emitter.flush(&self.events),
+            ChangeAction::NotifyCoalescer => {
+                self.coalescer_cv.notify_one();
             }
         }
     }
@@ -459,12 +574,11 @@ impl ConnectHub {
     /// Blocks until the ccrpc of each of `conns` has exited, at most `timeout`.
     fn wait_gone(&self, conns: &[String], timeout: Duration) {
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline
-            && conns
-                .iter()
-                .any(|c| self.inner.lock().conns.contains_key(c))
-        {
-            std::thread::sleep(Duration::from_millis(20));
+        let mut inner = self.inner.lock();
+        while conns.iter().any(|c| inner.conns.contains_key(c)) {
+            if self.gone_cv.wait_until(&mut inner, deadline).timed_out() {
+                break;
+            }
         }
     }
 
@@ -602,10 +716,69 @@ impl ConnectHub {
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
+        {
+            let mut inner = self.inner.lock();
+            inner.stopped = true;
+        }
+        self.coalescer_cv.notify_one();
+        if let Some(handle) = self.coalescer.lock().take() {
+            let _ = handle.join();
+        }
     }
 
     pub fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for ConnectHub {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Persistent background thread per `ConnectHub`: sleeps until the earliest scheduled connection
+/// deadline, snapshots one due connection under `inner`, releases `inner`, and flushes its
+/// per-connection ordered emitter outside the lock.
+fn run_coalescer(inner: Arc<Mutex<Inner>>, cv: Arc<Condvar>, events: EventSink) {
+    loop {
+        let emitter = {
+            let mut guard = inner.lock();
+            loop {
+                if guard.stopped {
+                    return;
+                }
+                let now = Instant::now();
+                let earliest = guard
+                    .conns
+                    .iter()
+                    .filter_map(|(conn, e)| e.due.map(|d| (conn, d)))
+                    .min_by_key(|&(_, d)| d)
+                    .map(|(conn, d)| (conn.clone(), d));
+                match earliest {
+                    Some((conn, deadline)) if deadline <= now => {
+                        guard.next_wake = None;
+                        if let Some(e) = guard.conns.get_mut(&conn) {
+                            e.due = None;
+                            e.last_emit = Some(now);
+                            e.emitter
+                                .push(HostEvent::ConnectState(Box::new(e.state.clone())));
+                            break e.emitter.clone();
+                        }
+                    }
+                    Some((_, deadline)) => {
+                        guard.next_wake = Some(deadline);
+                        cv.wait_until(&mut guard, deadline);
+                        guard.next_wake = None;
+                    }
+                    None => {
+                        guard.next_wake = None;
+                        cv.wait(&mut guard);
+                    }
+                }
+            }
+        };
+        emitter.flush(&events);
     }
 }
 
@@ -1272,5 +1445,236 @@ mod tests {
         f.hub
             .set_ls(Ok(r#"[{"holder_id":"H1","plugin":true}]"#.into()));
         assert_eq!(f.hub.ls_entries().unwrap()[0]["holder_id"], "H1");
+    }
+
+    #[test]
+    fn streaming_many_deltas_uses_one_coalescer_thread_and_delivers_final_states() {
+        let caller = std::thread::current().id();
+        let (etx, events) = mpsc::channel();
+        let etx = Mutex::new(etx);
+        let hub = ConnectHub::with_throttle(
+            Arc::new(move |e| {
+                let _ = etx.lock().send((std::thread::current().id(), e));
+            }),
+            Arc::new(|_, _| Ok(())),
+            Duration::from_millis(30),
+        );
+        let sink = hub.sink();
+        let conns = ["c1", "c2", "c3", "c4", "c5"];
+        // Stream 100 pending_text deltas (20 per connection) across multiple throttle windows.
+        for round in 0..20 {
+            for conn in conns {
+                sink(Out::Line {
+                    conn: conn.into(),
+                    line: json!({
+                        "type": "pending_text",
+                        "message_id": "m1",
+                        "prompt_id": "p1",
+                        "delta": format!("{round},"),
+                    })
+                    .to_string(),
+                });
+            }
+            if round % 5 == 4 {
+                std::thread::sleep(Duration::from_millis(35));
+            }
+        }
+        let expected: String = (0..20).map(|r| format!("{r},")).collect();
+        let mut last_text: HashMap<String, String> = HashMap::new();
+        let mut bg_threads: HashSet<std::thread::ThreadId> = HashSet::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            match events.recv_timeout(Duration::from_millis(120)) {
+                Ok((tid, HostEvent::ConnectState(s))) => {
+                    if tid != caller {
+                        bg_threads.insert(tid);
+                    }
+                    if let Some(t) = s.pending_texts.first().and_then(|p| p["text"].as_str()) {
+                        last_text.insert(s.conn, t.to_string());
+                    }
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if conns
+                        .iter()
+                        .all(|c| last_text.get(*c).is_some_and(|t| t == &expected))
+                    {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        // Every deferred emission across all connections and windows came from the single
+        // persistent coalescer thread (zero per-window OS thread spawns).
+        assert_eq!(bg_threads.len(), 1);
+        for conn in conns {
+            assert_eq!(
+                last_text.get(conn).map(String::as_str),
+                Some(expected.as_str())
+            );
+        }
+        hub.stop();
+        assert!(hub.stopped());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn slow_event_sink_does_not_block_states_or_command() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let (wtx, written) = mpsc::channel::<(String, Value)>();
+        let wtx = Mutex::new(wtx);
+
+        let hub = ConnectHub::with_throttle(
+            Arc::new(move |e| {
+                if matches!(e, HostEvent::ConnectState(_))
+                    && let Some(tx) = entered_tx.lock().take()
+                {
+                    let _ = tx.send(());
+                    let _ = release_rx.lock().recv_timeout(Duration::from_secs(5));
+                }
+            }),
+            Arc::new(move |conn, line| {
+                let _ = wtx
+                    .lock()
+                    .send((conn.to_string(), serde_json::from_str(line).unwrap()));
+                Ok(())
+            }),
+            Duration::ZERO,
+        );
+        let sink = hub.sink();
+
+        let hub_reg = hub.clone();
+        let reg = std::thread::spawn(move || {
+            hub_reg.register("c1", Some("H1".into()));
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("EventSink should have been entered");
+
+        // While EventSink is blocked, states() and command() must not block on hub.inner.
+        let states = hub.states();
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].conn, "c1");
+
+        let hub_cmd = hub.clone();
+        let call =
+            tokio::spawn(async move { hub_cmd.command("c1", json!({ "type": "abort" })).await });
+        let (conn, cmd) = written
+            .recv_timeout(Duration::from_secs(5))
+            .expect("command should reach writer while EventSink is blocked");
+        assert_eq!(conn, "c1");
+        let resp = json!({
+            "type": "response",
+            "id": cmd["id"],
+            "command": "abort",
+            "success": true,
+        });
+        sink(Out::Line {
+            conn: "c1".into(),
+            line: resp.to_string(),
+        });
+        assert_eq!(call.await.unwrap().unwrap(), resp);
+
+        let _ = release_tx.send(());
+        reg.join().unwrap();
+    }
+
+    #[test]
+    fn wait_gone_wakes_promptly_on_exit() {
+        let f = fixture();
+        f.hub.register("c1", Some("H1".into()));
+        let sink = f.sink.clone();
+        let (exit_tx, exit_rx) = mpsc::channel();
+        let exiter = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            let _ = exit_tx.send(Instant::now());
+            sink(Out::Exit(relay::ExitEvent {
+                conn: "c1".into(),
+                code: Some(0),
+                stderr: String::new(),
+            }));
+        });
+        f.hub.wait_gone(&["c1".into()], Duration::from_secs(5));
+        let woke_at = Instant::now();
+        let exit_at = exit_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        exiter.join().unwrap();
+        // Condvar wakeup returns promptly instead of sleeping for a 20ms poll tick.
+        assert!(
+            woke_at.saturating_duration_since(exit_at) < Duration::from_millis(15),
+            "wait_gone took {:?} after on_exit",
+            woke_at.saturating_duration_since(exit_at)
+        );
+    }
+
+    #[test]
+    fn exit_preserves_order_behind_in_flight_slow_emit() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let (etx, events) = mpsc::channel();
+        let etx = Mutex::new(etx);
+
+        let hub = ConnectHub::with_throttle(
+            Arc::new(move |e| {
+                if matches!(e, HostEvent::ConnectState(_))
+                    && let Some(tx) = entered_tx.lock().take()
+                {
+                    let _ = tx.send(());
+                    let _ = release_rx.lock().recv_timeout(Duration::from_secs(5));
+                }
+                let _ = etx.lock().send(e);
+            }),
+            Arc::new(|_, _| Ok(())),
+            Duration::ZERO,
+        );
+        let sink = hub.sink();
+
+        let hub_reg = hub.clone();
+        let reg = std::thread::spawn(move || {
+            hub_reg.register("c1", Some("H1".into()));
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first ConnectState should enter EventSink");
+
+        // Trigger exit while the first ConnectState is still inside EventSink.
+        let sink_exit = sink.clone();
+        let exiter = std::thread::spawn(move || {
+            sink_exit(Out::Exit(relay::ExitEvent {
+                conn: "c1".into(),
+                code: Some(0),
+                stderr: "done".into(),
+            }));
+        });
+
+        // Give on_exit time to remove c1 from inner.conns while the first emit is blocked.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !hub.states().is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let _ = release_tx.send(());
+        reg.join().unwrap();
+        exiter.join().unwrap();
+
+        let received: Vec<HostEvent> = events.try_iter().collect();
+        let names: Vec<_> = received.iter().map(HostEvent::name).collect();
+        assert_eq!(
+            names,
+            [
+                "connect-state-event",
+                "connect-state-event",
+                "connect-removed-event",
+                "ccrpc-exit-event",
+            ]
+        );
+        // First ConnectState has no proc_exit; second has proc_exit.
+        assert!(received[0].payload()["procExit"].is_null());
+        assert_eq!(received[1].payload()["procExit"]["stderr"], "done");
     }
 }

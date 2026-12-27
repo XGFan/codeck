@@ -71,8 +71,17 @@ pub fn run() {
             let (lan_events, lan_sink) = server::event_channel();
             let window_sink = sink(app.handle().clone());
             let events: EventSink = Arc::new(move |e: HostEvent| {
-                lan_sink(e.clone());
-                window_sink(e);
+                if matches!(
+                    e,
+                    HostEvent::ConnectState(_)
+                        | HostEvent::ConnectRemoved { .. }
+                        | HostEvent::HaaWorkersLan { .. }
+                ) {
+                    lan_sink(e);
+                } else {
+                    lan_sink(e.clone());
+                    window_sink(e);
+                }
             });
             // The ports can be moved only for development, beside a daemon on the default ones.
             let port = std::env::var("CODECK_LAN_PORT")
