@@ -59,6 +59,8 @@ final class HostModel {
     private(set) var generation = 0
     /// Current Host's HTTP client (shares the pinned session with the event stream).
     private(set) var client: HostClient?
+    /// Bounded in-memory cache of `/web/assets/*` responses scoped to the current Host generation.
+    @ObservationIgnored let assetCache = HostAssetCache()
     /// A Session a `codeck://session` link asked to open; the Session list takes it once the list has loaded.
     var sessionOpenRequest: String?
     /// The page that last reported its Session as on screen (`set_viewing`), and the report in flight: reports go out
@@ -382,6 +384,7 @@ final class HostModel {
 
     private func use(_ paired: PairedHost) {
         generation += 1
+        assetCache.clear()
         Calendar.hostZone.withLock { $0 = nil }
         let gen = generation
         disconnectEpoch += 1

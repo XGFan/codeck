@@ -387,10 +387,33 @@ async fn no_store_sensitive(req: Request, next: Next) -> Response {
     res
 }
 
-/// The static files under `/web/`, with the page's security headers.
+/// Sets `Cache-Control` for `/web/*` responses: content-hashed files under `/web/assets/*` are
+/// immutable for 1 year, unhashed entry files (`transcript.html`, `theme-init.js`) always
+/// revalidate (`no-cache`), and error responses are never cached (`no-store`).
+async fn web_cache_control(req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let is_immutable_asset = path.starts_with("/assets/") && !path.split('/').any(|s| s == "..");
+    let mut res = next.run(req).await;
+    let value = if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
+        if is_immutable_asset {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }
+    } else {
+        "no-store"
+    };
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    res
+}
+
+/// The static files under `/web/`, with gzip compression, cache headers, and the page's security headers.
 fn web(dir: &std::path::Path) -> Router {
     Router::new()
         .fallback_service(ServeDir::new(dir))
+        .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
+        .layer(middleware::from_fn(web_cache_control))
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(WEB_CSP),
@@ -1564,5 +1587,180 @@ mod tests {
         );
         assert_eq!(*handle.lock(), [format!("10.0.0.5:{port}")]);
         serving.stop().await;
+    }
+
+    /// Raw HTTP/1.1 request returning `(status, lowercased_head, raw_body_bytes)` so binary
+    /// gzip responses can be inspected without UTF-8 decoding.
+    async fn http_bytes(addr: SocketAddr, head: &str, body: &str) -> (u16, String, Vec<u8>) {
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "{head}\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        let sep = out
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP response header/body separator");
+        let head = std::str::from_utf8(&out[..sep]).unwrap();
+        let status = head[9..12].parse().unwrap();
+        (status, head.to_ascii_lowercase(), out[sep + 4..].to_vec())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn web_serves_gzip_and_cache_control_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let web_dir = dir.path().join("web");
+        std::fs::create_dir_all(web_dir.join("assets")).unwrap();
+        let html = format!(
+            "<!doctype html><html><head><title>CoDeck</title></head><body>{}</body></html>",
+            "transcript ".repeat(64)
+        );
+        let theme_js = format!(
+            "(() => {{ const theme = {}; document.documentElement.dataset.theme = theme; }})();",
+            "\"dark\"".repeat(32)
+        );
+        let asset_js = format!(
+            "export const transcriptBundle = \"{}\";",
+            "0123456789abcdef".repeat(256)
+        );
+        std::fs::write(web_dir.join("transcript.html"), &html).unwrap();
+        std::fs::write(web_dir.join("theme-init.js"), &theme_js).unwrap();
+        std::fs::write(web_dir.join("assets/index-abc123.js"), &asset_js).unwrap();
+
+        let (events_tx, sink) = event_channel();
+        let host = Host::start(
+            HostConfig {
+                cache_dir: dir.path().join("cache"),
+                settings_path: dir.path().join("settings.json"),
+                ccrpc_logs: Some(dir.path().join("logs")),
+                images: Some(dir.path().join("images")),
+                data_root: Some(dir.path().join("root")),
+                agy_root: dir.path().join("__agy"),
+                codex_root: dir.path().join("__haa").join("__codex"),
+                pi_root: dir.path().join("__haa").join("__pi"),
+                haa_home: dir.path().join("__haa"),
+                refresh_prices: false,
+                ..HostConfig::desktop()
+            },
+            sink,
+        )
+        .unwrap();
+        let sec = Arc::new(LanSecurity::open(dir.path().join("sec")).unwrap());
+        let offer = sec.start_pairing().unwrap();
+        let paired = sec.redeem(&offer.key, "iPhone").unwrap();
+        let auth = format!("Authorization: Bearer {}", paired.token);
+
+        let ctx = Ctx {
+            host,
+            events: events_tx,
+            allowed_origins: Arc::default(),
+            web_dir,
+            gate: Gate::default(),
+            security: Some(sec),
+        };
+        let subnet = Subnet {
+            addr: Ipv4Addr::LOCALHOST,
+            mask: Ipv4Addr::new(255, 0, 0, 0),
+        };
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router(ctx, subnet).into_make_service_with_connect_info::<SocketAddr>();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Content-hashed asset under `/web/assets/*`: gzip + immutable 1-year cache + security headers.
+        let (status, head, body) = http_bytes(
+            addr,
+            &format!("GET /web/assets/index-abc123.js HTTP/1.1\r\n{auth}\r\nAccept-Encoding: gzip"),
+            "",
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(head.contains("content-encoding: gzip"), "{head}");
+        assert!(
+            head.contains("cache-control: public, max-age=31536000, immutable"),
+            "{head}"
+        );
+        assert!(
+            head.contains("content-security-policy: default-src 'self';"),
+            "{head}"
+        );
+        assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+        assert!(
+            body.len() < asset_js.len(),
+            "gzip body ({} B) should be smaller than raw ({} B)",
+            body.len(),
+            asset_js.len()
+        );
+
+        // Unhashed entry files under `/web/`: gzip + `no-cache` + security headers.
+        for (path, raw_len) in [
+            ("/web/transcript.html", html.len()),
+            ("/web/theme-init.js", theme_js.len()),
+        ] {
+            let (status, head, body) = http_bytes(
+                addr,
+                &format!("GET {path} HTTP/1.1\r\n{auth}\r\nAccept-Encoding: gzip"),
+                "",
+            )
+            .await;
+            assert_eq!(status, 200, "{path}");
+            assert!(head.contains("content-encoding: gzip"), "{path}: {head}");
+            assert!(head.contains("cache-control: no-cache"), "{path}: {head}");
+            assert!(
+                head.contains("content-security-policy: default-src 'self';"),
+                "{path}: {head}"
+            );
+            assert!(
+                head.contains("x-content-type-options: nosniff"),
+                "{path}: {head}"
+            );
+            assert!(
+                body.len() < raw_len,
+                "{path}: gzip body ({} B) should be smaller than raw ({} B)",
+                body.len(),
+                raw_len
+            );
+        }
+
+        // Missing asset under `/web/assets/*`: 404 must not be cached as immutable.
+        let (status, head, _) = http_bytes(
+            addr,
+            &format!(
+                "GET /web/assets/missing-deadbeef.js HTTP/1.1\r\n{auth}\r\nAccept-Encoding: gzip"
+            ),
+            "",
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert!(head.contains("cache-control: no-store"), "{head}");
+
+        // Sensitive routes `/v1/rpc` and `/v1/pair` keep `Cache-Control: no-store`.
+        let (status, head, _) = http_bytes(
+            addr,
+            &format!("POST /v1/rpc HTTP/1.1\r\n{auth}\r\nContent-Type: application/json"),
+            r#"{"method":"list_projects"}"#,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(head.contains("cache-control: no-store"), "{head}");
+
+        let (status, head, _) = http_bytes(
+            addr,
+            "POST /v1/pair HTTP/1.1\r\nContent-Type: application/json",
+            r#"{"key":"invalid","name":"iPhone"}"#,
+        )
+        .await;
+        assert_ne!(status, 200);
+        assert!(head.contains("cache-control: no-store"), "{head}");
+
+        srv.abort();
+        let _ = srv.await;
     }
 }

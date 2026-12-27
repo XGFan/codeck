@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import WebKit
 
 /// Shared constants and pure security/routing helpers for the `codeck-web://host` Transcript bridge.
@@ -107,6 +108,26 @@ enum HostWebBridge {
         return SchemeTarget(path: rawPath, query: components.percentEncodedQuery)
     }
 
+    /// Returns a normalized cache path when `target` is a query-less content-hashed asset
+    /// under `/web/assets/`; returns `nil` for entry files (`/web/transcript.html`,
+    /// `/web/theme-init.js`), query-bearing URLs, or paths outside `/web/assets/`.
+    static func cacheableAssetPath(for target: SchemeTarget) -> String? {
+        guard target.query == nil else { return nil }
+        guard let decoded = target.path.removingPercentEncoding else { return nil }
+        guard decoded.hasPrefix("/web/assets/"), decoded.count > "/web/assets/".count else {
+            return nil
+        }
+        let segments = decoded.split(separator: "/", omittingEmptySubsequences: false)
+        let tail = segments.dropFirst(3)
+        guard !tail.isEmpty else { return nil }
+        for seg in tail {
+            if seg.isEmpty || seg == "." || seg == ".." {
+                return nil
+            }
+        }
+        return target.path
+    }
+
     /// Message handlers (`codeck` and `codeckRpc`) only trust the main frame of `codeck-web://host`.
     static func isAllowedOrigin(isMainFrame: Bool, protocol proto: String, host: String, port: Int = 0) -> Bool {
         isMainFrame && proto.lowercased() == scheme && host.lowercased() == authority && port == 0
@@ -172,6 +193,99 @@ enum HostWebBridge {
     }
 }
 
+/// Bounded, Host-generation-scoped in-memory LRU cache for content-hashed `/web/assets/*` responses.
+/// Evicts least-recently-used entries when `maxBytes` is exceeded, clears on memory warnings, and
+/// isolates entries by Host generation so assets never leak across Hosts.
+@MainActor
+final class HostAssetCache {
+    static let defaultMaxBytes = 24 * 1024 * 1024
+
+    struct Key: Hashable, Sendable {
+        let generation: Int
+        let path: String
+    }
+
+    struct Entry: Sendable {
+        let data: Data
+        let headers: [String: String]
+    }
+
+    private final class MemoryWarningObserver: @unchecked Sendable {
+        private let center: NotificationCenter
+        private let token: any NSObjectProtocol
+
+        init(center: NotificationCenter, onWarning: @escaping @MainActor @Sendable () -> Void) {
+            self.center = center
+            self.token = center.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { onWarning() }
+            }
+        }
+
+        deinit {
+            center.removeObserver(token)
+        }
+    }
+
+    let maxBytes: Int
+    private(set) var totalBytes: Int = 0
+    private var entries: [Key: Entry] = [:]
+    private var order: [Key] = []
+    private var memoryWarningObserver: MemoryWarningObserver?
+
+    var count: Int { entries.count }
+
+    init(
+        maxBytes: Int = HostAssetCache.defaultMaxBytes,
+        notificationCenter: NotificationCenter = .default
+    ) {
+        self.maxBytes = max(0, maxBytes)
+        self.memoryWarningObserver = MemoryWarningObserver(center: notificationCenter) { [weak self] in
+            self?.clear()
+        }
+    }
+
+    func get(generation: Int, path: String) -> Entry? {
+        let key = Key(generation: generation, path: path)
+        guard let entry = entries[key] else { return nil }
+        if let idx = order.firstIndex(of: key) {
+            order.remove(at: idx)
+            order.append(key)
+        }
+        return entry
+    }
+
+    func set(_ entry: Entry, generation: Int, path: String) {
+        let key = Key(generation: generation, path: path)
+        if let existing = entries.removeValue(forKey: key) {
+            totalBytes -= existing.data.count
+            if let idx = order.firstIndex(of: key) {
+                order.remove(at: idx)
+            }
+        }
+        let cost = entry.data.count
+        guard cost <= maxBytes else { return }
+        while totalBytes + cost > maxBytes, !order.isEmpty {
+            let oldest = order.removeFirst()
+            if let removed = entries.removeValue(forKey: oldest) {
+                totalBytes -= removed.data.count
+            }
+        }
+        entries[key] = entry
+        order.append(key)
+        totalBytes += cost
+    }
+
+    func clear() {
+        entries.removeAll()
+        order.removeAll()
+        totalBytes = 0
+    }
+}
+
 /// Proxies `codeck-web://host/web/*` GET requests through the creation-time `HostClient` (TLS pinned
 /// + Bearer token, no redirects, no caching) and returns responses constructed with the original custom URL.
 /// Bound to a single Host generation: once the Host changes, every entry and in-flight callback returns 404.
@@ -182,6 +296,7 @@ final class HostSchemeHandler: NSObject, WKURLSchemeHandler {
     let boundGeneration: Int
     private let currentGeneration: @MainActor () -> Int
     private let fetcher: Fetcher?
+    private let assetCache: HostAssetCache?
     private let onUnauthorized: @MainActor () -> Void
     private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
 
@@ -197,6 +312,7 @@ final class HostSchemeHandler: NSObject, WKURLSchemeHandler {
             boundGeneration: boundGen,
             currentGeneration: { [weak model] in model?.generation ?? -1 },
             fetcher: fetcher,
+            assetCache: model.assetCache,
             onUnauthorized: { [weak model] in
                 model?.handleBridgeUnauthorized(generation: boundGen)
             }
@@ -207,11 +323,13 @@ final class HostSchemeHandler: NSObject, WKURLSchemeHandler {
         boundGeneration: Int,
         currentGeneration: @escaping @MainActor () -> Int,
         fetcher: Fetcher?,
+        assetCache: HostAssetCache? = nil,
         onUnauthorized: @escaping @MainActor () -> Void = {}
     ) {
         self.boundGeneration = boundGeneration
         self.currentGeneration = currentGeneration
         self.fetcher = fetcher
+        self.assetCache = assetCache
         self.onUnauthorized = onUnauthorized
         super.init()
     }
@@ -239,6 +357,21 @@ final class HostSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
 
+        let cachePath = HostWebBridge.cacheableAssetPath(for: target)
+        if let cachePath,
+           let cached = assetCache?.get(generation: boundGeneration, path: cachePath),
+           let response = HTTPURLResponse(
+               url: originalURL,
+               statusCode: 200,
+               httpVersion: "HTTP/1.1",
+               headerFields: cached.headers
+           ) {
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(cached.data)
+            urlSchemeTask.didFinish()
+            return
+        }
+
         let key = ObjectIdentifier(urlSchemeTask as AnyObject)
         let task = Task { [weak self] in
             do {
@@ -252,6 +385,13 @@ final class HostSchemeHandler: NSObject, WKURLSchemeHandler {
                     self.onUnauthorized()
                 }
                 let headers = HostWebBridge.forwardedHeaders(from: http, bodyLength: data.count)
+                if http.statusCode == 200, let cachePath {
+                    self.assetCache?.set(
+                        HostAssetCache.Entry(data: data, headers: headers),
+                        generation: self.boundGeneration,
+                        path: cachePath
+                    )
+                }
                 guard let response = HTTPURLResponse(
                     url: originalURL,
                     statusCode: http.statusCode,

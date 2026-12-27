@@ -785,6 +785,151 @@ final class TranscriptBridgeTests: XCTestCase {
         XCTAssertEqual(pushed.last, liveEvent)
     }
 
+    // MARK: Host-Scoped Asset Cache
+
+    func testAssetCacheReusesSameGenerationAndIsolatesNewGeneration() async throws {
+        let cache = HostAssetCache(maxBytes: 1024 * 1024)
+        let fetchCount = Counter()
+        let fetcher: HostSchemeHandler.Fetcher = { path, _ in
+            let n = fetchCount.incrementAndGet()
+            let resp = HTTPURLResponse(
+                url: URL(string: "https://10.0.0.1:38471\(path)")!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "text/javascript; charset=utf-8",
+                    "Content-Security-Policy": "default-src 'self'",
+                    "Cache-Control": "public, max-age=31536000, immutable",
+                    "X-Content-Type-Options": "nosniff",
+                ]
+            )!
+            return (Data("console.log(\(n))".utf8), resp)
+        }
+
+        let assetURL = URL(string: "codeck-web://host/web/assets/app-abc123.js")!
+        let handler1 = HostSchemeHandler(
+            boundGeneration: 1,
+            currentGeneration: { 1 },
+            fetcher: fetcher,
+            assetCache: cache
+        )
+        let handler2 = HostSchemeHandler(
+            boundGeneration: 1,
+            currentGeneration: { 1 },
+            fetcher: fetcher,
+            assetCache: cache
+        )
+
+        // First handler misses cache and fetches upstream once.
+        let task1 = FakeURLSchemeTask(request: URLRequest(url: assetURL))
+        handler1.webView(WKWebView(frame: .zero), start: task1)
+        for _ in 0..<50 where !task1.finished && task1.failedError == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(fetchCount.value, 1)
+        XCTAssertEqual(String(decoding: task1.receivedData, as: UTF8.self), "console.log(1)")
+        XCTAssertEqual((task1.receivedResponse as? HTTPURLResponse)?.statusCode, 200)
+
+        // Second handler for the SAME Host generation serves synchronously from cache without fetching.
+        let task2 = FakeURLSchemeTask(request: URLRequest(url: assetURL))
+        handler2.webView(WKWebView(frame: .zero), start: task2)
+        XCTAssertTrue(task2.finished)
+        XCTAssertEqual(fetchCount.value, 1)
+        XCTAssertEqual(String(decoding: task2.receivedData, as: UTF8.self), "console.log(1)")
+        XCTAssertEqual((task2.receivedResponse as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type"), "text/javascript; charset=utf-8")
+
+        // A new Host generation must NOT reuse generation 1's cached asset.
+        let handlerGen2 = HostSchemeHandler(
+            boundGeneration: 2,
+            currentGeneration: { 2 },
+            fetcher: fetcher,
+            assetCache: cache
+        )
+        let task3 = FakeURLSchemeTask(request: URLRequest(url: assetURL))
+        handlerGen2.webView(WKWebView(frame: .zero), start: task3)
+        for _ in 0..<50 where !task3.finished && task3.failedError == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(fetchCount.value, 2)
+        XCTAssertEqual(String(decoding: task3.receivedData, as: UTF8.self), "console.log(2)")
+    }
+
+    func testAssetCacheSkipsEntryFilesQueryStringsAndNon200Responses() async throws {
+        let cache = HostAssetCache(maxBytes: 1024 * 1024)
+        let fetchCount = Counter()
+        let handler = HostSchemeHandler(
+            boundGeneration: 1,
+            currentGeneration: { 1 },
+            fetcher: { path, _ in
+                fetchCount.increment()
+                let status = path.contains("missing") ? 404 : 200
+                let resp = HTTPURLResponse(
+                    url: URL(string: "https://10.0.0.1:38471\(path)")!,
+                    statusCode: status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "text/plain"]
+                )!
+                return (Data("body".utf8), resp)
+            },
+            assetCache: cache
+        )
+
+        let uncachedURLs = [
+            "codeck-web://host/web/transcript.html",
+            "codeck-web://host/web/theme-init.js",
+            "codeck-web://host/web/assets/app-abc123.js?v=1",
+            "codeck-web://host/web/assets/missing-abc123.js",
+        ]
+        for urlString in uncachedURLs {
+            for _ in 0..<2 {
+                let task = FakeURLSchemeTask(request: URLRequest(url: URL(string: urlString)!))
+                handler.webView(WKWebView(frame: .zero), start: task)
+                for _ in 0..<50 where !task.finished && task.failedError == nil {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+        }
+        XCTAssertEqual(fetchCount.value, uncachedURLs.count * 2)
+        XCTAssertEqual(cache.count, 0)
+    }
+
+    func testAssetCacheEvictsLRUOnBudgetAndClearsOnMemoryWarningAndHostSwitch() async throws {
+        let center = NotificationCenter()
+        let cache = HostAssetCache(maxBytes: 10, notificationCenter: center)
+
+        cache.set(.init(data: Data("12345".utf8), headers: [:]), generation: 1, path: "/web/assets/a.js")
+        cache.set(.init(data: Data("67890".utf8), headers: [:]), generation: 1, path: "/web/assets/b.js")
+        XCTAssertEqual(cache.totalBytes, 10)
+        // Touch `a.js` so `b.js` becomes least-recently-used.
+        XCTAssertNotNil(cache.get(generation: 1, path: "/web/assets/a.js"))
+
+        // Inserting `c.js` (4 bytes) exceeds 10 bytes and evicts `b.js`.
+        cache.set(.init(data: Data("abcd".utf8), headers: [:]), generation: 1, path: "/web/assets/c.js")
+        XCTAssertNotNil(cache.get(generation: 1, path: "/web/assets/a.js"))
+        XCTAssertNil(cache.get(generation: 1, path: "/web/assets/b.js"))
+        XCTAssertNotNil(cache.get(generation: 1, path: "/web/assets/c.js"))
+        XCTAssertEqual(cache.totalBytes, 9)
+
+        // Memory warning evicts all entries.
+        center.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        XCTAssertEqual(cache.count, 0)
+        XCTAssertEqual(cache.totalBytes, 0)
+
+        // Switching Hosts on HostModel clears its assetCache.
+        let suite = "TranscriptBridgeTests.assetCacheHostSwitch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostStore(defaults: defaults, keychain: BridgeMemoryKeychain(), allowLoopback: true)
+        let model = HostModel(store: store)
+        model.pause()
+        model.assetCache.set(.init(data: Data("hello".utf8), headers: [:]), generation: model.generation, path: "/web/assets/x.js")
+        XCTAssertEqual(model.assetCache.count, 1)
+
+        model.connect(to: HostAddress(host: "127.0.0.1", port: 38471))
+        model.pause()
+        XCTAssertEqual(model.assetCache.count, 0)
+    }
+
     private func parseJSONDict(_ text: String?) -> [String: Any]? {
         guard let text, let data = text.data(using: .utf8) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -798,6 +943,12 @@ private final class Counter: @unchecked Sendable {
     private var n = 0
     var value: Int { lock.withLock { n } }
     func increment() { lock.withLock { n += 1 } }
+    func incrementAndGet() -> Int {
+        lock.withLock {
+            n += 1
+            return n
+        }
+    }
 }
 
 private actor BridgeAsyncGate {
