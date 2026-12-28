@@ -391,6 +391,7 @@ async fn no_store_sensitive(req: Request, next: Next) -> Response {
 fn web(dir: &std::path::Path) -> Router {
     Router::new()
         .fallback_service(ServeDir::new(dir))
+        .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(WEB_CSP),
