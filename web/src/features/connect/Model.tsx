@@ -1,9 +1,12 @@
 import { ChevronDown } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -11,8 +14,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { cn } from "@/lib/cn";
-import { isComposingKey } from "@/lib/hotkeys";
+import { Input } from "@/components/ui/input";
+import { keepOpenWhileComposing } from "@/lib/hotkeys";
 import type { ConnState } from "./state/conn";
 import type { ModelInfo } from "@/ipc/protocol/ccrpc";
 import { errorKey, isLive, useConnect } from "./state/store";
@@ -63,15 +66,19 @@ const MODELS = [
 /**
  * The model and effort picker at the right of the input box's foot (as in Claude Code Desktop): the model,
  * with its effort level in grey; a menu of models, 「Effort ›」 (only for a model that has levels) and
- * 「其他模型 ›」 for a name typed in. Idle only — Claude Code takes `/model` and `/effort` then; what is picked
- * also becomes the default for new Sessions, as in the terminal. Switching mid-conversation, Claude Code may
- * ask first (a choice card above the box).
+ * 「其他模型…」 for a name typed in a dialog. Idle only — Claude Code takes `/model` and `/effort` then;
+ * what is picked also becomes the default for new Sessions, as in the terminal. Switching mid-conversation,
+ * Claude Code may ask first (a choice card above the box).
  */
 export function ModelPicker({ c }: { c: ConnState }) {
   const command = useConnect((s) => s.command);
   const setError = useConnect((s) => s.setError);
   const [other, setOther] = useState("");
   const [open, setOpen] = useState(false);
+  const [otherOpen, setOtherOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const openingOtherRef = useRef(false);
+  const composingRef = useRef(false);
   const idle = isLive(c) && c.state === "idle";
   // `/model`, `/effort` typed: this menu.
   const asked = useOpened(c.conn, "model");
@@ -81,6 +88,9 @@ export function ModelPicker({ c }: { c: ConnState }) {
     take();
     if (idle) setOpen(true);
   }, [asked, idle, take]);
+  useEffect(() => {
+    if (!idle) setOtherOpen(false);
+  }, [idle]);
   const family = modelFamily(c.model);
   const run = async (msg: Record<string, unknown>, what: string) => {
     setOpen(false);
@@ -88,96 +98,142 @@ export function ModelPicker({ c }: { c: ConnState }) {
     if (!r.success) setError(errorKey(c), `${what}失败：${r.error?.message ?? r.error?.code ?? ""}`);
   };
   const setModel = (model: string) => void run({ type: "set_model", model }, "切换模型");
+  const submitOther = (e: FormEvent) => {
+    e.preventDefault();
+    if (composingRef.current || !idle) return;
+    const name = other.trim();
+    if (!name) return;
+    setOther("");
+    setOtherOpen(false);
+    setModel(name);
+  };
   return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          data-testid="connect-model"
-          disabled={!idle}
-          title={idle ? "切换模型与思考等级" : "空闲时可切换模型与思考等级"}
-          className="ml-1 flex h-7 max-w-56 items-center gap-1.5 rounded-lg px-2 text-text/90 hover:bg-selection/60 disabled:hover:bg-transparent data-[state=open]:bg-selection/60"
-        >
-          <span className="truncate">{c.model ? c.model.name : "模型"}</span>
-          {c.effort && (
-            <span data-testid="connect-effort" className="shrink-0 text-secondary">
-              {effortLabel(c.effort)}
-            </span>
-          )}
-          <ChevronDown size={11} className="shrink-0 opacity-60" aria-hidden />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" side="top" className="min-w-56" data-testid="model-menu">
-        <DropdownMenuLabel>模型 · 也会成为新 Session 的默认</DropdownMenuLabel>
-        {MODELS.map((m) => (
-          <DropdownMenuCheckboxItem
-            key={m.alias}
-            checked={m.alias === family}
-            onCheckedChange={() => setModel(m.alias)}
+    <>
+      <DropdownMenu
+        open={open}
+        onOpenChange={(next) => {
+          if (next) openingOtherRef.current = false;
+          setOpen(next);
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <button
+            ref={triggerRef}
+            type="button"
+            data-testid="connect-model"
+            disabled={!idle}
+            title={idle ? "切换模型与思考等级" : "空闲时可切换模型与思考等级"}
+            className="ml-1 flex h-7 max-w-56 items-center gap-1.5 rounded-lg px-2 text-text/90 hover:bg-selection/60 disabled:hover:bg-transparent data-[state=open]:bg-selection/60"
           >
-            {m.label}
-          </DropdownMenuCheckboxItem>
-        ))}
-        {c.effort && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger data-testid="effort-trigger">
-                Effort
-                <span className="ml-auto text-secondary">{effortLabel(c.effort)}</span>
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-64" data-testid="effort-menu">
-                <div className="px-2 pt-1 pb-1.5 text-[12px] leading-snug text-secondary">
-                  思考等级越高，回答越周全，但更慢、更耗用量。
-                </div>
-                {EFFORTS.map((e) => (
-                  <DropdownMenuCheckboxItem
-                    key={e.level}
-                    checked={e.level === c.effort}
-                    onCheckedChange={() => void run({ type: "set_effort", level: e.level }, "切换思考等级")}
-                  >
-                    {e.label}
-                  </DropdownMenuCheckboxItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          </>
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger data-testid="other-model-trigger">其他模型</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-64 p-2">
-            <form
-              className="flex items-center gap-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const name = other.trim();
-                if (name) setModel(name);
-              }}
+            <span className="truncate">{c.model ? c.model.name : "模型"}</span>
+            {c.effort && (
+              <span data-testid="connect-effort" className="shrink-0 text-secondary">
+                {effortLabel(c.effort)}
+              </span>
+            )}
+            <ChevronDown size={11} className="shrink-0 opacity-60" aria-hidden />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          side="top"
+          className="min-w-56"
+          data-testid="model-menu"
+          onCloseAutoFocus={(e) => {
+            if (openingOtherRef.current) {
+              openingOtherRef.current = false;
+              e.preventDefault();
+            }
+          }}
+        >
+          <DropdownMenuLabel>模型 · 也会成为新 Session 的默认</DropdownMenuLabel>
+          {MODELS.map((m) => (
+            <DropdownMenuCheckboxItem
+              key={m.alias}
+              checked={m.alias === family}
+              onCheckedChange={() => setModel(m.alias)}
             >
-              <input
-                value={other}
-                onChange={(e) => setOther(e.target.value)}
-                // Keys stay in the box: the menu would take them for typeahead and arrows.
-                onKeyDown={(e) => {
-                  if (e.key !== "Escape" && !isComposingKey(e.nativeEvent)) e.stopPropagation();
-                }}
-                placeholder="模型名，如 claude-opus-4-6"
-                aria-label="模型名"
-                data-testid="other-model"
-                className="h-7 min-w-0 flex-1 rounded-md border border-border bg-ground px-2 text-[13px] outline-none focus:border-accent"
-              />
-              <button
-                type="submit"
-                disabled={!other.trim()}
-                className={cn("h-7 shrink-0 rounded-md bg-accent px-2.5 text-[13px] text-white disabled:opacity-40")}
-              >
+              {m.label}
+            </DropdownMenuCheckboxItem>
+          ))}
+          {c.effort && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger data-testid="effort-trigger">
+                  Effort
+                  <span className="ml-auto text-secondary">{effortLabel(c.effort)}</span>
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-64" data-testid="effort-menu">
+                  <div className="px-2 pt-1 pb-1.5 text-[12px] leading-snug text-secondary">
+                    思考等级越高，回答越周全，但更慢、更耗用量。
+                  </div>
+                  {EFFORTS.map((e) => (
+                    <DropdownMenuCheckboxItem
+                      key={e.level}
+                      checked={e.level === c.effort}
+                      onCheckedChange={() => void run({ type: "set_effort", level: e.level }, "切换思考等级")}
+                    >
+                      {e.label}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            data-testid="other-model-trigger"
+            onSelect={() => {
+              openingOtherRef.current = true;
+              setOpen(false);
+              setOtherOpen(true);
+            }}
+          >
+            其他模型…
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Dialog open={otherOpen} onOpenChange={setOtherOpen}>
+        <DialogContent
+          data-testid="other-model-dialog"
+          className="w-[400px]"
+          onEscapeKeyDown={keepOpenWhileComposing}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            if (idle) triggerRef.current?.focus();
+          }}
+        >
+          <DialogTitle>其他模型</DialogTitle>
+          <DialogDescription className="text-[13px] text-secondary">
+            输入模型名以切换当前模型，也会成为新 Session 的默认。
+          </DialogDescription>
+          <form className="mt-3" onSubmit={submitOther}>
+            <Input
+              value={other}
+              onChange={(e) => setOther(e.target.value)}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              placeholder="模型名，如 claude-opus-4-6"
+              aria-label="模型名"
+              data-testid="other-model"
+              autoFocus
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setOtherOpen(false)}>
+                取消
+              </Button>
+              <Button type="submit" disabled={!idle || !other.trim()}>
                 切换
-              </button>
-            </form>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-      </DropdownMenuContent>
-    </DropdownMenu>
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

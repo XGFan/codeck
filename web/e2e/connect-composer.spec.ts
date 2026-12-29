@@ -1061,13 +1061,32 @@ test("模型与思考等级：底栏右侧的选择器（照 Claude Code Desktop
   await expect.poll(() => lastSent(page, "set_effort")).toMatchObject({ level: "xhigh" });
   await expect(page.getByTestId("connect-effort")).toHaveText("Extra");
 
-  // Any other model by name.
-  await trigger.click();
-  await page.getByTestId("other-model-trigger").hover();
-  await page.getByTestId("other-model").fill("claude-opus-4-6");
-  await page.getByTestId("other-model").press("Enter");
+  // Any other model by name (opened from the menu by keyboard into a dialog).
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+  const otherTrigger = page.getByTestId("other-model-trigger");
+  await otherTrigger.focus();
+  await page.keyboard.press("Enter");
+  const otherInput = page.getByTestId("other-model");
+  await expect(otherInput).toBeFocused();
+  // Escape closes the dialog and restores focus to the model trigger.
+  await page.keyboard.press("Escape");
+  await expect(otherInput).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  // Re-open by keyboard, type a custom model name, and submit with Enter.
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+  await otherTrigger.focus();
+  await page.keyboard.press("Enter");
+  await expect(otherInput).toBeFocused();
+  await page.keyboard.type("claude-opus-4-6");
+  await page.keyboard.press("Enter");
+  await expect(otherInput).toHaveCount(0);
   await expect.poll(() => lastSent(page, "set_model")).toMatchObject({ model: "claude-opus-4-6" });
   await expect(trigger).toHaveText(/^Opus 4\.6/);
+  await expect(trigger).toBeFocused();
 
   // Busy: Claude Code takes /model only when idle.
   await send(page, "改一下 README");
