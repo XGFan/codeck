@@ -25,6 +25,9 @@ pub struct Launch<'a> {
     pub otel_endpoint: Option<String>,
 }
 
+/// The variable with the endpoint claude sends its logs to.
+const LOGS_ENDPOINT: &str = "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT";
+
 /// Where macOS keeps the managed settings of claude.
 const MANAGED_SETTINGS: &str = "/Library/Application Support/ClaudeCode/managed-settings.json";
 
@@ -65,7 +68,7 @@ impl<'a> Launch<'a> {
             .is_some_and(|(i, prefix)| !args[i][prefix.len()..].trim_start().starts_with('{'));
         if let Some(endpoint) = &self.otel_endpoint
             && !in_a_file
-            && !telemetry_configured(&args, cwd, env, managed)
+            && !telemetry_configured(&args, cwd, env, managed, endpoint)
         {
             add.insert(
                 "env".into(),
@@ -74,7 +77,7 @@ impl<'a> Launch<'a> {
                     "OTEL_LOGS_EXPORTER": "otlp",
                     "OTEL_METRICS_EXPORTER": "none",
                     "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json",
-                    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": endpoint,
+                    LOGS_ENDPOINT: endpoint,
                 }),
             );
         }
@@ -122,14 +125,17 @@ fn merge_settings(args: &mut Vec<String>, cwd: &Path, add: Map<String, Value>) {
 /// Whether the user has telemetry set up: `CLAUDE_CODE_ENABLE_TELEMETRY` or an `OTEL_*` key in the `env` of the
 /// login shell, the `--settings` in `args`, claude's settings in its config directory (`CLAUDE_CONFIG_DIR`, else
 /// `$HOME/.claude`), `cwd`'s `.claude/settings.json` and `settings.local.json`, or the `managed` settings. A
-/// settings file that exists but cannot be read as a JSON object counts too.
+/// settings file that exists but cannot be read as a JSON object counts too. An environment that sends logs to
+/// `endpoint`, CoDeck's own, does not: CoDeck was opened from a Session it started, whose environment `open` hands on.
 fn telemetry_configured(
     args: &[String],
     cwd: &Path,
     env: &HashMap<String, String>,
     managed: &Path,
+    endpoint: &str,
 ) -> bool {
-    if env.keys().any(|k| is_telemetry_key(k)) {
+    let ours = env.get(LOGS_ENDPOINT).is_some_and(|e| e == endpoint);
+    if !ours && env.keys().any(|k| is_telemetry_key(k)) {
         return true;
     }
     if let Some((i, prefix)) = settings_flag(args)
@@ -629,6 +635,14 @@ mod tests {
             env.insert(key.into(), "x".into());
             check(t.args(&on, "", &env));
         }
+        // CoDeck's own, from the Session it was opened in; another endpoint is the user's.
+        let mut env = t.env();
+        for (k, v) in otel_env().as_object().unwrap() {
+            env.insert(k.clone(), v.as_str().unwrap().into());
+        }
+        assert!(injected(&t.args(&on, "", &env)));
+        env.insert(LOGS_ENDPOINT.into(), "http://127.0.0.1:4318/v1/logs".into());
+        check(t.args(&on, "", &env));
         // claude's config directory: CLAUDE_CONFIG_DIR, else HOME/.claude (and then HOME's is not read).
         let user = r#"{"env":{"OTEL_TRACES_EXPORTER":"otlp"}}"#;
         t.put(t.home().join(".claude/settings.json"), user);
