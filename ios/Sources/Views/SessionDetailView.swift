@@ -403,6 +403,7 @@ struct SessionInfoSheet: View {
                 if let t = detail.summary.tokens {
                     Section("Tokens") {
                         LabeledContent("输出", value: ConnectWords.tokens(t.output))
+                        if let speed = detail.outputSpeed { LabeledContent("输出速度", value: ConnectWords.speed(speed)) }
                         LabeledContent("输入", value: ConnectWords.tokens(t.input + t.cacheRead + t.cacheCreation))
                         LabeledContent("缓存读取", value: ConnectWords.tokens(t.cacheRead))
                     }

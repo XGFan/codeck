@@ -909,6 +909,13 @@ export type SessionDetail = {
 	tokensSubagents: TokenTotals,
 	/**  Cost per model (main + subagents), most expensive first. */
 	modelCosts: ModelCost[],
+	/**
+	 *  Output tokens per second while replies were being written (main + subagents); `None` when no request was
+	 *  timed (only the claude CoDeck starts reports it).
+	 */
+	outputSpeed: number | null,
+	/**  The main conversation's turns with a timed request, oldest first. */
+	turnSpeeds: TurnSpeed[],
 	versions: string[],
 	files: SourceFile[],
 	forks: ForkChild[],
@@ -1264,6 +1271,13 @@ export type TranscriptRequest = {
 };
 
 export type TranscriptScope = { kind: "main" } | { kind: "subagent"; agentId: string };
+
+export type TurnSpeed = {
+	promptId: string,
+	/**  The turn's last message: its answer, once it has ended. */
+	messageId: string,
+	tokensPerSec: number,
+};
 
 export type VersionStat = {
 	version: string,

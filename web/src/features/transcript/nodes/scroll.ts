@@ -82,6 +82,8 @@ export interface TranscriptCtx {
   forkable: ReadonlySet<string>;
   /** Another Session's socket → its name, from the messages it sent (for SendMessage to that Session). */
   peerNames: ReadonlyMap<string, string>;
+  /** A turn's last message → the turn's output speed, tokens per second (the main transcript's timed turns). */
+  speeds: ReadonlyMap<string, number>;
 }
 
 export const TranscriptContext = createContext<TranscriptCtx | null>(null);

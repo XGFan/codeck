@@ -87,6 +87,8 @@ struct SessionDetail: Codable, Sendable {
     var projectPath: String
     /// Main conversation and Subagents, most expensive first.
     var modelCosts: [ModelCost]?
+    /// Output tokens per second; nil when no request was timed.
+    var outputSpeed: Double?
     /// The Session this one is carried on in; the app opens that one instead.
     var supersededBy: String?
 }

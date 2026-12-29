@@ -25,7 +25,7 @@ import { LiveDot } from "@/components/LiveDot";
 import { api } from "@/ipc";
 import type { LiveState, SessionDetail } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
-import { formatCost, formatDuration, formatRelative, formatTokens } from "@/lib/format";
+import { formatCost, formatDuration, formatRelative, formatSpeed, formatTokens } from "@/lib/format";
 import { useSession } from "@/queries";
 import { useUi } from "@/state/ui";
 
@@ -153,6 +153,7 @@ function SessionDetails({ d }: { d: SessionDetail }) {
           {s.subagentCount > 0 && row("Subagent", `${s.subagentCount} 个`)}
           {perModel.length === 0 && s.primaryModel && row("模型", s.primaryModel)}
           {row("输出", formatTokens(t.output))}
+          {d.outputSpeed != null && row("输出速度", formatSpeed(d.outputSpeed))}
           {/* Two rows, no brackets: a full-width bracket's built-in space throws off the right-aligned column. */}
           {row("输入", formatTokens(t.input + t.cacheRead + t.cacheCreation))}
           {row("缓存读取", formatTokens(t.cacheRead))}

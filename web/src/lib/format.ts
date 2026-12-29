@@ -30,6 +30,10 @@ export function formatCost(usd: number): string {
   return `$${formatCount(Math.round(usd))}`;
 }
 
+/** 输出速度：62.4 -> "62 token/s"，8.25 -> "8.3 token/s"。 */
+export const formatSpeed = (tokensPerSec: number): string =>
+  `${tokensPerSec < 10 ? trim(tokensPerSec, 1) : Math.round(tokensPerSec)} token/s`;
+
 function trim(v: number, digits: number): string {
   return v.toFixed(digits).replace(/\.?0+$/, "");
 }

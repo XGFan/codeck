@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatCost, formatDuration, formatRelative, formatTokens } from "./format";
+import { formatCost, formatDuration, formatRelative, formatSpeed, formatTokens } from "./format";
 
 describe("formatCost", () => {
   it("小额、常规与大额", () => {
@@ -24,6 +24,14 @@ describe("formatTokens", () => {
   it("进位到 1000 时换下一个单位", () => {
     expect(formatTokens(999_999)).toBe("1M");
     expect(formatTokens(999_996_000)).toBe("1B");
+  });
+});
+
+describe("formatSpeed", () => {
+  it("取整，不足 10 时留一位小数", () => {
+    expect(formatSpeed(202.4)).toBe("202 token/s");
+    expect(formatSpeed(8.25)).toBe("8.3 token/s");
+    expect(formatSpeed(9.96)).toBe("10 token/s");
   });
 });
 

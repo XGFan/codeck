@@ -461,6 +461,7 @@ test("忙时 Enter 插话（和终端里一样进 Claude Code 的队列）；数
   await expect(card).toHaveCount(0);
   expect(await lastSent(page, "answer_permission")).toMatchObject({ decision: "allow" });
   await expect(page.getByTestId("turn-end")).toHaveAttribute("data-prompt-id", "P1");
+  await expect(page.getByTestId("turn-end")).toContainText("72 token/s");
   await expect.poll(async () => (await probe(page)).badge).toBe(1);
 
   await send(page, "按计划来");

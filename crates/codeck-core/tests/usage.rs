@@ -113,6 +113,7 @@ fn request(id: &str, session: &str, ts: &str, model: &str, input: i64, output: i
         session_id: session.into(),
         request_id: id.into(),
         query_source: None,
+        prompt_id: None,
         model: Some(model.into()),
         canonical_model: None,
         estimated_cost_usd: None,
@@ -121,6 +122,8 @@ fn request(id: &str, session: &str, ts: &str, model: &str, input: i64, output: i
         cache_read_tokens: None,
         cache_creation_tokens: None,
         cache_creation_1h_tokens: None,
+        duration_ms: None,
+        ttft_ms: None,
         fast: false,
     }
 }
@@ -324,6 +327,8 @@ fn opening_v18_rebuilds_and_replays_the_unchanged_legacy_ledger() {
     db.execute_batch(
         "ALTER TABLE api_requests DROP COLUMN canonical_model;
          ALTER TABLE api_requests DROP COLUMN estimated_cost;
+         ALTER TABLE api_requests DROP COLUMN prompt_id;
+         ALTER TABLE api_requests DROP COLUMN output_ms;
          PRAGMA user_version = 18;",
     )
     .unwrap();
@@ -355,6 +360,61 @@ fn a_rebuilt_index_replays_the_ledger_from_the_start() {
     assert_eq!(after.overview.requests, before.overview.requests);
     assert_eq!(after.overview.output_tokens, before.overview.output_tokens);
     assert!(close(after.overview.cost, before.overview.cost));
+}
+
+// ---------------------------------------------------------------- speed
+
+#[test]
+fn output_speed_leaves_out_untimed_requests_and_replies_that_came_in_one_piece() {
+    let e = Env::new();
+    let usage = r#"{"output_tokens":1}"#;
+    let at = |s: u32| format!("2026-06-11T10:01:{s:02}Z");
+    for (id, s) in [("long", 10), ("burst", 20), ("untimed", 30)] {
+        let (msg, req) = (format!("msg_{id}"), format!("req_{id}"));
+        append(
+            &main_file(e.root.path()),
+            &reply(MAIN, id, &msg, &req, &at(s), usage),
+        );
+    }
+    e.scan();
+    let timed = |id: &str, ts: &str, prompt: &str, output: i64, ms: i64| ApiRequest {
+        prompt_id: Some(prompt.into()),
+        duration_ms: Some(1_000 + ms),
+        ttft_ms: Some(1_000),
+        ..request(id, MAIN, ts, SONNET, 1, output)
+    };
+    write_ledger(
+        &e.ledger,
+        &[
+            timed("req_main", "2026-06-11T10:00:10Z", "p1", 100, 1_000),
+            timed("req_long", &at(10), "p2", 600, 3_000),
+            // The turn's answer, though its speed says nothing.
+            timed("req_burst", &at(20), "p2", 42, 9),
+            request("req_untimed", MAIN, &at(30), SONNET, 1, 900),
+            // Not in the transcript, like a `/btw`.
+            timed("req_btw", &at(40), "p3", 5_000, 1_000),
+        ],
+    );
+    assert_eq!(e.ingest(), [MAIN]);
+
+    let d = e.engine.get_session(MAIN).unwrap();
+    assert!(
+        close(d.output_speed.unwrap(), 175.0),
+        "{:?}",
+        d.output_speed
+    );
+    let turns: Vec<_> = d
+        .turn_speeds
+        .iter()
+        .map(|t| (&*t.prompt_id, &*t.message_id, t.tokens_per_sec))
+        .collect();
+    assert_eq!(
+        turns,
+        [("p1", "msg_main", 100.0), ("p2", "msg_burst", 200.0)]
+    );
+
+    let side = e.engine.get_session(SIDE).unwrap();
+    assert_eq!((side.output_speed, side.turn_speeds), (None, vec![]));
 }
 
 // ---------------------------------------------------------------- stats

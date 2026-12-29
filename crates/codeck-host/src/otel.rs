@@ -328,6 +328,7 @@ impl LogRecord {
             session_id: text("session.id")?,
             request_id: text("request_id")?,
             query_source: text("query_source"),
+            prompt_id: text("prompt.id"),
             model,
             canonical_model,
             estimated_cost_usd: self.estimated_cost_usd(),
@@ -336,6 +337,8 @@ impl LogRecord {
             cache_read_tokens: self.int("cache_read_tokens"),
             cache_creation_tokens: self.int("cache_creation_tokens"),
             cache_creation_1h_tokens: self.int("cache_creation_1h_tokens"),
+            duration_ms: self.int("duration_ms"),
+            ttft_ms: self.int("ttft_ms"),
             fast: self.string("speed") == Some("fast"),
         })
     }
@@ -470,6 +473,7 @@ mod tests {
             session_id: "s1".into(),
             request_id: "req_1".into(),
             query_source: None,
+            prompt_id: None,
             model: None,
             canonical_model: None,
             estimated_cost_usd: None,
@@ -478,6 +482,8 @@ mod tests {
             cache_read_tokens: None,
             cache_creation_tokens: None,
             cache_creation_1h_tokens: None,
+            duration_ms: None,
+            ttft_ms: None,
             fast: false,
         }
     }

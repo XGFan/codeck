@@ -487,17 +487,28 @@ impl Engine {
 
     pub fn get_session(&self, id: &str) -> CoreResult<SessionDetail> {
         let live = self.live_map()?;
-        let (row, files, forks, failed, model_costs, superseded_by) = self.index.read(|c| {
-            let Some(row) = reader::session_detail(c, id)? else {
-                return Err(CoreError::NotFound("该 Session".into()));
-            };
-            let files = reader::session_files(c, id)?;
-            let forks = reader::fork_children(c, id)?;
-            let failed = files.iter().map(|f| f.failed_lines).sum::<u64>();
-            let model_costs = reader::model_costs(c, id)?;
-            let superseded_by = reader::superseded_by(c, id)?;
-            Ok((row, files, forks, failed, model_costs, superseded_by))
-        })?;
+        let (row, files, forks, failed, model_costs, speeds, superseded_by) =
+            self.index.read(|c| {
+                let Some(row) = reader::session_detail(c, id)? else {
+                    return Err(CoreError::NotFound("该 Session".into()));
+                };
+                let files = reader::session_files(c, id)?;
+                let forks = reader::fork_children(c, id)?;
+                let failed = files.iter().map(|f| f.failed_lines).sum::<u64>();
+                let model_costs = reader::model_costs(c, id)?;
+                let speeds = (reader::output_speed(c, id)?, reader::turn_speeds(c, id)?);
+                let superseded_by = reader::superseded_by(c, id)?;
+                Ok((
+                    row,
+                    files,
+                    forks,
+                    failed,
+                    model_costs,
+                    speeds,
+                    superseded_by,
+                ))
+            })?;
+        let (output_speed, turn_speeds) = speeds;
         let mut summary = row.summary;
         summary.live = live.get(id).cloned();
         self.attach_haa_workers(std::slice::from_mut(&mut summary));
@@ -520,6 +531,8 @@ impl Engine {
             tokens_main: row.tokens_main,
             tokens_subagents,
             model_costs,
+            output_speed,
+            turn_speeds,
             versions: row.versions,
             files: files
                 .iter()

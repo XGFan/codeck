@@ -173,6 +173,12 @@ pub struct SessionDetail {
     pub tokens_subagents: TokenTotals,
     /// Cost per model (main + subagents), most expensive first.
     pub model_costs: Vec<ModelCost>,
+    /// Output tokens per second while replies were being written (main + subagents); `None` when no request was
+    /// timed (only the claude CoDeck starts reports it).
+    #[specta(type = Option<Number>)]
+    pub output_speed: Option<f64>,
+    /// The main conversation's turns with a timed request, oldest first.
+    pub turn_speeds: Vec<TurnSpeed>,
     pub versions: Vec<String>,
     pub files: Vec<SourceFile>,
     pub forks: Vec<ForkChild>,
@@ -184,6 +190,16 @@ pub struct SessionDetail {
     pub resume_command: String,
     /// haa Worker Tasks owned by this Session, ordered by `ended_ms` ascending.
     pub haa_tasks: Vec<HaaTask>,
+}
+
+#[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnSpeed {
+    pub prompt_id: String,
+    /// The turn's last message: its answer, once it has ended.
+    pub message_id: String,
+    #[specta(type = Number)]
+    pub tokens_per_sec: f64,
 }
 
 #[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]

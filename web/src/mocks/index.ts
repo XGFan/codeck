@@ -549,6 +549,9 @@ function sessionDetail(sessionId: string): SessionDetail {
         : s.unpricedMessages
           ? [{ model: "unknown", cost: 0, unpricedMessages: s.unpricedMessages }]
           : [],
+    outputSpeed: isRich ? 61.6 : null,
+    // The turn of `ui-cases.jsonl`, and the last answer in the transcript.
+    turnSpeeds: isRich ? [{ promptId: "P1", messageId: "msg_n17", tokensPerSec: 72.4 }] : [],
     versions: ["2.1.91"],
     files: [
       { path: `/Users/dev/.claude/projects/${s.projectId}/${sessionId}.jsonl`, size: 1_482_112, role: "main" },

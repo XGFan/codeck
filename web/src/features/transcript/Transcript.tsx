@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
-import type { HaaTask, SubagentRun, Transcript, TranscriptScope } from "@/ipc/bindings";
+import type { HaaTask, SubagentRun, Transcript, TranscriptScope, TurnSpeed } from "@/ipc/bindings";
 import { OverlayScrollbar } from "@/components/OverlayScrollbar";
 import {
   ConnectTail,
@@ -82,6 +82,7 @@ export function TranscriptView() {
         scope={MAIN_SCOPE}
         follow
         haaTasks={detail?.summary.id === sessionId ? detail.haaTasks : undefined}
+        turnSpeeds={detail?.summary.id === sessionId ? detail.turnSpeeds : undefined}
         testId="transcript"
       />
     );
@@ -168,6 +169,8 @@ export interface TranscriptListProps {
   inPanel?: boolean;
   /** haa Task records of this Session: the main conversation's Task cards (`useRows`). */
   haaTasks?: readonly HaaTask[];
+  /** Output speed of this Session's turns, shown on their answers' time. */
+  turnSpeeds?: readonly TurnSpeed[];
   /** Subagent scope: the run being shown (task card + final result). */
   agent?: SubagentRun | null;
   /** Runs known from elsewhere (the main transcript) for card / breadcrumb lookups. */
@@ -186,6 +189,7 @@ export function TranscriptList({
   follow = false,
   inPanel = false,
   haaTasks,
+  turnSpeeds,
   agent = null,
   extraRuns,
   testId,
@@ -215,6 +219,7 @@ export function TranscriptList({
   const promptIds = useMemo(() => new Set(rows.flatMap((r) => (r.kind === "prompt" ? [r.node.id] : []))), [rows]);
 
   const names = useMemo(() => peerNames(transcript.nodes), [transcript.nodes]);
+  const speeds = useMemo(() => new Map(turnSpeeds?.map((t) => [t.messageId, t.tokensPerSec])), [turnSpeeds]);
   const ctx = useMemo<TranscriptCtx>(() => {
     const runs = new Map<string, SubagentRun>();
     for (const r of extraRuns ?? []) runs.set(r.agentId, r);
@@ -231,6 +236,7 @@ export function TranscriptList({
       rewindable,
       forkable,
       peerNames: names,
+      speeds,
       openAgent: (agentId) => {
         const stack = useUi.getState().panelStack;
         if (scope.kind === "main") setPanelStack([agentId]);
@@ -252,6 +258,7 @@ export function TranscriptList({
     rewindable,
     forkable,
     names,
+    speeds,
   ]);
 
   const scrollRef = useRef<HTMLDivElement>(null);

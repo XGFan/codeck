@@ -35,6 +35,9 @@ pub struct ApiRequest {
     pub request_id: String,
     /// What the request was for: `side_question` (`/btw`), `compact`, …
     pub query_source: Option<String>,
+    /// The prompt it worked on: the transcript's `promptId`, a turn's `prompt_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
     pub model: Option<String>,
     /// Optional pricing alias; the provider's model remains the label in stats.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,7 +52,20 @@ pub struct ApiRequest {
     pub cache_creation_tokens: Option<i64>,
     /// The 1-hour part of `cache_creation_tokens`.
     pub cache_creation_1h_tokens: Option<i64>,
+    /// From the request to the end of its reply.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    /// From the request to the first event of its reply, which comes before the first token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<i64>,
     pub fast: bool,
+}
+
+impl ApiRequest {
+    /// How long the reply took to write, thinking included.
+    fn output_ms(&self) -> Option<i64> {
+        Some(self.duration_ms? - self.ttft_ms?)
+    }
 }
 
 /// Adds the ledger's requests from where the last call stopped up to its last complete line to
@@ -86,8 +102,8 @@ pub(crate) fn ingest(conn: &Connection, ledger: &Path) -> CoreResult<Vec<Session
     reader.seek(SeekFrom::Start(start))?;
     let mut insert = conn.prepare_cached(
         "INSERT INTO api_requests(request_id, session_id, ts_ms, model, in_tok, out_tok, cr_tok, cc_tok,
-            cc1h_tok, fast, canonical_model, estimated_cost, cost)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            cc1h_tok, fast, canonical_model, estimated_cost, prompt_id, output_ms, cost)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
             coalesce(cv_cost(?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL),
                      cv_cost(?11, ?5, ?6, ?7, ?8, ?9, ?10, NULL), ?12))
          ON CONFLICT(request_id) DO NOTHING",
@@ -124,6 +140,8 @@ pub(crate) fn ingest(conn: &Connection, ledger: &Path) -> CoreResult<Vec<Session
             r.fast,
             r.canonical_model,
             r.estimated_cost_usd,
+            r.prompt_id,
+            r.output_ms(),
         ])?;
         if added > 0 {
             sessions.insert(r.session_id);

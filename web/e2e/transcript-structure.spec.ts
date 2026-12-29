@@ -573,6 +573,7 @@ test("按轮折叠：每轮的过程收成「已处理 …」，点开按顺序�
   const actions = t.getByTestId("answer-actions").last();
   await expect(actions).toContainText("复制");
   await expect(actions).toContainText(/\d\d:\d\d/);
+  await expect(actions.getByTitle("输出速度 72 token/s")).toBeVisible();
   await fold.getByTestId("turn-fold").click();
   // Opened: each call on its own line, not grouped.
   await expect(t.locator('[data-row="tool"]').filter({ hasText: "config.rs" })).toHaveCount(2);

@@ -11,7 +11,7 @@ use super::writer::{role_from_db, source_from_db, title_source_from_db};
 use crate::error::CoreResult;
 use crate::model::{
     Drill, FileRole, ForkChild, ForkOrigin, ModelCost, ProjectSummary, SessionQuery, SessionSort,
-    SessionSummary, TokenTotals,
+    SessionSummary, TokenTotals, TurnSpeed,
 };
 use crate::scan::FileSource;
 use crate::stats::{self, billed_tokens_sql};
@@ -438,6 +438,41 @@ pub fn model_costs(conn: &Connection, session_id: &str) -> CoreResult<Vec<ModelC
             model: r.get(0)?,
             cost: r.get(1)?,
             unpriced_messages: r.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// A reply written faster than this came in one piece (42 tokens in 9 ms, as measured on claude 2.1.358): its
+/// time says nothing about the model's speed.
+const MIN_OUTPUT_MS: i64 = 500;
+
+/// Output tokens per second over a session's timed requests (main + subagents), each counted where it is billed.
+pub fn output_speed(conn: &Connection, session_id: &str) -> CoreResult<Option<f64>> {
+    let mut st = conn.prepare_cached(
+        "SELECT sum(a.out_tok) * 1000.0 / sum(a.output_ms)
+         FROM messages m JOIN api_requests a ON a.request_id = m.request_id
+         WHERE m.session_id = ?1 AND m.billed = 1 AND a.output_ms >= ?2",
+    )?;
+    Ok(st.query_row(params![session_id, MIN_OUTPUT_MS], |r| r.get(0))?)
+}
+
+/// The same for each turn of the main conversation, without the turns that have no timed request.
+pub fn turn_speeds(conn: &Connection, session_id: &str) -> CoreResult<Vec<TurnSpeed>> {
+    // `m.key` is that of the row with the `max`: SQLite's rule for bare columns.
+    let mut st = conn.prepare_cached(
+        "SELECT a.prompt_id, m.key, max(a.ts_ms) AS ended,
+            sum(a.out_tok) FILTER (WHERE a.output_ms >= ?2) * 1000.0
+                / sum(a.output_ms) FILTER (WHERE a.output_ms >= ?2) AS speed
+         FROM messages m JOIN api_requests a ON a.request_id = m.request_id
+         WHERE m.session_id = ?1 AND m.agent_id = '' AND a.prompt_id IS NOT NULL
+         GROUP BY a.prompt_id HAVING speed IS NOT NULL ORDER BY ended",
+    )?;
+    let rows = st.query_map(params![session_id, MIN_OUTPUT_MS], |r| {
+        Ok(TurnSpeed {
+            prompt_id: r.get(0)?,
+            message_id: r.get(1)?,
+            tokens_per_sec: r.get(3)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

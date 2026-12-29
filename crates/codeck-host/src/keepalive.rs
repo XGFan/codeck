@@ -881,6 +881,7 @@ mod tests {
             session_id: "a".into(),
             request_id: "req_1".into(),
             query_source: Some("side_question".into()),
+            prompt_id: None,
             model: Some("claude-opus-5-5".into()),
             canonical_model: None,
             estimated_cost_usd: None,
@@ -889,6 +890,8 @@ mod tests {
             cache_read_tokens: read,
             cache_creation_tokens: wrote,
             cache_creation_1h_tokens: Some(0),
+            duration_ms: None,
+            ttft_ms: None,
             fast: false,
         }
     }

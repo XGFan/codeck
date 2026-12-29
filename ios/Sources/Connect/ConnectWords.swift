@@ -87,6 +87,13 @@ enum ConnectWords {
         return "$" + Int(usd.rounded()).formatted(.number.locale(Locale(identifier: "en_US")))
     }
 
+    /// Output speed, as `formatSpeed` in format.ts: "62 token/s", "8.3 token/s".
+    static func speed(_ tokensPerSec: Double) -> String {
+        let tenths = (tokensPerSec * 10).rounded() / 10
+        let whole = tokensPerSec >= 10 || tenths == tenths.rounded()
+        return (whole ? String(Int(tokensPerSec.rounded())) : String(format: "%.1f", tenths)) + " token/s"
+    }
+
     /// How full the context is.
     static func context(_ c: ConnState) -> (used: Double, capacity: Double)? {
         guard let used = c.contextTokens else { return nil }

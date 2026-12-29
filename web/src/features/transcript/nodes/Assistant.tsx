@@ -8,7 +8,7 @@ import { describeCalls, type GroupItem, isGroupOpen, type RoleInfo, type Row, ty
 import { thinkingKey } from "../keys";
 import { ToolCallView, verbOf } from "../tools";
 import { connFor, useConnect } from "@/features/connect";
-import { formatDuration } from "@/lib/format";
+import { formatDuration, formatSpeed } from "@/lib/format";
 import { clock } from "../util";
 import { Anchor } from "./Anchor";
 import { UnknownJson } from "./Misc";
@@ -47,12 +47,14 @@ function RoleLine({ role }: { role: RoleInfo }) {
   );
 }
 
-/** Under a turn's answer: copy all of it, and when it was written. */
-function AnswerActions({ text, timeMs }: { text: string; timeMs: number | null }) {
+/** Under a turn's answer: copy all of it, and when it was written (hover: how fast the turn's output came). */
+function AnswerActions({ node, text, timeMs }: { node: Node; text: string; timeMs: number | null }) {
+  const { speeds } = useTranscriptCtx();
+  const speed = node.body.kind === "assistant" ? speeds.get(node.body.messageId ?? "") : undefined;
   return (
     <div data-testid="answer-actions" className="-mt-1 flex items-center gap-2 text-[12px] text-secondary select-none">
       <CopyButton text={text} className="opacity-100" />
-      <span>{clock(timeMs)}</span>
+      <span title={speed != null ? `输出速度 ${formatSpeed(speed)}` : undefined}>{clock(timeMs)}</span>
     </div>
   );
 }
@@ -74,7 +76,7 @@ function segmentBody(row: AssistantRowData): ReactNode {
             {/* The size of the input box's text. */}
             <Markdown text={row.text} className="w-full text-[14px] leading-[1.7]" />
           </Anchor>
-          {row.answer && <AnswerActions {...row.answer} />}
+          {row.answer && <AnswerActions node={row.node} {...row.answer} />}
         </>
       ) : (
         <Anchor nodeId={row.node.id} className="h-px w-full">

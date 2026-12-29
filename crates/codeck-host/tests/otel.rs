@@ -83,6 +83,7 @@ fn fixture_requests() -> [ApiRequest; 2] {
         session_id: SESSION.into(),
         request_id: "req_011ChqGPfqCx1288xp4RsQA4".into(),
         query_source: Some("repl_main_thread".into()),
+        prompt_id: Some("bfb7cb9e-48c7-4948-ad02-a7838dbd72e2".into()),
         model: Some("claude-opus-5-5".into()),
         canonical_model: None,
         estimated_cost_usd: Some(0.111_611),
@@ -91,17 +92,22 @@ fn fixture_requests() -> [ApiRequest; 2] {
         cache_read_tokens: Some(14693),
         cache_creation_tokens: Some(13573),
         cache_creation_1h_tokens: Some(13573),
+        duration_ms: Some(1757),
+        ttft_ms: Some(1741),
         fast: false,
     };
     let side = ApiRequest {
         ts_ms: 1_796_778_910_340,
         request_id: "req_011ChqGRrvm3zTtAYz75sk8N".into(),
         query_source: Some("side_question".into()),
+        prompt_id: Some("bc1d01a5-fc75-4c27-9bd2-9790c93b4986".into()),
         estimated_cost_usd: Some(0.007_421),
         input_tokens: 415,
         cache_read_tokens: Some(28280),
         cache_creation_tokens: Some(5),
         cache_creation_1h_tokens: Some(0),
+        duration_ms: Some(833),
+        ttft_ms: Some(828),
         ..main.clone()
     };
     [main, side]

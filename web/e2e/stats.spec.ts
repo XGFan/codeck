@@ -563,6 +563,7 @@ test.describe(() => {
     await expect(details).toBeVisible();
     await expect(details).toContainText("工具调用");
     await expect(details).toContainText("时长");
+    await expect(details).toContainText("输出速度62 token/s");
     const cost = details.getByTestId("session-cost");
     await expect(cost).toContainText(/\$\d+\.\d{2}/);
     await expect(cost).toContainText("claude-sonnet-5-5");

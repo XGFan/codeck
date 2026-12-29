@@ -10,7 +10,7 @@ import {
 } from "react";
 import { api } from "@/ipc";
 import { isNotFound } from "@/lib/errors";
-import { formatCost, formatDuration, formatTokens } from "@/lib/format";
+import { formatCost, formatDuration, formatSpeed, formatTokens } from "@/lib/format";
 import { isComposingKey, popupOpen } from "@/lib/hotkeys";
 import { useAllSessions, useSession, useSessionList } from "@/queries";
 import { useUi } from "@/state/ui";
@@ -415,7 +415,7 @@ export function ConnectTail({ promptIds }: { promptIds?: ReadonlySet<string> }) 
   if (c.procExit && !c.sessionExited) return null;
   return (
     <>
-      {c.state !== "busy" && c.lastTurn && <LastTurn ev={c.lastTurn} />}
+      {c.state !== "busy" && c.lastTurn && <LastTurn ev={c.lastTurn} sessionId={c.sessionId} />}
       {/* Not under a new Session's empty transcript (its first prompt shows with the transcript). */}
       {c.pending && promptIds && <PendingPrompt c={c} promptIds={promptIds} />}
       {c.state === "busy" && <Progress text={c.progress?.text} />}
@@ -497,12 +497,14 @@ function Progress({ text }: { text: string | null | undefined }) {
   );
 }
 
-/** The last turn's end: duration, tokens, estimated cost; error; aborted. */
-function LastTurn({ ev }: { ev: TurnEndEvent }) {
+/** The last turn's end: duration, tokens, output speed (claude reports it some seconds later), estimated cost; error; aborted. */
+function LastTurn({ ev, sessionId }: { ev: TurnEndEvent; sessionId: string | null }) {
+  const speed = useSession(sessionId).data?.turnSpeeds.find((t) => t.promptId === ev.prompt_id)?.tokensPerSec;
   const tokens = ev.usage.input_tokens + ev.usage.output_tokens;
   const parts = [
     ev.duration_ms != null ? `用时 ${formatDuration(ev.duration_ms)}` : null,
     tokens > 0 ? `${formatTokens(tokens)} token` : null,
+    speed != null ? formatSpeed(speed) : null,
     ev.api_cost != null ? `Cost ${formatCost(ev.api_cost)}` : null,
   ].filter(Boolean);
   return (
