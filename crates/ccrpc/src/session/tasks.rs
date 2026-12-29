@@ -22,6 +22,26 @@ fn launched(i: &Value) -> Option<(String, TaskKind)> {
     }
 }
 
+/// A PostToolUse of the Main Line that spawned a teammate (Agent with `name`), as a task until a
+/// Stop lists it: under its `agentId` (Stop gives it another id) and with no call, like every task
+/// that ends by leaving Stop's list.
+fn spawned_teammate(i: &Value) -> Option<BgTask> {
+    let resp = &i["tool_response"];
+    if !i["agent_id"].is_null() || resp["status"] != "teammate_spawned" {
+        return None;
+    }
+    Some(BgTask {
+        id: resp["agentId"].as_str()?.to_string(),
+        kind: TaskKind::Agent,
+        tool_use_id: None,
+        description: i["tool_input"]["description"].as_str().map(str::to_string),
+        command: None,
+        status: "running".into(),
+        idle: false,
+        unlisted: true,
+    })
+}
+
 /// A main-line SendMessage that resumed a background Subagent after it ended: the Subagent's id.
 fn resumed(i: &Value) -> Option<String> {
     if !i["agent_id"].is_null() || i["tool_name"] != "SendMessage" {
@@ -52,9 +72,9 @@ fn stopped_agents_requests(requests: &[HookRequest], tasks: &[BgTask]) -> Vec<St
 /// Stop's `background_tasks` (Claude Code's running tasks) into `tasks`: running ones ccrpc did not
 /// see start (`seen`: in the transcript) are added. A Monitor tool's task is listed as a `shell`
 /// there; seen start (plugin or transcript), it keeps its kind. A teammate (Agent with `name`) is
-/// listed as `teammate` and counts as a Subagent; its tool result does not say it runs in the
-/// background, and it only goes idle between messages (SubagentStop each time) until shut down, so
-/// it is known only from here. A `monitor` that runs a command is a plugin's (2.1.329 lists it so;
+/// listed as `teammate` and counts as a Subagent; the one [`spawned_teammate`] added with that
+/// description takes the id it has here. It only goes idle between messages (SubagentStop each
+/// time) until shut down. A `monitor` that runs a command is a plugin's (2.1.329 lists it so;
 /// before, as a `shell`); Claude Code's own monitors (`monitor` without a command, e.g. an
 /// artifact's live updates) are left out: `/tasks` does not show them and no notification ends
 /// them.
@@ -63,12 +83,26 @@ fn stopped_agents_requests(requests: &[HookRequest], tasks: &[BgTask]) -> Vec<St
 /// notification ends a teammate. Without the list (`bg` not an array) nothing ends.
 fn merge_stop_tasks(tasks: &mut Vec<BgTask>, seen: impl Fn(&str) -> bool, bg: &Value) {
     let Some(bg) = bg.as_array() else { return };
+    for b in bg.iter().filter(|b| b["type"] == "teammate") {
+        let Some(id) = b["id"].as_str() else { continue };
+        if tasks.iter().any(|t| t.id == id) {
+            continue;
+        }
+        let spawned = tasks
+            .iter_mut()
+            .find(|t| t.unlisted && t.description.as_deref() == b["description"].as_str());
+        if let Some(t) = spawned {
+            t.id = id.to_string();
+            t.unlisted = false;
+        }
+    }
     for t in tasks.iter_mut() {
         if t.tool_use_id.is_none()
             && t.status == "running"
             && !bg.iter().any(|b| b["id"].as_str() == Some(t.id.as_str()))
         {
             t.status = "completed".into();
+            t.unlisted = false;
         }
     }
     for t in bg {
@@ -93,6 +127,7 @@ fn merge_stop_tasks(tasks: &mut Vec<BgTask>, seen: impl Fn(&str) -> bool, bg: &V
             command: t["command"].as_str().map(str::to_string),
             status: t["status"].as_str().unwrap_or("running").to_string(),
             idle: false,
+            unlisted: false,
         });
     }
 }
@@ -151,30 +186,32 @@ impl Engine {
             self.set_task_status(&id, "running");
             return;
         }
-        let Some((id, kind)) = launched(i) else {
-            return;
-        };
-        if self.hook_tasks.iter().any(|t| t.id == id) {
+        let task = spawned_teammate(i).or_else(|| {
+            let (id, kind) = launched(i)?;
+            Some(BgTask {
+                id,
+                kind,
+                tool_use_id: Some(tool_use_id.to_string()),
+                description: text(&input["description"])
+                    .or_else(|| text(&resp["description"]))
+                    .or_else(|| text(&resp["summary"]))
+                    .or_else(|| text(&resp["workflowName"])),
+                command: matches!(kind, TaskKind::Shell | TaskKind::Monitor)
+                    .then(|| text(&input["command"]))
+                    .flatten(),
+                status: "running".into(),
+                idle: false,
+                unlisted: false,
+            })
+        });
+        let Some(task) = task else { return };
+        if self.hook_tasks.iter().any(|t| t.id == task.id) {
             return;
         }
-        let description = text(&input["description"])
-            .or_else(|| text(&resp["description"]))
-            .or_else(|| text(&resp["summary"]))
-            .or_else(|| text(&resp["workflowName"]));
         if self.hook_tasks.len() >= 256 {
             self.hook_tasks.remove(0);
         }
-        self.hook_tasks.push(BgTask {
-            id,
-            kind,
-            tool_use_id: Some(tool_use_id.to_string()),
-            description,
-            command: matches!(kind, TaskKind::Shell | TaskKind::Monitor)
-                .then(|| text(&input["command"]))
-                .flatten(),
-            status: "running".into(),
-            idle: false,
-        });
+        self.hook_tasks.push(task);
     }
 
     /// Stop's `background_tasks`: see [`merge_stop_tasks`].
@@ -221,19 +258,25 @@ impl Engine {
             }
         }
         // Known only from Stop (a plugin's monitor is listed as a shell there): its notifications
-        // say it is a Monitor. Stop calls a teammate between rounds `running` too: the Main Line
-        // tells whether it is idle.
+        // say it is a Monitor. A teammate is `running` between rounds too, and until the next Stop
+        // after it was shut down: the Main Line tells whether it is idle or gone.
         if let Some(tl) = self.tailer.as_ref() {
             for t in &mut out {
                 if t.kind == TaskKind::Shell && tl.monitors().contains(&t.id) {
                     t.kind = TaskKind::Monitor;
                 }
-                t.idle = t.kind == TaskKind::Agent
+                t.idle = false;
+                if t.kind == TaskKind::Agent
                     && t.status == "running"
                     && t.tool_use_id.is_none()
-                    && t.description
-                        .as_deref()
-                        .is_some_and(|d| tl.teammate_idle(d));
+                    && let Some(d) = t.description.as_deref()
+                {
+                    match tl.teammate_state(d) {
+                        Some("idle") => t.idle = true,
+                        Some("exited") => t.status = "completed".into(),
+                        _ => {}
+                    }
+                }
             }
         }
         out
@@ -399,6 +442,7 @@ mod tests {
             command: Some("sleep 30".into()),
             status: "running".into(),
             idle: false,
+            unlisted: false,
         };
         let mut sent = None;
         // The first list goes out, even an empty one (nothing was sent: after /clear).
@@ -438,6 +482,7 @@ mod tests {
             command: None,
             status: status.into(),
             idle: false,
+            unlisted: false,
         };
         let requests = [
             request("main", None),
@@ -465,10 +510,57 @@ mod tests {
             Some(("bsaikv62p".into(), TaskKind::Shell))
         );
         assert_eq!(launched(&bash(json!("ae174d96c4d6404de"))), None);
-        // A teammate's result does not say it runs in the background.
-        let teammate = json!({"tool_name": "Agent", "tool_response":
-            {"status": "teammate_spawned", "agentId": "aline-a-codeck-0a19", "name": "line-a-codeck"}});
-        assert_eq!(launched(&teammate), None);
+    }
+
+    /// A teammate counts from its spawn, not from the end of the turn that spawned it: the lead may
+    /// wait for it in that very turn. Stop then lists it under another id.
+    #[test]
+    fn a_teammate_is_a_task_from_its_spawn() {
+        let spawn = |agent: Value, id: &str, description: &str| {
+            json!({"tool_name": "Agent", "agent_id": agent, "tool_input": {"description": description},
+                "tool_response": {"status": "teammate_spawned", "agentId": id, "name": "rev"}})
+        };
+        assert_eq!(
+            spawned_teammate(&spawn(json!("a1"), "arev-0", "review")),
+            None
+        );
+        let mut tasks: Vec<_> = [("arev-1", "review a"), ("arev-2", "review b")]
+            .iter()
+            .filter_map(|(id, d)| spawned_teammate(&spawn(Value::Null, id, d)))
+            .collect();
+        let now = |tasks: &[BgTask]| -> Vec<(String, String)> {
+            tasks
+                .iter()
+                .map(|t| (t.id.clone(), t.status.clone()))
+                .collect()
+        };
+        let is = |id: &str, status: &str| (id.to_string(), status.to_string());
+        assert_eq!(
+            now(&tasks),
+            [is("arev-1", "running"), is("arev-2", "running")]
+        );
+        // The second was shut down within the turn.
+        let bg = json!([{"id": "t1", "type": "teammate", "status": "running", "description": "review a"}]);
+        merge_stop_tasks(&mut tasks, |_| false, &bg);
+        assert_eq!(
+            now(&tasks),
+            [is("t1", "running"), is("arev-2", "completed")]
+        );
+        // Spawned again with the same description: a task of its own.
+        tasks.extend(spawned_teammate(&spawn(Value::Null, "arev-3", "review b")));
+        let bg = json!([
+            {"id": "t1", "type": "teammate", "status": "running", "description": "review a"},
+            {"id": "t3", "type": "teammate", "status": "running", "description": "review b"},
+        ]);
+        merge_stop_tasks(&mut tasks, |_| false, &bg);
+        assert_eq!(
+            now(&tasks),
+            [
+                is("t1", "running"),
+                is("arev-2", "completed"),
+                is("t3", "running")
+            ]
+        );
     }
 
     /// claude 2.1.341's response to a SendMessage that resumed a background Subagent that had ended.
@@ -497,6 +589,7 @@ mod tests {
             command: None,
             status: "running".into(),
             idle: false,
+            unlisted: false,
         };
         let mut tasks = vec![hooked.clone()];
         let both = json!([

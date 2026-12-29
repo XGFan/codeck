@@ -1113,11 +1113,11 @@ impl Engine {
                     && let Some(id) = s("agent_id")
                 {
                     // Finished on its own (a stopped one gets no SubagentStop); the notice that
-                    // follows says how.
+                    // follows says how. A teammate only ended a round.
                     if self
                         .hook_tasks
                         .iter()
-                        .any(|t| t.id == id && t.status == "running")
+                        .any(|t| t.id == id && t.status == "running" && !t.unlisted)
                     {
                         self.set_task_status(&id, "completed");
                     }

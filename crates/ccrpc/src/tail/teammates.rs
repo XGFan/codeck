@@ -15,17 +15,20 @@ pub(super) struct Teammates {
 }
 
 impl Teammates {
-    /// Whether the teammates spawned with `description` that have not exited are all idle.
-    pub(super) fn idle(&self, description: &str) -> bool {
-        let Some(names) = self.names.get(description) else {
-            return false;
-        };
-        let mut live = names
-            .iter()
-            .filter_map(|n| self.teammates.state(n))
-            .filter(|s| *s != "exited")
-            .peekable();
-        live.peek().is_some() && live.all(|s| s == "idle")
+    /// What the teammates spawned with `description` do: `exited` when all have, `idle` when all
+    /// that have not are, else `running`; `None` when the Main Line has none.
+    pub(super) fn state(&self, description: &str) -> Option<&'static str> {
+        let mut out = None;
+        for s in self.names.get(description)?.iter() {
+            match (self.teammates.state(s)?, out) {
+                ("exited", None) => out = Some("exited"),
+                ("exited", _) => {}
+                ("idle", None | Some("exited")) => out = Some("idle"),
+                ("idle", _) => {}
+                _ => return Some("running"),
+            }
+        }
+        out
     }
 
     /// A Main Line entry: the teammate messages it relays, the calls that spawn or message one.

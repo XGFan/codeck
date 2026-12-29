@@ -282,9 +282,9 @@ impl Tailer {
         self.tasks.monitors()
     }
 
-    /// Whether the teammates spawned with `description` that have not exited are all idle.
-    pub fn teammate_idle(&self, description: &str) -> bool {
-        self.teammates.idle(description)
+    /// What the teammates spawned with `description` do: `running`, `idle` or `exited`.
+    pub fn teammate_state(&self, description: &str) -> Option<&'static str> {
+        self.teammates.state(description)
     }
 
     /// A task ccrpc stopped: `stopped` until Claude Code's own notice says otherwise.

@@ -39,7 +39,8 @@ pub struct BgTask {
     /// Claude Code's task id (agentId, background shell id, Workflow task id).
     pub id: String,
     pub kind: TaskKind,
-    /// The call that started it; `None` when ccrpc did not see it start (known only from Stop).
+    /// The call that started it; `None` for a teammate, and when ccrpc did not see it start (known
+    /// only from Stop).
     pub tool_use_id: Option<String>,
     pub description: Option<String>,
     /// The shell command of a background shell or a Monitor.
@@ -49,6 +50,9 @@ pub struct BgTask {
     /// A running Teammate between rounds, waiting for a message. Claude Code keeps it `running` and
     /// leaves it out of its own count of what is working.
     pub idle: bool,
+    /// A teammate no Stop has listed yet: `id` is its agentId until then.
+    #[serde(skip)]
+    pub unlisted: bool,
 }
 
 #[derive(Debug, Default)]
@@ -148,6 +152,7 @@ impl Tasks {
                 command: field("command"),
                 status: "running".into(),
                 idle: false,
+                unlisted: false,
             });
         }
     }

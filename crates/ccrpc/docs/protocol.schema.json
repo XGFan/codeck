@@ -215,7 +215,7 @@
             "string",
             "null"
           ],
-          "description": "启动它的 tool_use id；不知道时为 null。"
+          "description": "启动它的 tool_use id；Teammate 的与不知道时为 null。"
         },
         "description": {
           "type": [

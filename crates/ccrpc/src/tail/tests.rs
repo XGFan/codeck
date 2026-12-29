@@ -1328,20 +1328,20 @@ fn a_teammate_is_idle_between_rounds() {
     write_lines(&main, &lines);
     let mut t = Tailer::new(&main);
     t.poll();
-    assert!(!t.teammate_idle("write docs"));
-    assert!(!t.teammate_idle("something else"));
+    assert_eq!(t.teammate_state("write docs"), Some("running"));
+    assert_eq!(t.teammate_state("something else"), None);
 
     lines.push(json!({"type": "user", "uuid": "n1", "message": {"role": "user", "content": relayed("w", "2026-11-09T09:37:52.717Z")}}));
     write_lines(&main, &lines);
     t.poll();
-    assert!(t.teammate_idle("write docs"));
+    assert_eq!(t.teammate_state("write docs"), Some("idle"));
 
     let mut send = call("t2", "SendMessage", json!({"to": "w", "message": "more"}));
     send["timestamp"] = json!("2026-11-09T09:38:00.000Z");
     lines.push(send);
     write_lines(&main, &lines);
     t.poll();
-    assert!(!t.teammate_idle("write docs"));
+    assert_eq!(t.teammate_state("write docs"), Some("running"));
 
     lines.push(
             json!({"type": "attachment", "uuid": "n2", "attachment": {"type": "queued_command",
@@ -1350,7 +1350,7 @@ fn a_teammate_is_idle_between_rounds() {
     write_lines(&main, &lines);
     t.poll();
     // Written after the lead's message but sent before it: the new round is still running.
-    assert!(!t.teammate_idle("write docs"));
+    assert_eq!(t.teammate_state("write docs"), Some("running"));
 
     lines.push(
         json!({"type": "user", "uuid": "n3", "message": {"role": "user",
@@ -1358,7 +1358,22 @@ fn a_teammate_is_idle_between_rounds() {
     );
     write_lines(&main, &lines);
     t.poll();
-    assert!(t.teammate_idle("write docs"));
+    assert_eq!(t.teammate_state("write docs"), Some("idle"));
+
+    // Shut down; another one spawned with the same description still works.
+    let gone = "<teammate-message teammate_id=\"system\">\n{\"type\":\"teammate_terminated\",\"message\":\"w has shut down.\"}\n</teammate-message>";
+    lines.push(json!({"type": "user", "uuid": "n4", "message": {"role": "user", "content": gone}}));
+    write_lines(&main, &lines);
+    t.poll();
+    assert_eq!(t.teammate_state("write docs"), Some("exited"));
+    lines.push(call(
+        "t3",
+        "Agent",
+        json!({"name": "w2", "description": "write docs", "prompt": "p"}),
+    ));
+    write_lines(&main, &lines);
+    t.poll();
+    assert_eq!(t.teammate_state("write docs"), Some("running"));
 }
 
 /// `tasks` / `get_tasks` put `BgTask` on the wire: the kind is a lowercase string, every field
@@ -1373,6 +1388,7 @@ fn background_tasks_serialize_as_on_the_wire() {
         command: command.map(str::to_string),
         status: "running".into(),
         idle: false,
+        unlisted: false,
     };
     let all = [
         task(TaskKind::Shell, Some("toolu_1"), Some("sleep 5")),
