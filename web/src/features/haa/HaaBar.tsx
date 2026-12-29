@@ -1,4 +1,3 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { formatTokens } from "@/lib/format";
 import { parseWorkerPanelId, useUi, workerPanelId } from "@/state/ui";
@@ -8,8 +7,11 @@ import {
   AgentTable,
   AgentTableHead,
   AgentTableRows,
+  FOLD_OVER,
   NameCell,
   TableCount,
+  TableSummary,
+  TableToggle,
   useNow,
 } from "@/components/AgentTable";
 import type { HaaWorker, HaaWorkerState } from "@/ipc/protocol/haa";
@@ -63,36 +65,6 @@ function CtxRing({ pct }: { pct: number }) {
         transform="rotate(-90 12 12)"
       />
     </svg>
-  );
-}
-
-function ToggleButton({
-  activeCount,
-  total,
-  open,
-  onToggle,
-}: {
-  activeCount: number;
-  total: number;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      data-testid="haa-toggle"
-      aria-expanded={open}
-      title={`${total} 个 Worker，${activeCount} 个在干活`}
-      onClick={onToggle}
-      className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-[4px] overflow-hidden rounded-sm text-left whitespace-nowrap text-secondary hover:text-text focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-    >
-      <TableCount label="haa" mono active={activeCount} total={total} />
-      {open ? (
-        <ChevronDown size={12} className="shrink-0" aria-hidden />
-      ) : (
-        <ChevronRight size={12} className="shrink-0" aria-hidden />
-      )}
-    </button>
   );
 }
 
@@ -163,7 +135,7 @@ export function HaaBar({ sessionId }: { sessionId: string | null }) {
   };
 
   const total = own.length;
-  const collapsible = total > 2;
+  const collapsible = total > FOLD_OVER;
   const activeCount = own.filter(isActiveWorker).length;
   const collapsedSummaryOnly = collapsible && !open && activeCount === 0;
 
@@ -177,24 +149,29 @@ export function HaaBar({ sessionId }: { sessionId: string | null }) {
   if (total === 0) return null;
 
   const visible = collapsedSummaryOnly ? [] : sortWorkers(visibleRaw, now);
+  const toggleButton = (
+    <TableToggle
+      testId="haa-toggle"
+      title={`${total} 个 Worker，${activeCount} 个在干活`}
+      open={open}
+      onToggle={toggle}
+      label="haa"
+      mono
+      active={activeCount}
+      total={total}
+    />
+  );
 
   return (
     <AgentTable testId="haa-workers">
       {collapsedSummaryOnly ? (
-        <div className="flex h-[24px] min-w-0 items-center gap-[12px] overflow-hidden">
-          <div className="flex min-w-0 shrink-0 items-center">
-            <ToggleButton activeCount={activeCount} total={total} open={open} onToggle={toggle} />
-          </div>
-          <span data-testid="haa-summary" className="min-w-0 truncate text-[11px] text-secondary">
-            {formatCollapsedSummary(own)}
-          </span>
-        </div>
+        <TableSummary toggle={toggleButton} testId="haa-summary" text={formatCollapsedSummary(own)} />
       ) : (
         <>
           <AgentTableHead
             lead={
               collapsible ? (
-                <ToggleButton activeCount={activeCount} total={total} open={open} onToggle={toggle} />
+                toggleButton
               ) : (
                 <div
                   data-testid="haa-count"

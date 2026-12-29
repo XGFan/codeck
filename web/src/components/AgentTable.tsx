@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
@@ -62,6 +63,50 @@ export function TableCount({
         {active}/{total}
       </span>
     </>
+  );
+}
+
+/** With more rows than this a table folds: folded, it lists only the working ones. */
+export const FOLD_OVER = 2;
+
+/** The count as the button that folds and unfolds the table. */
+export function TableToggle({
+  testId,
+  title,
+  open,
+  onToggle,
+  ...count
+}: {
+  testId: string;
+  title: string;
+  open: boolean;
+  onToggle: () => void;
+} & Parameters<typeof TableCount>[0]) {
+  const Icon = open ? ChevronDown : ChevronRight;
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-expanded={open}
+      title={title}
+      onClick={onToggle}
+      className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-[4px] overflow-hidden rounded-sm text-left whitespace-nowrap text-secondary hover:text-text focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+    >
+      <TableCount {...count} />
+      <Icon size={12} className="shrink-0" aria-hidden />
+    </button>
+  );
+}
+
+/** The whole table when it is folded and none works: the toggle, and what the others do. */
+export function TableSummary({ toggle, testId, text }: { toggle: ReactNode; testId: string; text: string }) {
+  return (
+    <div className="flex h-[24px] min-w-0 items-center gap-[12px] overflow-hidden">
+      <div className="flex min-w-0 shrink-0 items-center">{toggle}</div>
+      <span data-testid={testId} className="min-w-0 truncate text-[11px] text-secondary">
+        {text}
+      </span>
+    </div>
   );
 }
 

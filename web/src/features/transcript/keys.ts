@@ -15,3 +15,5 @@ export const foldKey = (promptNodeId: string) => `fold:${promptNodeId}`;
 export const isFoldKey = (key: string) => key.startsWith("fold:");
 /** The haa status bar under the transcript, listing every Worker. */
 export const HAA_KEY = "haa";
+/** The Subagent status table above it, listing the idle ones too. */
+export const SUBAGENTS_KEY = "subagents";

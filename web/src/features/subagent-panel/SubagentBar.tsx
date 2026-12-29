@@ -6,9 +6,12 @@ import {
   AgentTable,
   AgentTableHead,
   AgentTableRows,
+  FOLD_OVER,
   formatIdleFor,
   NameCell,
   TableCount,
+  TableSummary,
+  TableToggle,
   useNow,
 } from "@/components/AgentTable";
 import { cn } from "@/lib/cn";
@@ -18,6 +21,7 @@ import { useUi } from "@/state/ui";
 import type { ConnState } from "@/features/connect/state/conn";
 import { errorKey, useConnect } from "@/features/connect/state/store";
 import { useSessionLive } from "@/features/transcript/nodes/Agents";
+import { SUBAGENTS_KEY } from "@/features/transcript/keys";
 import { shortModel } from "@/features/transcript/util";
 import { type ActiveRun, activeRuns, runName, runTokens, stackOf } from "./activeRuns";
 
@@ -118,8 +122,8 @@ function SubagentRow({
 
 /**
  * Status table of the open Session's working Subagents (`activeRuns`), laid out as the haa Workers' one but apart
- * from it; a row toggles its Run in the right panel. Connected (`c`), a running background one stops from its row.
- * Renders nothing when none works.
+ * from it, and folding as it does; a row toggles its Run in the right panel. Connected (`c`), a running background
+ * one stops from its row. Renders nothing when none works or idles.
  */
 export function SubagentBar({ sessionId, c }: { sessionId: string | null; c?: ConnState | null }) {
   const runs = useActiveSubagents(sessionId, c);
@@ -127,23 +131,49 @@ export function SubagentBar({ sessionId, c }: { sessionId: string | null; c?: Co
   const top = useUi((s) => s.panelStack.at(-1) ?? null);
   const setPanelStack = useUi((s) => s.setPanelStack);
   const working = runs.filter((a) => a.state === "running").length;
-  const now = useNow(working > 0 ? 1000 : runs.length > 0 ? 30_000 : null);
+  // Kept with the open Session's view, as the haa table's.
+  const open = useUi((s) => s.expanded[SUBAGENTS_KEY] ?? false);
+  const toggleExpanded = useUi((s) => s.toggleExpanded);
+  const folds = runs.length > FOLD_OVER;
+  const shown = folds && !open ? runs.filter((a) => a.state === "running") : runs;
+  const now = useNow(working > 0 ? 1000 : shown.length > 0 ? 30_000 : null);
   if (runs.length === 0) return null;
+  const toggle = (
+    <TableToggle
+      testId="subagent-toggle"
+      title={`${runs.length} 个 Subagent，${working} 个在干活`}
+      open={open}
+      onToggle={() => toggleExpanded(SUBAGENTS_KEY)}
+      label="Subagent"
+      active={working}
+      total={runs.length}
+    />
+  );
+  if (shown.length === 0)
+    return (
+      <AgentTable testId="subagent-table">
+        <TableSummary toggle={toggle} testId="subagent-summary" text={`${runs.length} 个空闲`} />
+      </AgentTable>
+    );
   return (
     <AgentTable testId="subagent-table">
       <AgentTableHead
         context={false}
         lead={
-          <div
-            data-testid="subagent-count"
-            className="flex min-w-0 items-center gap-[6px] overflow-hidden whitespace-nowrap"
-          >
-            <TableCount label="Subagent" active={working} total={runs.length} />
-          </div>
+          folds ? (
+            toggle
+          ) : (
+            <div
+              data-testid="subagent-count"
+              className="flex min-w-0 items-center gap-[6px] overflow-hidden whitespace-nowrap"
+            >
+              <TableCount label="Subagent" active={working} total={runs.length} />
+            </div>
+          )
         }
       />
       <AgentTableRows>
-        {runs.map((a) => (
+        {shown.map((a) => (
           <SubagentRow
             key={a.run.agentId}
             a={a}

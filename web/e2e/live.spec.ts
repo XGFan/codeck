@@ -174,3 +174,37 @@ test("运行中的 Subagent 列在输入框上方的表里：点一行在右侧�
   await patch("completed");
   await expect(table).toHaveCount(0);
 });
+
+test("超过 2 个 Subagent 时表格可收起：默认只列运行中的，都空闲时只剩一行，点标题展开与收起", async ({ page }) => {
+  const id = await openRich(page, { folded: true });
+  const patch = (first: string) =>
+    page.evaluate(
+      ([sid, s]) => {
+        const mate = { teammate: true, isAsync: false, parentAgentId: null, startedMs: Date.now() - 75_000 };
+        window.__cvMock!.patchSubagent("ag-async1", { ...mate, status: s });
+        for (const a of ["ag-docs", "ag-sync1"]) window.__cvMock!.patchSubagent(a, { ...mate, status: "idle" });
+        window.__cvMock!.emit("sessionsChanged", { changed: [sid], removed: [], projectsChanged: false });
+      },
+      [id, first] as const,
+    );
+  await patch("running");
+  const table = page.getByTestId("subagent-table");
+  const toggle = table.getByTestId("subagent-toggle");
+  const rows = table.getByTestId("subagent-row");
+  await expect(toggle).toHaveText("Subagent1/3");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("运行中");
+  await toggle.click();
+  await expect(rows).toHaveCount(3);
+
+  // Unfolded, it stays so as they go idle; folded then, it is one line.
+  await patch("idle");
+  await expect(toggle).toHaveText("Subagent0/3");
+  await expect(rows).toHaveCount(3);
+  await toggle.click();
+  await expect(rows).toHaveCount(0);
+  await expect(table.getByTestId("subagent-summary")).toHaveText("3 个空闲");
+  await toggle.click();
+  await expect(rows).toHaveCount(3);
+});
