@@ -427,7 +427,7 @@ export function ImageThumb({ image, ctx }: { image: ImageRef; ctx: ToolCtx | nul
 const MARKER_PREVIEW_H = 200;
 
 /** Whether a preview of `height` fits above `el` inside its scrolling ancestor (the window when there is none). */
-function fitsAbove(el: HTMLElement, height: number): boolean {
+export function fitsAbove(el: HTMLElement, height: number): boolean {
   let top = 0;
   let bottom = window.innerHeight;
   for (let p = el.parentElement; p; p = p.parentElement) {

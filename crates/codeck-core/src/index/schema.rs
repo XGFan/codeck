@@ -1,7 +1,7 @@
 //! DDL and schema version.
 
 /// `PRAGMA user_version`; any mismatch deletes and recreates the index.
-pub const SCHEMA_VERSION: u32 = 20;
+pub const SCHEMA_VERSION: u32 = 21;
 
 /// `files.source`.
 pub const SOURCE_CLAUDE: &str = "claude";
@@ -59,7 +59,7 @@ CREATE TABLE messages (
   ts_ms INTEGER NOT NULL, model TEXT, in_tok INTEGER NOT NULL DEFAULT 0, out_tok INTEGER NOT NULL DEFAULT 0,
   cr_tok INTEGER NOT NULL DEFAULT 0, cc_tok INTEGER NOT NULL DEFAULT 0,
   cc1h_tok INTEGER NOT NULL DEFAULT 0, fast INTEGER NOT NULL DEFAULT 0, logged_cost REAL, cost REAL,
-  billed INTEGER NOT NULL DEFAULT 1, request_id TEXT,
+  billed INTEGER NOT NULL DEFAULT 1, request_id TEXT, effort TEXT, ended_ms INTEGER,
   PRIMARY KEY (session_id, agent_id, key)) WITHOUT ROWID;
 CREATE INDEX messages_ts ON messages(ts_ms);
 CREATE INDEX messages_key ON messages(key);
@@ -68,7 +68,7 @@ CREATE TABLE api_requests (request_id TEXT PRIMARY KEY, session_id TEXT NOT NULL
   model TEXT, in_tok INTEGER NOT NULL DEFAULT 0, out_tok INTEGER NOT NULL DEFAULT 0,
   cr_tok INTEGER NOT NULL DEFAULT 0, cc_tok INTEGER NOT NULL DEFAULT 0, cc1h_tok INTEGER NOT NULL DEFAULT 0,
   fast INTEGER NOT NULL DEFAULT 0, cost REAL, canonical_model TEXT, estimated_cost REAL,
-  prompt_id TEXT, output_ms INTEGER) WITHOUT ROWID;
+  prompt_id TEXT, ttft_ms INTEGER, output_ms INTEGER) WITHOUT ROWID;
 CREATE INDEX api_requests_ts ON api_requests(ts_ms);
 CREATE TABLE tool_calls (session_id TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '', tool_use_id TEXT NOT NULL,
   name TEXT NOT NULL, ts_ms INTEGER, is_error INTEGER NOT NULL DEFAULT 0, file_path TEXT,
@@ -139,7 +139,7 @@ mod tests {
             });
         assert_eq!(
             (SCHEMA_VERSION, format!("{hash:016x}")),
-            (20, "a05926c1a9a2ca67".to_string()),
+            (21, "20a526a15862c7d4".to_string()),
             "DDL 变了：SCHEMA_VERSION 加一"
         );
     }

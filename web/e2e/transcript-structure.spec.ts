@@ -573,7 +573,15 @@ test("按轮折叠：每轮的过程收成「已处理 …」，点开按顺序�
   const actions = t.getByTestId("answer-actions").last();
   await expect(actions).toContainText("复制");
   await expect(actions).toContainText(/\d\d:\d\d/);
-  await expect(actions.getByTitle("输出速度 72 token/s")).toBeVisible();
+  // Hovered, the time shows what the turn took.
+  await actions.getByTestId("answer-time").hover();
+  const card = t.getByTestId("turn-card");
+  for (const part of ["模型Sonnet 5.5 · High", "首次响应1.2 秒", "输出5.2K", "输出速度72 token/s", "Cost$0.42"])
+    await expect(card).toContainText(part);
+  await expect(card).toContainText(/时间\d+月\d+日 \d\d:\d\d:\d\d/);
+  await expect(card).toContainText(/用时\d+/);
+  await page.mouse.move(0, 0);
+  await expect(card).toHaveCount(0);
   await fold.getByTestId("turn-fold").click();
   // Opened: each call on its own line, not grouped.
   await expect(t.locator('[data-row="tool"]').filter({ hasText: "config.rs" })).toHaveCount(2);

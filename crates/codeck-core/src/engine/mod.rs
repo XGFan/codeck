@@ -38,6 +38,7 @@ use crate::model::{
     LiveState, ProjectSummary, SearchRequest, SearchResponse, SessionDetail, SessionId,
     SessionQuery, SessionSummary, SourceFile, Stats, StatsRequest, TokenTotals, ToolDetail,
     ToolDetailRequest, Transcript, TranscriptChanges, TranscriptRequest, TranscriptScope,
+    TurnStats,
 };
 use crate::paths::{index_db_path, prices_cache_path, projects_dir, sessions_dir};
 use crate::{diag, haa, search, stats, usage};
@@ -548,6 +549,11 @@ impl Engine {
             resume_command,
             haa_tasks,
         })
+    }
+
+    /// What the messages `message_ids` of the Session's main conversation took together.
+    pub fn turn_stats(&self, id: &str, message_ids: &[String]) -> CoreResult<TurnStats> {
+        self.index.read(|c| reader::turn_stats(c, id, message_ids))
     }
 
     pub fn get_transcript(&self, r: &TranscriptRequest) -> CoreResult<Transcript> {

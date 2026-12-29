@@ -102,8 +102,8 @@ pub(crate) fn ingest(conn: &Connection, ledger: &Path) -> CoreResult<Vec<Session
     reader.seek(SeekFrom::Start(start))?;
     let mut insert = conn.prepare_cached(
         "INSERT INTO api_requests(request_id, session_id, ts_ms, model, in_tok, out_tok, cr_tok, cc_tok,
-            cc1h_tok, fast, canonical_model, estimated_cost, prompt_id, output_ms, cost)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+            cc1h_tok, fast, canonical_model, estimated_cost, prompt_id, ttft_ms, output_ms, cost)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
             coalesce(cv_cost(?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL),
                      cv_cost(?11, ?5, ?6, ?7, ?8, ?9, ?10, NULL), ?12))
          ON CONFLICT(request_id) DO NOTHING",
@@ -141,6 +141,7 @@ pub(crate) fn ingest(conn: &Connection, ledger: &Path) -> CoreResult<Vec<Session
             r.canonical_model,
             r.estimated_cost_usd,
             r.prompt_id,
+            r.ttft_ms,
             r.output_ms(),
         ])?;
         if added > 0 {

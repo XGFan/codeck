@@ -550,8 +550,8 @@ function sessionDetail(sessionId: string): SessionDetail {
           ? [{ model: "unknown", cost: 0, unpricedMessages: s.unpricedMessages }]
           : [],
     outputSpeed: isRich ? 61.6 : null,
-    // The turn of `ui-cases.jsonl`, and the last answer in the transcript.
-    turnSpeeds: isRich ? [{ promptId: "P1", messageId: "msg_n17", tokensPerSec: 72.4 }] : [],
+    // The turn of `ui-cases.jsonl`.
+    turnSpeeds: isRich ? [{ promptId: "P1", tokensPerSec: 72.4 }] : [],
     versions: ["2.1.91"],
     files: [
       { path: `/Users/dev/.claude/projects/${s.projectId}/${sessionId}.jsonl`, size: 1_482_112, role: "main" },
@@ -746,6 +746,19 @@ export function createMockApi(): Api {
         ),
       ),
     getSession: (id) => later(() => sessionDetail(id)),
+    // Only the rich Session's requests were timed.
+    getTurnStats: (id) => {
+      const timed = id === RICH_ID;
+      return later(() => ({
+        model: "claude-sonnet-5-5",
+        effort: timed ? "high" : null,
+        endedMs: null,
+        outputTokens: 5_200,
+        cost: 0.42,
+        firstResponseMs: timed ? 1_240 : null,
+        outputSpeed: timed ? 72.4 : null,
+      }));
+    },
     getTranscript: (req: TranscriptRequest) => later(() => serveTranscript(req)),
     getTranscriptChanges: (req, since) => later(() => transcriptChanges(req, since)),
     getToolDetail: (req) => later(() => toolDetail(req.sessionId, req.toolUseId, req.part)),

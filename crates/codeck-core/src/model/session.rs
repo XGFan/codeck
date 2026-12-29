@@ -196,10 +196,31 @@ pub struct SessionDetail {
 #[serde(rename_all = "camelCase")]
 pub struct TurnSpeed {
     pub prompt_id: String,
-    /// The turn's last message: its answer, once it has ended.
-    pub message_id: String,
     #[specta(type = Number)]
     pub tokens_per_sec: f64,
+}
+
+/// What some messages of a main conversation took together (a turn's), as far as each is known.
+#[derive(Serialize, Deserialize, Type, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnStats {
+    /// The last message's.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// When the last message was complete.
+    #[specta(type = Option<Number>)]
+    pub ended_ms: Option<f64>,
+    #[specta(type = Number)]
+    pub output_tokens: f64,
+    /// `None` when the model of one of them has no price.
+    #[specta(type = Option<Number>)]
+    pub cost: Option<f64>,
+    /// From the first request to the first event of its reply.
+    #[specta(type = Option<Number>)]
+    pub first_response_ms: Option<f64>,
+    /// Output tokens per second, as [`SessionDetail::output_speed`].
+    #[specta(type = Option<Number>)]
+    pub output_speed: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Type, Clone, Debug, PartialEq)]

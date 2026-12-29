@@ -79,7 +79,11 @@ pub struct MessageRow {
     pub key: String,
     pub role: i64,
     pub ts_ms: i64,
+    /// When its last block was written (`ts_ms`: its first).
+    pub ended_ms: i64,
     pub model: Option<String>,
+    /// The effort level it ran at (newer versions of claude only).
+    pub effort: Option<String>,
     /// input, output, cache read, cache creation (all), cache creation 1-hour part.
     pub tokens: [i64; 5],
     /// `usage.speed == "fast"`.
@@ -215,7 +219,9 @@ pub fn extract_rows<'a>(records: impl IntoIterator<Item = &'a EntryRecord>) -> F
                     key: key.clone(),
                     role: MSG_ASSISTANT,
                     ts_ms: ts,
+                    ended_ms: ts,
                     model: msg.model.clone(),
+                    effort: e.effort.clone(),
                     tokens,
                     fast: u.speed.as_deref() == Some("fast"),
                     logged_cost: e.cost_usd,
@@ -240,7 +246,9 @@ pub fn extract_rows<'a>(records: impl IntoIterator<Item = &'a EntryRecord>) -> F
                         key: uuid.clone(),
                         role: MSG_PROMPT,
                         ts_ms: ts,
+                        ended_ms: ts,
                         model: None,
+                        effort: None,
                         tokens: [0; 5],
                         fast: false,
                         logged_cost: None,
@@ -258,8 +266,12 @@ fn merge_message(into: &mut MessageRow, other: &MessageRow) {
     for (a, b) in into.tokens.iter_mut().zip(other.tokens) {
         *a = (*a).max(b);
     }
+    into.ended_ms = into.ended_ms.max(other.ended_ms);
     if into.model.is_none() {
         into.model = other.model.clone();
+    }
+    if into.effort.is_none() {
+        into.effort = other.effort.clone();
     }
     into.fast |= other.fast;
     into.logged_cost = max_cost(into.logged_cost, other.logged_cost);
@@ -612,14 +624,15 @@ pub fn write_rows(
 ) -> CoreResult<()> {
     let mut st = conn.prepare_cached(
         "INSERT INTO messages(session_id, agent_id, key, role, ts_ms, model, in_tok, out_tok, cr_tok, cc_tok,
-            cc1h_tok, fast, logged_cost, request_id)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+            cc1h_tok, fast, logged_cost, request_id, effort, ended_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(session_id, agent_id, key) DO UPDATE SET
             in_tok=max(in_tok, excluded.in_tok), out_tok=max(out_tok, excluded.out_tok),
             cr_tok=max(cr_tok, excluded.cr_tok), cc_tok=max(cc_tok, excluded.cc_tok),
             cc1h_tok=max(cc1h_tok, excluded.cc1h_tok), fast=max(fast, excluded.fast),
             logged_cost=max(coalesce(logged_cost, excluded.logged_cost), coalesce(excluded.logged_cost, logged_cost)),
-            model=coalesce(model, excluded.model), request_id=coalesce(request_id, excluded.request_id)",
+            model=coalesce(model, excluded.model), request_id=coalesce(request_id, excluded.request_id),
+            effort=coalesce(effort, excluded.effort), ended_ms=max(ended_ms, excluded.ended_ms)",
     )?;
     // Priced after the upsert, on the tokens merged with earlier fragments.
     let mut price = conn.prepare_cached(&format!(
@@ -641,6 +654,8 @@ pub fn write_rows(
             m.fast,
             m.logged_cost,
             m.request_id,
+            m.effort,
+            m.ended_ms,
         ])?;
         if m.role == MSG_ASSISTANT {
             price.execute(params![session_id, agent_id, m.key])?;

@@ -39,6 +39,7 @@ import type {
   Transcript,
   TranscriptChanges,
   TranscriptRequest,
+  TurnStats,
 } from "./bindings";
 import type { InMsg, LsEntry } from "@/ipc/protocol/ccrpc";
 import type { HaaWorker } from "@/ipc/protocol/haa";
@@ -60,6 +61,8 @@ export interface Api {
   /** The listed Sessions among `sessionIds`, as an unfiltered list has them (newest first); a superseded, empty or unknown one is left out. */
   getSessionSummaries(sessionIds: string[]): Promise<SessionSummary[]>;
   getSession(sessionId: string): Promise<SessionDetail>;
+  /** What a turn took: `messageIds` are its messages in the main conversation. */
+  getTurnStats(sessionId: string, messageIds: string[]): Promise<TurnStats>;
   getTranscript(req: TranscriptRequest): Promise<Transcript>;
   /** From the Transcript with revision `since` to the current one; null when the Host no longer knows that one. */
   getTranscriptChanges(req: TranscriptRequest, since: number): Promise<TranscriptChanges | null>;

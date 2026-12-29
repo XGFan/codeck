@@ -28,6 +28,8 @@ macro_rules! for_each_method {
             /// superseded, empty or unknown one is left out. Clients patch their list with it after `sessions-changed`.
             remote fn get_session_summaries(session_ids: Vec<String>) -> Vec<$crate::types::SessionSummary>;
             remote fn get_session(session_id: String) -> $crate::types::SessionDetail;
+            /// What a turn took: `message_ids` are its messages in the Session's main conversation.
+            remote fn get_turn_stats(session_id: String, message_ids: Vec<String>) -> $crate::types::TurnStats;
             remote fn get_transcript(req: $crate::types::TranscriptRequest) -> $crate::types::Transcript;
             /// What changed since the Transcript with revision `since`; `None` when the Host does not know that one (any
             /// more): `get_transcript` then.

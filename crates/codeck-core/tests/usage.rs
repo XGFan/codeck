@@ -328,6 +328,7 @@ fn opening_v18_rebuilds_and_replays_the_unchanged_legacy_ledger() {
         "ALTER TABLE api_requests DROP COLUMN canonical_model;
          ALTER TABLE api_requests DROP COLUMN estimated_cost;
          ALTER TABLE api_requests DROP COLUMN prompt_id;
+         ALTER TABLE api_requests DROP COLUMN ttft_ms;
          ALTER TABLE api_requests DROP COLUMN output_ms;
          PRAGMA user_version = 18;",
     )
@@ -406,15 +407,66 @@ fn output_speed_leaves_out_untimed_requests_and_replies_that_came_in_one_piece()
     let turns: Vec<_> = d
         .turn_speeds
         .iter()
-        .map(|t| (&*t.prompt_id, &*t.message_id, t.tokens_per_sec))
+        .map(|t| (&*t.prompt_id, t.tokens_per_sec))
         .collect();
-    assert_eq!(
-        turns,
-        [("p1", "msg_main", 100.0), ("p2", "msg_burst", 200.0)]
-    );
+    assert_eq!(turns, [("p1", 100.0), ("p2", 200.0)]);
 
     let side = e.engine.get_session(SIDE).unwrap();
     assert_eq!((side.output_speed, side.turn_speeds), (None, vec![]));
+}
+
+#[test]
+fn turn_stats_add_up_the_messages_asked_for() {
+    let e = Env::new();
+    let file = main_file(e.root.path());
+    let tokens = r#"{"input_tokens":1000,"output_tokens":200}"#;
+    let effort = |line: String| line.replacen('{', r#"{"effort":"high","#, 1);
+    // The answer in two blocks, the second 7 s after the first; then an API error, which is no reply.
+    let (first, last) = ("2026-06-11T10:01:20Z", "2026-06-11T10:01:27Z");
+    for l in [
+        reply(MAIN, "b1", "msg_x", "req_x", "2026-06-11T10:01:10Z", tokens),
+        effort(reply(MAIN, "b2", "msg_y", "req_y", first, tokens)),
+        effort(reply(MAIN, "b3", "msg_y", "req_y", last, tokens)),
+        reply(MAIN, "b4", "msg_err", "", "2026-06-11T10:01:30Z", "{}"),
+    ] {
+        append(&file, &l);
+    }
+    e.scan();
+    let stats = |ids: &[&str]| {
+        let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+        e.engine.turn_stats(MAIN, &ids).unwrap()
+    };
+    let turn = ["msg_x", "msg_y", "msg_err", "msg_unknown"];
+
+    // From the transcript alone: nothing was timed.
+    let t = stats(&turn);
+    assert_eq!(t.model.as_deref(), Some(SONNET));
+    assert_eq!(t.effort.as_deref(), Some("high"));
+    assert_eq!(t.ended_ms, Some(ms(last) as f64));
+    assert_eq!(t.output_tokens, 400.0);
+    // Sonnet's $3 and $15 / MTok.
+    assert!(close(t.cost.unwrap(), 0.012), "{t:?}");
+    assert_eq!((t.first_response_ms, t.output_speed), (None, None));
+
+    let timed = |id: &str, ts: &str, ttft: i64, ms: i64| ApiRequest {
+        duration_ms: Some(ttft + ms),
+        ttft_ms: Some(ttft),
+        ..request(id, MAIN, ts, SONNET, 1000, 200)
+    };
+    write_ledger(
+        &e.ledger,
+        &[
+            timed("req_x", first, 1_200, 1_000),
+            timed("req_y", last, 700, 3_000),
+        ],
+    );
+    e.ingest();
+    let t = stats(&turn);
+    assert_eq!(t.first_response_ms, Some(1_200.0));
+    assert_eq!(t.output_speed, Some(100.0));
+
+    assert_eq!(stats(&["msg_unknown"]), Default::default());
+    assert_eq!(stats(&[]), Default::default());
 }
 
 // ---------------------------------------------------------------- stats

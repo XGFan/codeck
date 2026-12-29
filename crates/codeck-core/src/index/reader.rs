@@ -6,12 +6,12 @@ use chrono::{Local, NaiveDate, TimeZone};
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
-use super::schema::MSG_PROMPT;
+use super::schema::{MSG_ASSISTANT, MSG_PROMPT};
 use super::writer::{role_from_db, source_from_db, title_source_from_db};
 use crate::error::CoreResult;
 use crate::model::{
     Drill, FileRole, ForkChild, ForkOrigin, ModelCost, ProjectSummary, SessionQuery, SessionSort,
-    SessionSummary, TokenTotals, TurnSpeed,
+    SessionSummary, TokenTotals, TurnSpeed, TurnStats,
 };
 use crate::scan::FileSource;
 use crate::stats::{self, billed_tokens_sql};
@@ -459,23 +459,61 @@ pub fn output_speed(conn: &Connection, session_id: &str) -> CoreResult<Option<f6
 
 /// The same for each turn of the main conversation, without the turns that have no timed request.
 pub fn turn_speeds(conn: &Connection, session_id: &str) -> CoreResult<Vec<TurnSpeed>> {
-    // `m.key` is that of the row with the `max`: SQLite's rule for bare columns.
     let mut st = conn.prepare_cached(
-        "SELECT a.prompt_id, m.key, max(a.ts_ms) AS ended,
+        "SELECT a.prompt_id,
             sum(a.out_tok) FILTER (WHERE a.output_ms >= ?2) * 1000.0
                 / sum(a.output_ms) FILTER (WHERE a.output_ms >= ?2) AS speed
          FROM messages m JOIN api_requests a ON a.request_id = m.request_id
          WHERE m.session_id = ?1 AND m.agent_id = '' AND a.prompt_id IS NOT NULL
-         GROUP BY a.prompt_id HAVING speed IS NOT NULL ORDER BY ended",
+         GROUP BY a.prompt_id HAVING speed IS NOT NULL ORDER BY max(a.ts_ms)",
     )?;
     let rows = st.query_map(params![session_id, MIN_OUTPUT_MS], |r| {
         Ok(TurnSpeed {
             prompt_id: r.get(0)?,
-            message_id: r.get(1)?,
-            tokens_per_sec: r.get(3)?,
+            tokens_per_sec: r.get(1)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// What the main conversation's messages `ids` (a turn's) took; an unknown one, or one without tokens (an API error),
+/// is left out.
+pub fn turn_stats(conn: &Connection, session_id: &str, ids: &[String]) -> CoreResult<TurnStats> {
+    let mut st = conn.prepare(&format!(
+        "SELECT m.model, m.effort, m.ended_ms, m.out_tok, m.cost, a.ttft_ms, a.out_tok, a.output_ms
+         FROM messages m LEFT JOIN api_requests a ON a.request_id = m.request_id
+         WHERE m.session_id = ? AND m.agent_id = '' AND m.role = {MSG_ASSISTANT}
+           AND (m.in_tok > 0 OR m.out_tok > 0 OR m.cr_tok > 0 OR m.cc_tok > 0)
+           AND m.key IN ({})
+         ORDER BY m.ts_ms",
+        vec!["?"; ids.len()].join(",")
+    ))?;
+    let mut rows = st.query(params_from_iter(
+        std::iter::once(session_id).chain(ids.iter().map(String::as_str)),
+    ))?;
+    let mut t = TurnStats::default();
+    let (mut first, mut cost) = (true, Some(0.0));
+    let (mut timed_tokens, mut timed_ms) = (0, 0);
+    while let Some(r) = rows.next()? {
+        t.model = r.get(0)?;
+        t.effort = r.get(1)?;
+        t.ended_ms = Some(r.get::<_, i64>(2)? as f64);
+        t.output_tokens += r.get::<_, i64>(3)? as f64;
+        cost = cost.zip(r.get::<_, Option<f64>>(4)?).map(|(a, b)| a + b);
+        if std::mem::take(&mut first) {
+            t.first_response_ms = r.get::<_, Option<i64>>(5)?.map(|ms| ms as f64);
+        }
+        if let Some(ms) = r
+            .get::<_, Option<i64>>(7)?
+            .filter(|&ms| ms >= MIN_OUTPUT_MS)
+        {
+            timed_tokens += r.get::<_, i64>(6)?;
+            timed_ms += ms;
+        }
+    }
+    t.cost = cost.filter(|_| !first);
+    t.output_speed = (timed_ms > 0).then(|| timed_tokens as f64 * 1000.0 / timed_ms as f64);
+    Ok(t)
 }
 
 /// Sessions whose Origin Session is `id` (via `forkedFrom` or the shared-root fallback).

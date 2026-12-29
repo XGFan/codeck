@@ -21,6 +21,8 @@ export const commands = {
 	 */
 	getSessionSummaries: (sessionIds: string[]) => __TAURI_INVOKE<SessionSummary[]>("get_session_summaries", { sessionIds }),
 	getSession: (sessionId: string) => __TAURI_INVOKE<SessionDetail>("get_session", { sessionId }),
+	/**  What a turn took: `message_ids` are its messages in the Session's main conversation. */
+	getTurnStats: (sessionId: string, messageIds: string[]) => __TAURI_INVOKE<TurnStats>("get_turn_stats", { sessionId, messageIds }),
 	getTranscript: (req: TranscriptRequest) => __TAURI_INVOKE<Transcript>("get_transcript", { req }),
 	/**
 	 *  What changed since the Transcript with revision `since`; `None` when the Host does not know that one (any
@@ -1274,9 +1276,23 @@ export type TranscriptScope = { kind: "main" } | { kind: "subagent"; agentId: st
 
 export type TurnSpeed = {
 	promptId: string,
-	/**  The turn's last message: its answer, once it has ended. */
-	messageId: string,
 	tokensPerSec: number,
+};
+
+/**  What some messages of a main conversation took together (a turn's), as far as each is known. */
+export type TurnStats = {
+	/**  The last message's. */
+	model: string | null,
+	effort: string | null,
+	/**  When the last message was complete. */
+	endedMs: number | null,
+	outputTokens: number,
+	/**  `None` when the model of one of them has no price. */
+	cost: number | null,
+	/**  From the first request to the first event of its reply. */
+	firstResponseMs: number | null,
+	/**  Output tokens per second, as [`SessionDetail::output_speed`]. */
+	outputSpeed: number | null,
 };
 
 export type VersionStat = {

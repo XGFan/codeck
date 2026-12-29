@@ -5,7 +5,7 @@ use codeck_core::model::{
     AppError, AppInfo, Diagnostics, ErrorCode, FindRequest, FindResult, ImageData, ImageRequest,
     IndexStatus, JumpRequest, JumpTarget, ProjectSummary, SearchRequest, SearchResponse,
     SessionDetail, SessionQuery, SessionSummary, Stats, StatsRequest, ToolDetail,
-    ToolDetailRequest, Transcript, TranscriptChanges, TranscriptRequest,
+    ToolDetailRequest, Transcript, TranscriptChanges, TranscriptRequest, TurnStats,
 };
 use codeck_core::{CoreError, CoreResult, Engine};
 
@@ -92,6 +92,15 @@ impl Host {
 
     pub async fn get_session(&self, session_id: String) -> CmdResult<SessionDetail> {
         self.with_engine(move |e| e.get_session(&session_id)).await
+    }
+
+    pub async fn get_turn_stats(
+        &self,
+        session_id: String,
+        message_ids: Vec<String>,
+    ) -> CmdResult<TurnStats> {
+        self.with_engine(move |e| e.turn_stats(&session_id, &message_ids))
+            .await
     }
 
     pub async fn get_transcript(&self, req: TranscriptRequest) -> CmdResult<Transcript> {

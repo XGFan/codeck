@@ -20,6 +20,8 @@ export const queryKeys = {
   sidebarProjects: ["sidebarProjects"] as const,
   sessions: (q?: SessionQuery) => (q ? (["sessions", q] as const) : (["sessions"] as const)),
   session: (id: string) => ["session", id] as const,
+  /** Under the Session's key: read again with its details. */
+  turnStats: (id: string, messageIds: string[]) => ["session", id, "turn", messageIds] as const,
   /** `[ "transcript", sessionId, req ]`: events invalidate by session id prefix. */
   transcript: (req: TranscriptRequest) => ["transcript", req.sessionId, req] as const,
   toolDetail: (req: ToolDetailRequest) => ["toolDetail", req.sessionId, req] as const,
@@ -82,6 +84,12 @@ export const useSession = (sessionId: string | null) =>
     queryKey: queryKeys.session(sessionId ?? ""),
     queryFn: () => api.getSession(sessionId!),
     enabled: sessionId != null,
+  });
+
+export const useTurnStats = (sessionId: string, messageIds: string[]) =>
+  useQuery({
+    queryKey: queryKeys.turnStats(sessionId, messageIds),
+    queryFn: () => api.getTurnStats(sessionId, messageIds),
   });
 
 /**
