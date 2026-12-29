@@ -125,6 +125,7 @@ pub struct Host {
     ccrpc: ccrpc::CcrpcState,
     haa: haa::HaaState,
     haa_lan: haa::LanHaa,
+    worker_files: watcher::WorkerFilesHandle,
     plan_usage: plan_usage::PlanUsageState,
     slash: slash_catalog::SlashCatalog,
     /// With `track_connect`.
@@ -179,7 +180,7 @@ impl Host {
             paths::usage_ledger_path(config.settings_path.parent().unwrap_or(Path::new("")));
         let (jobs, rx, backlog_cancel) = worker::channel();
         let state = Arc::new(AppState::new(engine, jobs.clone()));
-        worker::spawn(
+        let worker_files = worker::spawn(
             state.clone(),
             events.clone(),
             worker::WorkerPaths {
@@ -195,6 +196,7 @@ impl Host {
             rx,
             backlog_cancel,
         );
+        let worker_files_control = worker_files.control();
         // Starts the watcher, then FullScan -> TextBacklog.
         jobs.send(worker::Job::SetRoot);
         if config.refresh_prices {
@@ -215,8 +217,9 @@ impl Host {
             me: me.clone(),
             state,
             ccrpc,
-            haa: haa::HaaState::new(),
-            haa_lan: haa::LanHaa::new(),
+            haa: haa::HaaState::new(worker_files_control.clone()),
+            haa_lan: haa::LanHaa::new(worker_files_control),
+            worker_files,
             plan_usage: plan_usage::PlanUsageState::new(probe_cwd.clone(), probe_pids.clone()),
             slash: slash_catalog::SlashCatalog::new(probe_cwd, probe_pids),
             connect,
@@ -249,9 +252,64 @@ impl Host {
         self.slash.shutdown();
         self.haa.stop();
         self.haa_lan.stop();
+        self.worker_files.shutdown();
         if let Some(hub) = &self.connect {
             hub.stop();
         }
         self.ccrpc.disconnect_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn idle_host_does_not_poll_codex_and_shuts_down_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let codex_root = tmp.path().join("codex");
+        let day = codex_root.join("sessions/2026/11/28");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-11-28T10-00-00-01a2-aaaa.jsonl"),
+            "1\n",
+        )
+        .unwrap();
+
+        let config = HostConfig {
+            cache_dir: tmp.path().join("cache"),
+            settings_path: tmp.path().join("settings.json"),
+            ccrpc_logs: Some(tmp.path().join("ccrpc-logs")),
+            images: Some(tmp.path().join("images")),
+            data_root: Some(tmp.path().join("claude")),
+            agy_root: tmp.path().join("agy"),
+            haa_home: tmp.path().join("haa"),
+            codex_root,
+            pi_root: tmp.path().join("pi"),
+            reveal_path: None,
+            open_path: None,
+            track_connect: false,
+            keep_ls_watch: false,
+            lan: None,
+            refresh_prices: false,
+            notifier: None,
+            otel_port: None,
+        };
+        let host = Host::start(config, Arc::new(|_| {})).expect("start Host");
+
+        std::thread::sleep(Duration::from_secs(5));
+        assert_eq!(
+            host.worker_files.control().poll_ticks(),
+            0,
+            "idle Host must not poll codex_changes"
+        );
+
+        let start = Instant::now();
+        host.shutdown();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "Host::shutdown must join cv-worker-files promptly"
+        );
     }
 }

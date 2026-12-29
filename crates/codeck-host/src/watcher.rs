@@ -5,12 +5,16 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use codeck_core::{agy, codex, paths, pi};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use parking_lot::{Condvar, Mutex};
 
 use crate::events::{EventSink, HostEvent};
 use crate::worker::{Job, JobSender};
@@ -341,32 +345,178 @@ pub fn start_workers(roots: &WorkerRoots, sink: EventSink) -> Option<Watcher> {
     })
 }
 
+#[derive(Default)]
+struct WorkerFilesState {
+    shutdown: bool,
+    desktop_workers: bool,
+    lan_workers: bool,
+}
+
+impl WorkerFilesState {
+    fn active(&self) -> bool {
+        self.desktop_workers || self.lan_workers
+    }
+}
+
+/// Coordinates the `cv-worker-files` thread: gates Codex rollout polling on whether any desktop or
+/// LAN `haa` watch reports active workers, and wakes the thread immediately on shutdown.
+pub struct WorkerFilesControl {
+    state: Mutex<WorkerFilesState>,
+    cv: Condvar,
+    #[cfg(test)]
+    poll_ticks: AtomicUsize,
+}
+
+impl WorkerFilesControl {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(WorkerFilesState::default()),
+            cv: Condvar::new(),
+            #[cfg(test)]
+            poll_ticks: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn set_desktop_workers(&self, active: bool) {
+        let mut state = self.state.lock();
+        if state.desktop_workers != active {
+            state.desktop_workers = active;
+            self.cv.notify_all();
+        }
+    }
+
+    pub fn set_lan_workers(&self, active: bool) {
+        let mut state = self.state.lock();
+        if state.lan_workers != active {
+            state.lan_workers = active;
+            self.cv.notify_all();
+        }
+    }
+
+    pub fn request_shutdown(&self) {
+        let mut state = self.state.lock();
+        if !state.shutdown {
+            state.shutdown = true;
+            self.cv.notify_all();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poll_ticks(&self) -> usize {
+        self.poll_ticks.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn desktop_workers(&self) -> bool {
+        self.state.lock().desktop_workers
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lan_workers(&self) -> bool {
+        self.state.lock().lan_workers
+    }
+}
+
+impl Default for WorkerFilesControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Owns the `cv-worker-files` thread handle and its [`WorkerFilesControl`] so `Host::shutdown` can
+/// stop polling, drop the `notify` watcher, and join the thread cleanly.
+pub struct WorkerFilesHandle {
+    control: Arc<WorkerFilesControl>,
+    join: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl WorkerFilesHandle {
+    pub fn new(control: Arc<WorkerFilesControl>, join: std::thread::JoinHandle<()>) -> Self {
+        Self {
+            control,
+            join: Mutex::new(Some(join)),
+        }
+    }
+
+    pub fn control(&self) -> Arc<WorkerFilesControl> {
+        self.control.clone()
+    }
+
+    pub fn shutdown(&self) {
+        self.control.request_shutdown();
+        if let Some(handle) = self.join.lock().take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Follows the Worker conversations for the Host's lifetime, on a thread of its own: watches the Worker
 /// roots ([`start_workers`]), and, since codex keeps a running thread's rollout open and FSEvents
 /// reports a write to an open file only once it is closed, checks the rollouts of codex's two newest
-/// day directories by size and mtime every second. Returns at once when there is nothing to follow.
-pub fn follow_workers(roots: &WorkerRoots, sink: EventSink) {
+/// day directories by size and mtime every second while active `haa` workers exist.
+pub fn follow_workers(roots: &WorkerRoots, sink: EventSink, control: Arc<WorkerFilesControl>) {
+    follow_workers_with_interval(roots, sink, control, CODEX_POLL);
+}
+
+fn follow_workers_with_interval(
+    roots: &WorkerRoots,
+    sink: EventSink,
+    control: Arc<WorkerFilesControl>,
+    poll_interval: Duration,
+) {
     let watcher = start_workers(roots, sink.clone());
     if let Some(w) = &watcher {
         tracing::info!("watching {} haa Worker dirs", w.watched);
     }
-    if !roots.codex.join("sessions").is_dir() {
-        if watcher.is_some() {
-            // Dropping it stops the watch.
-            loop {
-                std::thread::park();
-            }
-        }
-        return;
-    }
     let mut seen = None;
     loop {
-        std::thread::sleep(CODEX_POLL);
+        {
+            let mut state = control.state.lock();
+            while !state.shutdown && !state.active() {
+                seen = None;
+                control.cv.wait(&mut state);
+            }
+            if state.shutdown {
+                break;
+            }
+            if seen.is_some() {
+                let deadline = Instant::now() + poll_interval;
+                while !state.shutdown && state.active() {
+                    if control.cv.wait_until(&mut state, deadline).timed_out() {
+                        break;
+                    }
+                }
+                if state.shutdown {
+                    break;
+                }
+                if !state.active() {
+                    seen = None;
+                    continue;
+                }
+            }
+        }
+        if !roots.codex.join("sessions").is_dir() {
+            seen = None;
+            let mut state = control.state.lock();
+            let deadline = Instant::now() + poll_interval;
+            while !state.shutdown && state.active() {
+                if control.cv.wait_until(&mut state, deadline).timed_out() {
+                    break;
+                }
+            }
+            if state.shutdown {
+                break;
+            }
+            continue;
+        }
+        #[cfg(test)]
+        control.poll_ticks.fetch_add(1, Ordering::SeqCst);
         let ids = codex_changes(&roots.codex, &mut seen);
         if !ids.is_empty() {
             sink(HostEvent::WorkerFilesChanged { session_ids: ids });
         }
     }
+    drop(watcher);
 }
 
 /// `(size, mtime)` of each recent codex rollout, as [`codex_changes`] last saw them.
@@ -601,5 +751,199 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].0, ext.join("p").canonicalize().unwrap());
         assert_eq!(links[0].1, root.join("projects/outer"));
+    }
+
+    fn temp_worker_roots(tmp: &tempfile::TempDir) -> WorkerRoots {
+        WorkerRoots {
+            agy: tmp.path().join("agy"),
+            codex: tmp.path().join("codex"),
+            pi: tmp.path().join("pi"),
+        }
+    }
+
+    fn wait_for_ticks(control: &WorkerFilesControl, min_ticks: usize, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if control.poll_ticks() >= min_ticks {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        control.poll_ticks() >= min_ticks
+    }
+
+    #[test]
+    fn follow_workers_idle_does_not_poll_and_shuts_down_promptly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = temp_worker_roots(&tmp);
+        let day = roots.codex.join("sessions/2026/11/28");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-11-28T10-00-00-01a2-aaaa.jsonl"),
+            "1\n",
+        )
+        .unwrap();
+
+        let control = Arc::new(WorkerFilesControl::new());
+        let follow_control = control.clone();
+        let follow_roots = roots.clone();
+        let join = std::thread::spawn(move || {
+            follow_workers_with_interval(
+                &follow_roots,
+                Arc::new(|_| {}),
+                follow_control,
+                Duration::from_millis(20),
+            );
+        });
+        let handle = WorkerFilesHandle::new(control.clone(), join);
+
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(control.poll_ticks(), 0, "idle thread must not poll codex");
+
+        let start = Instant::now();
+        handle.shutdown();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "shutdown should join promptly"
+        );
+    }
+
+    #[test]
+    fn follow_workers_wakes_on_active_workers_and_emits_rollout_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = temp_worker_roots(&tmp);
+        let day = roots.codex.join("sessions/2026/11/28");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = day.join("rollout-2026-11-28T10-00-00-01a2-aaaa.jsonl");
+        std::fs::write(&rollout, "1\n").unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: EventSink = Arc::new(move |e| {
+            if let HostEvent::WorkerFilesChanged { session_ids } = e {
+                let _ = tx.send(session_ids);
+            }
+        });
+        let control = Arc::new(WorkerFilesControl::new());
+        let follow_control = control.clone();
+        let follow_roots = roots.clone();
+        let join = std::thread::spawn(move || {
+            follow_workers_with_interval(
+                &follow_roots,
+                sink,
+                follow_control,
+                Duration::from_millis(25),
+            );
+        });
+        let handle = WorkerFilesHandle::new(control.clone(), join);
+
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(control.poll_ticks(), 0);
+
+        control.set_desktop_workers(true);
+        assert!(
+            wait_for_ticks(&control, 1, Duration::from_secs(2)),
+            "should take initial stock when active"
+        );
+
+        std::fs::write(&rollout, "1\n2\n").unwrap();
+        let ids = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("WorkerFilesChanged after rollout edit");
+        assert_eq!(ids, vec!["01a2-aaaa".to_owned()]);
+
+        control.set_desktop_workers(false);
+        std::thread::sleep(Duration::from_millis(40));
+        let paused_ticks = control.poll_ticks();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            control.poll_ticks(),
+            paused_ticks,
+            "polling should pause again once workers become inactive"
+        );
+
+        handle.shutdown();
+    }
+
+    #[test]
+    fn follow_workers_picks_up_newly_created_codex_sessions_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = temp_worker_roots(&tmp);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: EventSink = Arc::new(move |e| {
+            if let HostEvent::WorkerFilesChanged { session_ids } = e {
+                let _ = tx.send(session_ids);
+            }
+        });
+        let control = Arc::new(WorkerFilesControl::new());
+        let follow_control = control.clone();
+        let follow_roots = roots.clone();
+        let join = std::thread::spawn(move || {
+            follow_workers_with_interval(
+                &follow_roots,
+                sink,
+                follow_control,
+                Duration::from_millis(25),
+            );
+        });
+        let handle = WorkerFilesHandle::new(control.clone(), join);
+
+        control.set_lan_workers(true);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(control.poll_ticks(), 0, "no sessions dir yet");
+
+        let day = roots.codex.join("sessions/2026/11/28");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = day.join("rollout-2026-11-28T10-00-00-01a2-bbbb.jsonl");
+        std::fs::write(&rollout, "1\n").unwrap();
+        assert!(
+            wait_for_ticks(&control, 1, Duration::from_secs(2)),
+            "should start polling once codex/sessions appears"
+        );
+
+        std::fs::write(&rollout, "1\n2\n").unwrap();
+        let ids = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("WorkerFilesChanged after rollout edit");
+        assert_eq!(ids, vec!["01a2-bbbb".to_owned()]);
+
+        handle.shutdown();
+    }
+
+    #[test]
+    fn follow_workers_shutdown_wakes_active_poll_immediately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = temp_worker_roots(&tmp);
+        let day = roots.codex.join("sessions/2026/11/28");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-11-28T10-00-00-01a2-cccc.jsonl"),
+            "1\n",
+        )
+        .unwrap();
+
+        let control = Arc::new(WorkerFilesControl::new());
+        let follow_control = control.clone();
+        let follow_roots = roots.clone();
+        let join = std::thread::spawn(move || {
+            follow_workers_with_interval(
+                &follow_roots,
+                Arc::new(|_| {}),
+                follow_control,
+                Duration::from_secs(10),
+            );
+        });
+        let handle = WorkerFilesHandle::new(control.clone(), join);
+
+        control.set_desktop_workers(true);
+        assert!(wait_for_ticks(&control, 1, Duration::from_secs(2)));
+        // Give the thread a moment to enter wait_until(10s).
+        std::thread::sleep(Duration::from_millis(30));
+
+        let start = Instant::now();
+        handle.shutdown();
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "shutdown must wake wait_until immediately without waiting for poll_interval"
+        );
     }
 }

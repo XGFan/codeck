@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 use crate::Host;
 use crate::commands::{CmdResult, internal};
 use crate::events::{EventSink, HostEvent};
+use crate::watcher::WorkerFilesControl;
 
 const DEFAULT_KILL_AFTER: Duration = Duration::from_secs(2);
 
@@ -22,6 +23,34 @@ fn app_err(code: ErrorCode, message: impl Into<String>) -> AppError {
         code,
         message: message.into(),
     }
+}
+
+#[derive(Clone, Copy)]
+enum WorkerSource {
+    Desktop,
+    Lan,
+}
+
+impl WorkerSource {
+    fn set(self, control: &WorkerFilesControl, active: bool) {
+        match self {
+            WorkerSource::Desktop => control.set_desktop_workers(active),
+            WorkerSource::Lan => control.set_lan_workers(active),
+        }
+    }
+}
+
+/// Parses one JSONL line from `haa ls --all --json --watch` to decide whether any non-dead worker
+/// exists. Returns `None` if the line is not valid JSON or not a JSON array so the caller keeps
+/// its previous polling state (matching `parseHaaWorkers` in `web/src/ipc/protocol/haa.ts`).
+fn has_active_workers(raw: &str) -> Option<bool> {
+    let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let items = parsed.as_array()?;
+    let active = items.iter().any(|item| {
+        item.as_object()
+            .is_some_and(|obj| obj.get("state").and_then(serde_json::Value::as_str) != Some("dead"))
+    });
+    Some(active)
 }
 
 struct Watch {
@@ -33,36 +62,57 @@ struct Watch {
 pub(crate) struct HaaState {
     env: OnceLock<HashMap<String, String>>,
     slot: Mutex<Option<Watch>>,
-    generation: Arc<AtomicU64>,
+    generation: Arc<Mutex<u64>>,
     kill_after: Duration,
+    worker_files: Arc<WorkerFilesControl>,
+    source: WorkerSource,
 }
 
 impl HaaState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(worker_files: Arc<WorkerFilesControl>) -> Self {
+        Self::with_source(worker_files, WorkerSource::Desktop)
+    }
+
+    fn with_source(worker_files: Arc<WorkerFilesControl>, source: WorkerSource) -> Self {
         Self {
             env: OnceLock::new(),
             slot: Mutex::new(None),
-            generation: Arc::new(AtomicU64::new(0)),
+            generation: Arc::new(Mutex::new(0)),
             kill_after: DEFAULT_KILL_AFTER,
+            worker_files,
+            source,
         }
     }
 
     #[cfg(test)]
-    fn with_env(env: HashMap<String, String>, kill_after: Duration) -> Self {
+    fn with_env(
+        env: HashMap<String, String>,
+        kill_after: Duration,
+        worker_files: Arc<WorkerFilesControl>,
+    ) -> Self {
         let cell = OnceLock::new();
         let _ = cell.set(env);
         Self {
             env: cell,
             kill_after,
-            ..Self::new()
+            ..Self::new(worker_files)
         }
+    }
+
+    fn bump_generation(&self, reset_workers: bool) -> u64 {
+        let mut generation = self.generation.lock();
+        *generation += 1;
+        if reset_workers {
+            self.source.set(&self.worker_files, false);
+        }
+        *generation
     }
 
     fn watch(&self, on: bool, id: u32, sink: EventSink) -> CmdResult<()> {
         // Before the lock: the login shell can take seconds, and `stop()` (the app quitting) waits for the lock.
         let env = on.then(|| self.env.get_or_init(crate::ccrpc::env::login_env));
         let mut slot = self.slot.lock();
-        let this = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let this = self.bump_generation(!on);
         if let Some(old) = slot.take() {
             stop_watch(old, self.kill_after);
         }
@@ -77,23 +127,35 @@ impl HaaState {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = crate::ccrpc::relay::spawn(&mut cmd).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => app_err(ErrorCode::NotFound, "没有找到 haa"),
-            _ => app_err(ErrorCode::Io, format!("运行不了 {}：{e}", bin.display())),
-        })?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| app_err(ErrorCode::Io, "没有 stdout"))?;
-        let mut stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| app_err(ErrorCode::Io, "没有 stderr"))?;
+        let mut child = match crate::ccrpc::relay::spawn(&mut cmd) {
+            Ok(child) => child,
+            Err(e) => {
+                self.source.set(&self.worker_files, false);
+                return Err(match e.kind() {
+                    std::io::ErrorKind::NotFound => app_err(ErrorCode::NotFound, "没有找到 haa"),
+                    _ => app_err(ErrorCode::Io, format!("运行不了 {}：{e}", bin.display())),
+                });
+            }
+        };
+        let stdout = match child.stdout.take() {
+            Some(stdout) => stdout,
+            None => {
+                self.source.set(&self.worker_files, false);
+                return Err(app_err(ErrorCode::Io, "没有 stdout"));
+            }
+        };
+        let mut stderr = match child.stderr.take() {
+            Some(stderr) => stderr,
+            None => {
+                self.source.set(&self.worker_files, false);
+                return Err(app_err(ErrorCode::Io, "没有 stderr"));
+            }
+        };
         let stdin = child.stdin.take();
         let child = Arc::new(Mutex::new(child));
         let (generation, waiter) = (self.generation.clone(), child.clone());
+        let (worker_files, source) = (self.worker_files.clone(), self.source);
         std::thread::spawn(move || {
-            let current = || generation.load(Ordering::SeqCst) == this;
             let errs = std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let _ = stderr.read_to_end(&mut buf);
@@ -101,15 +163,26 @@ impl HaaState {
             });
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
-                if !current() {
-                    break;
+                let active = has_active_workers(&line);
+                {
+                    let generation = generation.lock();
+                    if *generation != this {
+                        break;
+                    }
+                    if let Some(active) = active {
+                        source.set(&worker_files, active);
+                    }
                 }
                 sink(HostEvent::HaaWorkers { id, workers: line });
             }
             let err = errs.join().unwrap_or_default();
             let code = waiter.lock().wait().ok().and_then(|s| s.code());
-            if !current() {
-                return;
+            {
+                let generation = generation.lock();
+                if *generation != this {
+                    return;
+                }
+                source.set(&worker_files, false);
             }
             tracing::warn!(
                 "haa ls --watch exited (id={id}, code={code:?}): {}",
@@ -128,7 +201,7 @@ impl HaaState {
 
     /// Stops any active watch during `Host::shutdown()` by closing stdin without waiting.
     pub(crate) fn stop(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.bump_generation(true);
         if let Some(mut old) = self.slot.lock().take() {
             drop(old.stdin.take());
         }
@@ -146,11 +219,12 @@ pub(crate) struct LanHaa {
 }
 
 impl LanHaa {
-    pub(crate) fn new() -> Self {
-        Self::with(HaaState::new())
+    pub(crate) fn new(worker_files: Arc<WorkerFilesControl>) -> Self {
+        Self::with(HaaState::with_source(worker_files, WorkerSource::Lan))
     }
 
-    fn with(state: HaaState) -> Self {
+    fn with(mut state: HaaState) -> Self {
+        state.source = WorkerSource::Lan;
         Self {
             state,
             wanted: AtomicBool::new(false),
@@ -251,7 +325,12 @@ mod tests {
         p
     }
 
-    fn state_for_script(dir: &Path, body: &str, kill_after: Duration) -> HaaState {
+    fn state_for_script_with_control(
+        dir: &Path,
+        body: &str,
+        kill_after: Duration,
+        worker_files: Arc<WorkerFilesControl>,
+    ) -> HaaState {
         let script = write_script(dir, "haa", body);
         HaaState::with_env(
             HashMap::from([
@@ -259,7 +338,12 @@ mod tests {
                 ("PATH".into(), "/usr/bin:/bin".into()),
             ]),
             kill_after,
+            worker_files,
         )
+    }
+
+    fn state_for_script(dir: &Path, body: &str, kill_after: Duration) -> HaaState {
+        state_for_script_with_control(dir, body, kill_after, Arc::new(WorkerFilesControl::new()))
     }
 
     fn event_sink() -> (EventSink, mpsc::Receiver<HostEvent>) {
@@ -442,10 +526,156 @@ read _ || {{ echo 'haa: stopped' >&2; exit 1; }}"#,
         let dir = d.path().display().to_string();
         let env = HashMap::from([("HOME".into(), dir.clone()), ("PATH".into(), dir)]);
         let (sink, _rx) = event_sink();
-        let err = HaaState::with_env(env, DEFAULT_KILL_AFTER)
+        let control = Arc::new(WorkerFilesControl::new());
+        let err = HaaState::with_env(env, DEFAULT_KILL_AFTER, control.clone())
             .watch(true, 1, sink)
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
         assert_eq!(err.message, "没有找到 haa");
+        assert!(!control.desktop_workers());
+    }
+
+    #[test]
+    fn has_active_workers_parses_snapshots_tolerantly() {
+        assert_eq!(has_active_workers("[]"), Some(false));
+        assert_eq!(
+            has_active_workers(r#"[{"id":"u1","state":"dead"}]"#),
+            Some(false)
+        );
+        assert_eq!(
+            has_active_workers(r#"[{"id":"u1","state":"dead"},{"id":"u2","state":"running"}]"#),
+            Some(true)
+        );
+        assert_eq!(
+            has_active_workers(r#"[{"id":"u1","state":"idle"}]"#),
+            Some(true)
+        );
+        assert_eq!(
+            has_active_workers(r#"[{"id":"u1","name":"w1"}]"#),
+            Some(true)
+        );
+        assert_eq!(has_active_workers("not json"), None);
+        assert_eq!(has_active_workers("{}"), None);
+        assert_eq!(has_active_workers(""), None);
+    }
+
+    #[test]
+    fn haa_watch_toggles_worker_files_control_and_stop_resets() {
+        let d = tempfile::tempdir().unwrap();
+        let control = Arc::new(WorkerFilesControl::new());
+        let state = state_for_script_with_control(
+            d.path(),
+            r#"echo '[]'
+echo '[{"id":"u1","state":"running"}]'
+echo 'not-valid-json'
+echo '[{"id":"u1","state":"dead"}]'
+echo '[{"id":"u2","state":"asking"}]'
+read _"#,
+            Duration::from_millis(200),
+            control.clone(),
+        );
+        let (tx, rx) = mpsc::channel();
+        let sink_control = control.clone();
+        let sink: EventSink = Arc::new(move |e| {
+            if let HostEvent::HaaWorkers { id, workers } = e {
+                let _ = tx.send((id, workers, sink_control.desktop_workers()));
+            }
+        });
+        state.watch(true, 1, sink).unwrap();
+
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (1, "[]".to_string(), false)
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (1, r#"[{"id":"u1","state":"running"}]"#.to_string(), true)
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (1, "not-valid-json".to_string(), true),
+            "malformed JSON must keep previous polling flag"
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (1, r#"[{"id":"u1","state":"dead"}]"#.to_string(), false)
+        );
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (1, r#"[{"id":"u2","state":"asking"}]"#.to_string(), true)
+        );
+
+        state.stop();
+        assert!(!control.desktop_workers());
+    }
+
+    #[test]
+    fn haa_watch_resets_control_on_child_exit_and_watch_false() {
+        let d1 = tempfile::tempdir().unwrap();
+        let control1 = Arc::new(WorkerFilesControl::new());
+        let state1 = state_for_script_with_control(
+            d1.path(),
+            r#"echo '[{"id":"u1","state":"running"}]'
+exit 1"#,
+            Duration::from_millis(200),
+            control1.clone(),
+        );
+        let (sink1, rx1) = event_sink();
+        state1.watch(true, 1, sink1).unwrap();
+        expect_workers(&rx1, 1, r#"[{"id":"u1","state":"running"}]"#);
+        expect_ended(&rx1, 1, "haa ls 意外退出");
+        assert!(
+            !control1.desktop_workers(),
+            "child exit must reset desktop_workers"
+        );
+
+        let d2 = tempfile::tempdir().unwrap();
+        let control2 = Arc::new(WorkerFilesControl::new());
+        let state2 = state_for_script_with_control(
+            d2.path(),
+            r#"echo '[{"id":"u1","state":"running"}]'
+read _"#,
+            Duration::from_millis(200),
+            control2.clone(),
+        );
+        let (sink2, rx2) = event_sink();
+        state2.watch(true, 2, sink2.clone()).unwrap();
+        expect_workers(&rx2, 2, r#"[{"id":"u1","state":"running"}]"#);
+        assert!(control2.desktop_workers());
+        state2.watch(false, 0, sink2).unwrap();
+        assert!(
+            !control2.desktop_workers(),
+            "watch(false) must reset desktop_workers"
+        );
+    }
+
+    #[test]
+    fn lan_haa_toggles_lan_worker_files_control_independently() {
+        let d = tempfile::tempdir().unwrap();
+        let control = Arc::new(WorkerFilesControl::new());
+        let lan = LanHaa::with(state_for_script_with_control(
+            d.path(),
+            r#"echo '[{"id":"u1","state":"running"}]'
+read _"#,
+            Duration::from_millis(200),
+            control.clone(),
+        ));
+        let (sink, rx) = event_sink();
+        assert!(lan.want(true));
+        lan.apply(&sink);
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            HostEvent::HaaWorkersLan { workers } => {
+                assert_eq!(workers, r#"[{"id":"u1","state":"running"}]"#);
+            }
+            other => panic!("expected HaaWorkersLan, got {other:?}"),
+        }
+        assert!(control.lan_workers());
+        assert!(!control.desktop_workers());
+
+        assert!(lan.want(false));
+        lan.apply(&sink);
+        assert!(!control.lan_workers());
+        lan.stop();
+        assert!(!control.lan_workers());
     }
 }

@@ -118,7 +118,7 @@ pub fn spawn(
     paths: WorkerPaths,
     rx: Receiver<Job>,
     backlog_cancel: Arc<AtomicBool>,
-) {
+) -> watcher::WorkerFilesHandle {
     let jobs = state.jobs.clone();
     // The Worker conversations' directories never change, and each FSEvents watch takes a second or more:
     // followed once, off the worker thread (which restarts its own watcher on every rescan), for good.
@@ -128,10 +128,13 @@ pub fn spawn(
         pi: paths.pi_root.clone(),
     };
     let worker_files_sink = sink.clone();
-    std::thread::Builder::new()
+    let worker_files_control = Arc::new(watcher::WorkerFilesControl::new());
+    let follow_control = worker_files_control.clone();
+    let worker_files_join = std::thread::Builder::new()
         .name("cv-worker-files".into())
-        .spawn(move || watcher::follow_workers(&roots, worker_files_sink))
+        .spawn(move || watcher::follow_workers(&roots, worker_files_sink, follow_control))
         .expect("spawn Worker file watcher thread");
+    let worker_files = watcher::WorkerFilesHandle::new(worker_files_control, worker_files_join);
     let (timer_state, timer_sink, timer_jobs) = (state.clone(), sink.clone(), jobs.clone());
     std::thread::Builder::new()
         .name("cv-timer".into())
@@ -169,6 +172,7 @@ pub fn spawn(
             .run()
         })
         .expect("spawn worker thread");
+    worker_files
 }
 
 /// What the worker does next.
