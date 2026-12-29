@@ -1069,6 +1069,19 @@ test("模型与思考等级：底栏右侧的选择器（照 Claude Code Desktop
   await expect.poll(() => lastSent(page, "set_model")).toMatchObject({ model: "claude-opus-4-6" });
   await expect(trigger).toHaveText(/^Opus 4\.6/);
 
+  // The same by keyboard: its submenu has no items, the box takes the focus.
+  await trigger.focus();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("other-model")).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a"); // the last name is still there
+  await page.keyboard.type("claude-opus-4-5");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => lastSent(page, "set_model")).toMatchObject({ model: "claude-opus-4-5" });
+  await expect(trigger).toHaveText(/^Opus 4\.5/);
+
   // Busy: Claude Code takes /model only when idle.
   await send(page, "改一下 README");
   await expect(state(page)).toContainText("工作中");

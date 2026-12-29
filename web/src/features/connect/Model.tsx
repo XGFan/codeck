@@ -146,7 +146,13 @@ export function ModelPicker({ c }: { c: ConnState }) {
         <DropdownMenuSeparator />
         <DropdownMenuSub>
           <DropdownMenuSubTrigger data-testid="other-model-trigger">其他模型</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-64 p-2">
+          <DropdownMenuSubContent
+            className="w-64 p-2"
+            // Opened by keyboard, the menu focuses itself (it has no items): to the box.
+            onFocus={(e) => {
+              if (e.target === e.currentTarget) e.currentTarget.querySelector("input")?.focus();
+            }}
+          >
             <form
               className="flex items-center gap-1.5"
               onSubmit={(e) => {
