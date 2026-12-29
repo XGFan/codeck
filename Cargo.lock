@@ -723,7 +723,6 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "chrono",
- "crossbeam-channel",
  "dirs",
  "iana-time-zone",
  "libc",
