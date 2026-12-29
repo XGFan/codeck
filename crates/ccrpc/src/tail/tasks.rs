@@ -50,9 +50,9 @@ pub struct BgTask {
     /// A running Teammate between rounds, waiting for a message. Claude Code keeps it `running` and
     /// leaves it out of its own count of what is working.
     pub idle: bool,
-    /// A teammate no Stop has listed yet: `id` is its agentId until then.
+    /// The agentId of a teammate ccrpc saw spawn; `id` is the same until a Stop lists it.
     #[serde(skip)]
-    pub unlisted: bool,
+    pub agent_id: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -152,7 +152,7 @@ impl Tasks {
                 command: field("command"),
                 status: "running".into(),
                 idle: false,
-                unlisted: false,
+                agent_id: None,
             });
         }
     }

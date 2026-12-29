@@ -30,15 +30,16 @@ fn spawned_teammate(i: &Value) -> Option<BgTask> {
     if !i["agent_id"].is_null() || resp["status"] != "teammate_spawned" {
         return None;
     }
+    let id = resp["agentId"].as_str()?.to_string();
     Some(BgTask {
-        id: resp["agentId"].as_str()?.to_string(),
+        agent_id: Some(id.clone()),
+        id,
         kind: TaskKind::Agent,
         tool_use_id: None,
         description: i["tool_input"]["description"].as_str().map(str::to_string),
         command: None,
         status: "running".into(),
         idle: false,
-        unlisted: true,
     })
 }
 
@@ -88,12 +89,13 @@ fn merge_stop_tasks(tasks: &mut Vec<BgTask>, seen: impl Fn(&str) -> bool, bg: &V
         if tasks.iter().any(|t| t.id == id) {
             continue;
         }
-        let spawned = tasks
-            .iter_mut()
-            .find(|t| t.unlisted && t.description.as_deref() == b["description"].as_str());
+        let spawned = tasks.iter_mut().find(|t| {
+            t.status == "running"
+                && t.agent_id.as_ref() == Some(&t.id)
+                && t.description.as_deref() == b["description"].as_str()
+        });
         if let Some(t) = spawned {
             t.id = id.to_string();
-            t.unlisted = false;
         }
     }
     for t in tasks.iter_mut() {
@@ -102,7 +104,7 @@ fn merge_stop_tasks(tasks: &mut Vec<BgTask>, seen: impl Fn(&str) -> bool, bg: &V
             && !bg.iter().any(|b| b["id"].as_str() == Some(t.id.as_str()))
         {
             t.status = "completed".into();
-            t.unlisted = false;
+            t.idle = false;
         }
     }
     for t in bg {
@@ -127,7 +129,7 @@ fn merge_stop_tasks(tasks: &mut Vec<BgTask>, seen: impl Fn(&str) -> bool, bg: &V
             command: t["command"].as_str().map(str::to_string),
             status: t["status"].as_str().unwrap_or("running").to_string(),
             idle: false,
-            unlisted: false,
+            agent_id: None,
         });
     }
 }
@@ -201,7 +203,7 @@ impl Engine {
                     .flatten(),
                 status: "running".into(),
                 idle: false,
-                unlisted: false,
+                agent_id: None,
             })
         });
         let Some(task) = task else { return };
@@ -212,6 +214,26 @@ impl Engine {
             self.hook_tasks.remove(0);
         }
         self.hook_tasks.push(task);
+    }
+
+    /// SubagentStart / SubagentStop of the Subagent `id`. For a teammate they begin and end a round.
+    /// Any other finished on its own (a stopped one gets no SubagentStop); the notice that follows
+    /// says how.
+    pub(super) fn note_subagent(&mut self, id: &str, stopped: bool) {
+        if let Some(t) = self
+            .hook_tasks
+            .iter_mut()
+            .find(|t| t.agent_id.as_deref() == Some(id))
+        {
+            t.idle = stopped && t.status == "running";
+        } else if stopped
+            && self
+                .hook_tasks
+                .iter()
+                .any(|t| t.id == id && t.status == "running")
+        {
+            self.set_task_status(id, "completed");
+        }
     }
 
     /// Stop's `background_tasks`: see [`merge_stop_tasks`].
@@ -259,21 +281,25 @@ impl Engine {
         }
         // Known only from Stop (a plugin's monitor is listed as a shell there): its notifications
         // say it is a Monitor. A teammate is `running` between rounds too, and until the next Stop
-        // after it was shut down: the Main Line tells whether it is idle or gone.
+        // after it was shut down: the Main Line tells that it is gone, and that it is idle when
+        // ccrpc did not see it spawn (else its hooks did: the Main Line hears of it only once the
+        // lead's turn is over).
         if let Some(tl) = self.tailer.as_ref() {
             for t in &mut out {
                 if t.kind == TaskKind::Shell && tl.monitors().contains(&t.id) {
                     t.kind = TaskKind::Monitor;
                 }
-                t.idle = false;
                 if t.kind == TaskKind::Agent
                     && t.status == "running"
                     && t.tool_use_id.is_none()
                     && let Some(d) = t.description.as_deref()
                 {
                     match tl.teammate_state(d) {
-                        Some("idle") => t.idle = true,
-                        Some("exited") => t.status = "completed".into(),
+                        Some("exited") => {
+                            t.status = "completed".into();
+                            t.idle = false;
+                        }
+                        state if t.agent_id.is_none() => t.idle = state == Some("idle"),
                         _ => {}
                     }
                 }
@@ -442,7 +468,7 @@ mod tests {
             command: Some("sleep 30".into()),
             status: "running".into(),
             idle: false,
-            unlisted: false,
+            agent_id: None,
         };
         let mut sent = None;
         // The first list goes out, even an empty one (nothing was sent: after /clear).
@@ -482,7 +508,7 @@ mod tests {
             command: None,
             status: status.into(),
             idle: false,
-            unlisted: false,
+            agent_id: None,
         };
         let requests = [
             request("main", None),
@@ -589,7 +615,7 @@ mod tests {
             command: None,
             status: "running".into(),
             idle: false,
-            unlisted: false,
+            agent_id: None,
         };
         let mut tasks = vec![hooked.clone()];
         let both = json!([

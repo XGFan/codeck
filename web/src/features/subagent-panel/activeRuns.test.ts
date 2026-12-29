@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SubagentRun, Transcript } from "@/ipc/bindings";
 import type { Task } from "@/ipc/protocol/ccrpc";
 import { asstNode, call, userNode } from "@/mocks/data/builders";
-import { activeRuns } from "./activeRuns";
+import { activeRuns, liveRunState } from "./activeRuns";
 
 const run = (agentId: string, o: Partial<SubagentRun> = {}): SubagentRun => ({
   agentId,
@@ -124,5 +124,20 @@ describe("activeRuns", () => {
       ["new", "t-new"],
       ["fg", null],
     ]);
+  });
+});
+
+describe("liveRunState", () => {
+  it("has a Teammate idle as soon as ccrpc says so, before the transcript does", () => {
+    const mate = run("mate", { teammate: true, description: "补文档", status: "running" });
+    const bg = run("bg", { isAsync: true, status: "async_launched" });
+    const runs = [mate, bg];
+    const idle = [task("t-mate", { description: "补文档", idle: true }), task("bg")];
+    expect(liveRunState("running", mate, runs, idle)).toBe("idle");
+    expect(liveRunState("running", bg, runs, idle)).toBe("running");
+    expect(liveRunState("exited", mate, runs, idle)).toBe("exited");
+    // Not connected, or working again.
+    expect(liveRunState("running", mate, runs, [])).toBe("running");
+    expect(liveRunState("running", mate, runs, [task("t-mate", { description: "补文档" })])).toBe("running");
   });
 });

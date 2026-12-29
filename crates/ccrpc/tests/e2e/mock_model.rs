@@ -277,7 +277,10 @@ pub(crate) fn mock_model() -> String {
                 {
                     let _ = std::fs::write(gate, b"go");
                 }
+                // After MOCK-TEAMMATE's spawn: the lead's turn outlasts the teammate's round.
+                let lead_busy = asked("MOCK-TEAMMATE") > 0 && tool.is_none() && text.is_empty();
                 let (words, gap): (Vec<&str>, u64) = if text.contains("MOCK-SLOW")
+                    || lead_busy
                     || bg_last
                     || text.contains("<task-notification>")
                 {
@@ -1818,8 +1821,8 @@ fn mock_model_subagent_permission() {
     );
 }
 
-/// A teammate is in `tasks` from its spawn, before the turn that spawned it ends; Stop, which lists
-/// it under another id, does not add it again; once its round is over it is idle.
+/// A teammate is in `tasks` from its spawn and idle once its round is over, both while the turn that
+/// spawned it still runs; Stop, which lists it under another id, does not add it again.
 #[test]
 #[ignore = "real Claude Code against a local mock model; needs toh and claude"]
 fn mock_model_teammate_task() {
@@ -1844,25 +1847,29 @@ fn mock_model_teammate_task() {
     let spawned = rpc.until("tasks：teammate 在运行", Duration::from_secs(60), |v| {
         v["type"] == "tasks" && !mate(v).is_empty()
     });
-    assert_eq!(mate(&spawned)[0]["status"], "running", "{spawned}");
+    let m = &mate(&spawned)[0];
+    assert_eq!(
+        (&m["status"], &m["idle"]),
+        (&json!("running"), &json!(false)),
+        "{spawned}"
+    );
+    rpc.until("tasks：teammate 空闲", Duration::from_secs(60), |v| {
+        v["type"] == "tasks" && mate(v).iter().any(|t| t["idle"] == true)
+    });
     assert!(
         !rpc.seen.iter().any(|v| v["type"] == "turn_end"),
-        "一轮结束之后才有 teammate：{:?}",
+        "一轮结束之后 teammate 才转为空闲：{:?}",
         rpc.seen
     );
     rpc.event("turn_end", Duration::from_secs(60));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let tasks = rpc.call("g1", json!({"type": "get_tasks"}));
-        let mates = mate(&tasks);
-        assert_eq!(mates.len(), 1, "{tasks}");
-        assert_eq!(mates[0]["status"], "running", "{tasks}");
-        if mates[0]["idle"] == true {
-            break;
-        }
-        assert!(Instant::now() < deadline, "teammate 没有转为空闲：{tasks}");
-        std::thread::sleep(Duration::from_millis(300));
-    }
+    let tasks = rpc.call("g1", json!({"type": "get_tasks"}));
+    let mates = mate(&tasks);
+    assert_eq!(mates.len(), 1, "{tasks}");
+    assert_eq!(
+        (&mates[0]["status"], &mates[0]["idle"]),
+        (&json!("running"), &json!(true)),
+        "{tasks}"
+    );
 }
 
 /// EnterWorktree moves the Session's files to the project folder of the worktree, ExitWorktree

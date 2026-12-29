@@ -1388,7 +1388,7 @@ fn background_tasks_serialize_as_on_the_wire() {
         command: command.map(str::to_string),
         status: "running".into(),
         idle: false,
-        unlisted: false,
+        agent_id: None,
     };
     let all = [
         task(TaskKind::Shell, Some("toolu_1"), Some("sleep 5")),

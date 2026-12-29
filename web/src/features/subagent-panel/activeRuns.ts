@@ -1,6 +1,6 @@
 import type { SubagentRun, ToolCall, Transcript } from "@/ipc/bindings";
 import type { Task } from "@/ipc/protocol/ccrpc";
-import { runState } from "@/features/transcript/runState";
+import { type RunState, runState } from "@/features/transcript/runState";
 
 export interface ActiveRun {
   run: SubagentRun;
@@ -35,6 +35,20 @@ function tasksOf(runs: readonly SubagentRun[], tasks: readonly Task[]): Map<stri
     }
   }
   return out;
+}
+
+/**
+ * `state` (`runState`) of `run`, or `idle` when ccrpc's list (`tasks`) says so: the transcript has the end of a
+ * Teammate's round only once the lead's turn is over.
+ */
+export function liveRunState(
+  state: RunState | null,
+  run: SubagentRun,
+  runs: readonly SubagentRun[],
+  tasks: readonly Task[],
+): RunState | null {
+  if (!run.teammate || state !== "running") return state;
+  return tasksOf(runs, tasks).get(run.agentId)?.idle ? "idle" : state;
 }
 
 /** The Runs `agentId` was launched inside, then itself: what opens it, as its card's 「进入」 would. */

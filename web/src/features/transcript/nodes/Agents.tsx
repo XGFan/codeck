@@ -2,7 +2,10 @@ import { ArrowDown, Check, Loader, Network, Unlink, Workflow, X } from "lucide-r
 import type { Node, SubagentRun, ToolCall, WorkflowAgent, WorkflowRun } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
 import { formatTokens } from "@/lib/format";
-import { useSession } from "@/queries";
+import { connFor, isLive, useConnect } from "@/features/connect/state/store";
+import { useNativeConnect } from "@/features/connect/state/native";
+import { liveRunState } from "@/features/subagent-panel/activeRuns";
+import { useCurrentTranscript, useSession } from "@/queries";
 import { useUi } from "@/state/ui";
 import type { ParallelCard } from "../grouping";
 import { DONE, FAILED, type RunState, runState } from "../runState";
@@ -34,6 +37,21 @@ export function useSessionLive(sessionId: string | null): boolean {
   return useSession(sessionId).data?.summary.live != null;
 }
 
+/** `runState` of a Run of `sessionId`, with what ccrpc says of it when Connected. */
+export function useRunState(sessionId: string | null, run: SubagentRun | undefined, call?: ToolCall): RunState | null {
+  const live = useSessionLive(sessionId);
+  const { data } = useCurrentTranscript();
+  const own = useConnect((s) => {
+    const c = connFor(s, sessionId);
+    return c && isLive(c) ? c.tasks : null;
+  });
+  // On the phone the app has the Connect.
+  const native = useNativeConnect((s) => s.c?.tasks ?? null);
+  if (!run) return null;
+  const runs = data?.sessionId === sessionId && data.scope.kind === "main" ? data.subagents : [run];
+  return liveRunState(runState(run, call, live), run, runs, own ?? native ?? []);
+}
+
 const runDuration = (r: SubagentRun) => (r.startedMs != null && r.endedMs != null ? r.endedMs - r.startedMs : null);
 
 function promptOf(run: SubagentRun, call?: ToolCall): string | null {
@@ -46,7 +64,7 @@ function promptOf(run: SubagentRun, call?: ToolCall): string | null {
 /** Subagent Run card: type, description, model/messages/duration, task and result previews, open link. */
 export function SubagentCard({ run, call, node }: { run: SubagentRun; call?: ToolCall; node?: Node }) {
   const { sessionId, scope, openAgent, activeAgentId } = useTranscriptCtx();
-  const state = runState(run, call, useSessionLive(sessionId));
+  const state = useRunState(sessionId, run, call);
   const active = activeAgentId === run.agentId;
   const nested = scope.kind === "subagent";
   const failed = state === "failed";

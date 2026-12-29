@@ -6,8 +6,7 @@ import { useHotkey } from "@/lib/hotkeys";
 import { useCurrentTranscript, useSession, useTranscript } from "@/queries";
 import { MAIN_SCOPE, parseWorkerPanelId, selectOverlayOpen, useUi } from "@/state/ui";
 import { TranscriptList } from "@/features/transcript/Transcript";
-import { RunStatus, useSessionLive } from "@/features/transcript/nodes/Agents";
-import { runState } from "@/features/transcript/runState";
+import { RunStatus, useRunState } from "@/features/transcript/nodes/Agents";
 import { useHaa } from "@/features/haa/store";
 import { isActiveWorker, shortModelName, workerBackend } from "@/features/haa/view";
 import { crumbLabel, workerLabel } from "./labels";
@@ -151,9 +150,8 @@ function Panel({ sessionId, stack }: { sessionId: string; stack: string[] }) {
     parentId ? { sessionId, scope: parentScope, branchChoices, includeHidden } : null,
   );
   const run = (parentId ? parent?.subagents.find((r) => r.agentId === agentId) : undefined) ?? runs.get(agentId);
-  const live = useSessionLive(sessionId);
   // A nested run's entry in main knows only its meta: no status until the parent's transcript is in.
-  const state = run && (!parentId || parent) ? runState(run, undefined, live) : null;
+  const state = useRunState(sessionId, !parentId || parent ? run : undefined);
   const close = () => setPanelStack([]);
 
   useHotkey("Escape", () => {
