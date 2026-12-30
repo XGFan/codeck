@@ -258,11 +258,16 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* Custom animations and Tailwind's infinite motion utilities (.animate-spin, etc.) stop globally. */
   .pending-in,
   .typing-dot,
   .prompt-arrive,
   .prompt-arrive-meta,
-  .fade-in {
+  .fade-in,
+  .animate-spin,
+  .animate-ping,
+  .animate-pulse,
+  .animate-bounce {
     animation: none;
   }
   .shimmer-text {
