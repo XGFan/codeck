@@ -36,6 +36,15 @@ ccrpc new --cwd ~/proj
 
 它经 `toh new` 在 clay 里启动 `claude`，随后进入 RPC 循环：stdin 每行一条命令，stdout 每行一条响应或事件，stderr 只写错误。stdin 关闭即断开，Session 不受影响。
 
+`ccrpc new` 同时提供覆盖 Claude Agent SDK 常用配置的一等启动参数（全部映射到交互式 `claude` 启动参数或 ccrpc 侧护栏，绝不使用 `claude -p`）：`--model`、`--fallback-model`、`--permission-mode`、`--effort`、`--system-prompt`、`--append-system-prompt`、`--system-prompt-file`、`--append-system-prompt-file`、`--allowed-tools`、`--disallowed-tools`、`--tools`、`--add-dir`、`--mcp-config`、`--strict-mcp-config`、`--setting-sources`、`--agents JSON|@FILE`、`--max-turns N`、`--max-budget-usd USD`、`--subscribe-hooks EVENTS`、`--mcp-bridge`、`--tool JSON|@FILE`、`--json-schema JSON|@FILE`。
+
+一次性非交互查询（自动在隐藏的 clay Pane 中运行交互式 Claude Code，结束后清理关闭，支持 `--output-format json|stream-json|text`、`--auto-approve`、`--timeout SECS`、`--json-schema`、`--keep-pane`、`--visible`、`--prompt-file FILE` 或 `-` 从 stdin 读入）：
+
+```sh
+ccrpc run --cwd ~/proj --auto-approve --max-turns 5 "总结这个仓库的架构"
+ccrpc query --cwd ~/proj --json-schema '{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}' "输出 JSON 摘要"
+```
+
 接入已经在 clay Pane 里跑着的 Session：
 
 ```sh
@@ -108,17 +117,19 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 
 | 命令 | 说明 |
 |---|---|
-| `prompt {text, images?, if_busy?, keep_draft?}` / `prompt {parts, if_busy?, keep_draft?}` | `idle` 时写提示词并回车，等 transcript 确认；带 `if_busy: "steer"` 时忙也不报错，执行时按当时的状态改作 `steer`（有请求在等作答时报 `not_idle`）；带 `keep_draft: true` 时发送前输入框里有未发送的内容就不按任何键，报 `has_draft`（`if_busy: "steer"` 走插话路径不受影响）；`images` 为图片文件路径或 `{"data": base64, "media_type"}`（ccrpc 存成文件），先粘贴路径；`parts` 为按顺序排列的 `{"text": …}` 与 `{"image": 路径}`，逐项粘贴，图片落在文字中间（不能与 `text`、`images` 同给）；以 `!` 开头的照终端在 shell 模式里运行；单行、以 `/名字` 开头的命令离开输入框后 2 秒内没有记录也没开一轮（`/cost`、`/status` 这类面板）时成功，`delivered_as` 为 `command` |
+| `prompt {text, images?, if_busy?, keep_draft?, output_schema?}` / `prompt {parts, if_busy?, keep_draft?, output_schema?}` | `idle` 时写提示词并回车，等 transcript 确认；带 `if_busy: "steer"` 时忙也不报错，执行时按当时的状态改作 `steer`（有请求在等作答时报 `not_idle`）；带 `keep_draft: true` 时发送前输入框里有未发送的内容就不按任何键，报 `has_draft`（`if_busy: "steer"` 走插话路径不受影响）；带 `output_schema` 时按该 JSON Schema 校验本轮结构化输出（ADR-0007）；`images` 为图片文件路径或 `{"data": base64, "media_type"}`（ccrpc 存成文件），先粘贴路径；`parts` 为按顺序排列的 `{"text": …}` 与 `{"image": 路径}`，逐项粘贴，图片落在文字中间（不能与 `text`、`images` 同给）；以 `!` 开头的照终端在 shell 模式里运行；单行、以 `/名字` 开头的命令离开输入框后 2 秒内没有记录也没开一轮（`/cost`、`/status` 这类面板）时成功，`delivered_as` 为 `command` |
 | `steer {text, images?}` / `steer {parts}` | `busy` 时写入，在本轮工具调用之间送达（可带图片，同 `prompt`）；立即执行的斜杠命令（`/goal`、插件的命令）`delivered_as` 为 `command` |
 | `abort` | 发 `Esc`，等状态离开 `busy` / `waiting`；`queue` 不空时 claude 随即用它开下一轮，这一轮结束就返回（`state` 仍为 `busy`） |
 | `edit_queue` | `busy` 且 `queue` 里有 `editable` 的项时，同终端里在空输入框按 `↑`：把 Claude Code 队列里人输入的内容取回、清空输入框，返回取回的各条，供编辑后重发 |
 | `cancel_queue {queue_id}` | `busy` 时撤回 Claude Code 队列里的一条（须 `editable`）：取回全部、其余各条按原先后重新插话，返回被拿掉的那一项与重新入队的新 `queue_id` |
-| `answer_permission {request_id, decision, message?}` | 作答审批（经插件；后台 Subagent 的审批按屏幕选项键），`message` 只能配 `deny`，作为反馈交给模型 |
+| `answer_permission {request_id, decision, message?, updated_input?, updated_permissions?}` | 作答审批（经插件；后台 Subagent 的审批按屏幕选项键），`message` 只能配 `deny`，作为反馈交给模型；`allow` 经插件作答时支持程序化改写工具输入（`updated_input`）与附加权限规则更新（`updated_permissions`） |
+| `subscribe_hooks {events}` / `answer_hook {request_id, action?, reason?, updated_input?, additional_context?, system_message?, continue?}` | 按需订阅与作答 Claude Code 生命周期 Hook（ADR-0005，未订阅时零开销；支持在其他命令等待期间立即作答） |
+| `register_tools {tools}` / `answer_tool_call {request_id, content, is_error?}` | 动态更新 MCP 工具桥接暴露的自定义工具并作答 `tool_call` 事件（需启动时开启 `--mcp-bridge` 或 `--tool`，ADR-0006；支持在等待期间立即作答） |
 | `answer_question {request_id, answers}` | 经插件作答 AskUserQuestion（选项、自由文本，多选题可两者一起；没答的题写 null，至少答一题）；带 `chat: true` 时是对话框的 Chat about this（先聊聊），已答的题一并带上，`question` 的 `chat` 为 false（claude 2.1.339 起）时报 `unsupported` |
 | `slash {command}` | 输入 `/<command>` 后回车 |
 | `rename {title}` | `/rename <title>`，等 transcript 记下新标题再返回 |
 | `compact {instructions?}` | `/compact`，等压缩完成再返回压缩前后的上下文 token 数 |
-| `set_model {model}` / `set_effort {level}` / `clear` | 分别等于对应的 slash 命令（`/model`、`/effort` 也会改新 Session 的默认；中途切换的确认以 `choice` 出现） |
+| `set_model {model}` / `set_effort {level}` / `set_limits {max_turns?, max_budget_usd?}` / `clear` | 分别对应 `/model`、`/effort`、动态调整 ccrpc 执行护栏（ADR-0004）与 `/clear` |
 | `send_keys {keys}` | 依次写命名按键、`{"text":…}` 或 `{"bytes":…}` |
 | `get_state` | 立即返回完整快照：状态、挂起的请求（`requests`）、队列、后台任务、模型与上下文、输入框是否已画好（`input_ready`）、是否已不会再自己接着跑（`settled`）等（`ready` 带同样的字段） |
 | `get_messages {since?, before?, limit?, subagents?}` | 返回 Main Line 上的内容块与游标，可从最新往回分页、可带 Subagent Run 的块（后台线程增量读取） |
@@ -144,7 +155,9 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `state` | 状态变化，`waiting` 时带子类与 `waitingFor` |
 | `block` | 一个新内容块（落盘的大工具结果带 `persisted`，Workflow Run 里的带 `run_id`） |
 | `turn_start` | 一轮开始：`prompt_id`、`trigger`；每个 `turn_end` 之前恰好一个（连接时已在进行的一轮没有） |
-| `turn_end` | 一轮（一条提示词）结束：`prompt_id`、`trigger`、`last_text`、`error`、`aborted`、`restored_text`、`restored_uuid`、`background_tasks`、`duration_ms`、`usage`、`api_cost` |
+| `turn_end` | 一轮（一条提示词）结束：`prompt_id`、`trigger`、`last_text`、`error`、`aborted`、`restored_text`、`restored_uuid`、`background_tasks`、`duration_ms`、`usage`、`api_cost`，以及可选的 `stop_reason`、`structured_output`、`structured_output_error` |
+| `hook_event` | 按需订阅的 Claude Code 生命周期 Hook 事件（`request_id`、`event`、`input`、`blocking`；ADR-0005），`blocking` 为 true 时等待 `answer_hook`，结束时发 `request_end` |
+| `tool_call` | 通过 MCP 工具桥接发起的自定义工具调用（`request_id`、`tool_name`、`arguments`；ADR-0006），等待 `answer_tool_call`，结束时发 `request_end` |
 | `settled` | 一轮结束后不会再自己接着跑（idle 满 1 秒、没有进行中的轮、两个队列都空）时发一次，带仍在运行的后台任务 |
 | `permission_request` | 挂起的审批，`request_id` 与 `tool_use_id` 都是工具调用的 id，后台 Subagent 的带 `agent_id`；`options` 为审批框上的选项 `{id, label, meaning}`（`id` 是对话框上的编号；含“总是允许”的全文），`layout_source` 说明是内置识别还是分析器学来的；computer use 的授权框（无编号菜单，按方向键作答）也作为审批发出 |
 | `question` | 挂起的 AskUserQuestion（`request_id`、`tool_use_id`；`chat`：能否 Chat about this） |
@@ -178,7 +191,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 
 ## 边界
 
-- 必须装 ccrpc 插件：只含 hooks，只在 clay Pane 里生效，不占上下文，不改变 Claude Code 的表现（人在 TUI 上看到、能做的与没有插件时一样）。不加 MCP、channel，不用 `-p`。
+- 必须装 ccrpc 插件：只含 hooks，只在 clay Pane 里生效，默认零开销、不占上下文、不改变 Claude Code 的表现（人在 TUI 上看到、能做的与没有插件时一样）。只有显式传入 `--mcp-bridge`、`--tool` 或 `--json-schema` 时才按需注入 stdio MCP 桥接服务器（ADR-0003 / ADR-0006），且绝不使用 `claude -p`。
 - 写只经 Holder 的 PTY 与插件的审批回复；读用 transcript、进程文件、屏幕与插件报来的事件；Claude Code 配置目录下的文件只读（插件由 `claude plugin` 命令安装），ToH 状态目录里的文件不读，只用 `toh` 命令与 Holder socket。
 - 只服务本机 clay 里的 Session，调用方也只在 Host 本机；与人共用 Pane，读不懂屏幕时才调尺寸。
 - 命令按到达顺序逐条执行；排队只有 Claude Code 自己的队列（`queue`）。例外：命令等待期间，不写入、不等待的命令（`get_state`、`get_screen`、`get_messages` 等）立即作答（`get_messages` 读好再回，后面的命令不等它），`abort` 在那条命令按完最后一个键后立即执行；它们只可能先于正在执行的那条，绝不先于更早收到的命令（见 spec 5 节）。
