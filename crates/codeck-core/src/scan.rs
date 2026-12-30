@@ -7,7 +7,7 @@
 //! Everything else (`tool-results/`, `memory/`, …) is ignored. Directories and files are visited
 //! once per realpath and (dev, ino), so a symlinked project dir or a hard link adds nothing.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -106,19 +106,91 @@ pub fn scan_root(root: &Path) -> ScanResult {
 /// The (dev, ino) dedupe sees only these sessions' files: a file hard-linked into another
 /// session, which [`scan_root`] keeps only once (for whichever comes first), is kept here.
 pub fn scan_sessions(root: &Path, sids: &BTreeSet<String>) -> ScanResult {
+    scan_sessions_in_dirs(root, sids, &BTreeMap::new())
+}
+
+/// Like [`scan_sessions`], but restricts each session to its candidate project directories when
+/// present (non-empty) in `dir_hints`. Any session in `sids` without candidate directories falls
+/// back to scanning all [`project_dirs`] under `root`.
+pub fn scan_sessions_in_dirs(
+    root: &Path,
+    sids: &BTreeSet<String>,
+    dir_hints: &BTreeMap<String, BTreeSet<PathBuf>>,
+) -> ScanResult {
+    if sids.is_empty() {
+        return ScanResult::default();
+    }
     let mut out = ScanResult::default();
     let mut seen_files: HashSet<(u64, u64)> = HashSet::new();
-    scan_claude_sessions_into(root, sids, &mut seen_files, &mut out);
+    scan_claude_sessions_in_dirs(root, sids, dir_hints, &mut seen_files, &mut out);
     out
 }
 
-fn scan_claude_sessions_into(
+fn scan_claude_sessions_in_dirs(
     root: &Path,
     sids: &BTreeSet<String>,
+    dir_hints: &BTreeMap<String, BTreeSet<PathBuf>>,
     seen_files: &mut HashSet<(u64, u64)>,
     out: &mut ScanResult,
 ) {
-    for dir in project_dirs(root) {
+    let mut unhinted: Vec<&str> = Vec::new();
+    let mut hinted: Vec<(&str, &BTreeSet<PathBuf>)> = Vec::new();
+    for sid in sids {
+        match dir_hints.get(sid) {
+            Some(dirs) if !dirs.is_empty() => hinted.push((sid.as_str(), dirs)),
+            _ => unhinted.push(sid.as_str()),
+        }
+    }
+
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut dir_idx: HashMap<(u64, u64), usize> = HashMap::new();
+    let mut dir_sids: Vec<BTreeSet<&str>> = Vec::new();
+
+    if !unhinted.is_empty() {
+        for (real, dev, ino) in project_dirs_with_ids(root) {
+            let idx = dirs.len();
+            dirs.push(real);
+            dir_idx.insert((dev, ino), idx);
+            dir_sids.push(unhinted.iter().copied().collect());
+        }
+    }
+
+    if !hinted.is_empty() {
+        let mut unique_candidates: BTreeSet<&Path> = BTreeSet::new();
+        for (_, candidates) in &hinted {
+            for c in *candidates {
+                unique_candidates.insert(c.as_path());
+            }
+        }
+        let mut resolved: HashMap<&Path, usize> = HashMap::new();
+        for candidate in unique_candidates {
+            let Ok(real) = fs::canonicalize(candidate) else {
+                continue;
+            };
+            let Ok(md) = fs::metadata(&real) else {
+                continue;
+            };
+            if !md.is_dir() {
+                continue;
+            }
+            let idx = *dir_idx.entry((md.dev(), md.ino())).or_insert_with(|| {
+                let idx = dirs.len();
+                dirs.push(real);
+                dir_sids.push(BTreeSet::new());
+                idx
+            });
+            resolved.insert(candidate, idx);
+        }
+        for (sid, candidates) in hinted {
+            for c in candidates {
+                if let Some(&idx) = resolved.get(c.as_path()) {
+                    dir_sids[idx].insert(sid);
+                }
+            }
+        }
+    }
+
+    for (dir, sids) in dirs.iter().zip(dir_sids) {
         // The order of `scan_project_dir` (sorted names: `<sid>/` before `<sid>.jsonl`).
         for sid in sids {
             let session_dir = dir.join(sid);
@@ -148,6 +220,14 @@ fn scan_claude_sessions_into(
 
 /// Realpaths of the project dirs under `<root>/projects`, each directory once.
 fn project_dirs(root: &Path) -> Vec<PathBuf> {
+    project_dirs_with_ids(root)
+        .into_iter()
+        .map(|(real, _, _)| real)
+        .collect()
+}
+
+/// Realpaths and `(dev, ino)` of the project dirs under `<root>/projects`, each directory once.
+fn project_dirs_with_ids(root: &Path) -> Vec<(PathBuf, u64, u64)> {
     let Ok(entries) = read_dir_sorted(&projects_dir(root)) else {
         return Vec::new();
     };
@@ -157,7 +237,8 @@ fn project_dirs(root: &Path) -> Vec<PathBuf> {
         .filter_map(|entry| {
             let real = fs::canonicalize(&entry).ok()?;
             let md = fs::metadata(&real).ok()?;
-            (md.is_dir() && seen.insert((md.dev(), md.ino()))).then_some(real)
+            let id = (md.dev(), md.ino());
+            (md.is_dir() && seen.insert(id)).then_some((real, id.0, id.1))
         })
         .collect()
 }
@@ -594,6 +675,102 @@ mod tests {
                 pair("older/subagents/agent-z.jsonl", "new"),
                 pair("older/subagents/agent-z.meta.json", "new"),
             ]
+        );
+    }
+
+    #[test]
+    fn scan_sessions_in_dirs_handles_split_session_and_symlink_dedupe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let proj_a = root.join("projects/-a");
+        let proj_b = root.join("projects/-b");
+        let proj_c = root.join("projects/-c");
+        fs::create_dir_all(proj_a.join("s1/subagents")).unwrap();
+        fs::create_dir_all(&proj_b).unwrap();
+        fs::create_dir_all(&proj_c).unwrap();
+        fs::write(proj_a.join("s1.jsonl"), "{}\n").unwrap();
+        fs::write(proj_a.join("s1/subagents/agent-a1.jsonl"), "{}\n").unwrap();
+        fs::write(proj_b.join("s1.jsonl"), "{}\n").unwrap();
+        // Decoy copy in an unhinted directory must not be visited when s1 is hinted.
+        fs::write(proj_c.join("s1.jsonl"), "{}\n").unwrap();
+        // Symlinked alias to -a.
+        let link_a = root.join("projects/-a-link");
+        std::os::unix::fs::symlink("-a", &link_a).unwrap();
+
+        let sids = BTreeSet::from(["s1".to_owned()]);
+        let hints = BTreeMap::from([(
+            "s1".to_owned(),
+            BTreeSet::from([proj_a.clone(), link_a, proj_b.clone()]),
+        )]);
+        let res = scan_sessions_in_dirs(root, &sids, &hints);
+        let expected = vec![
+            proj_a
+                .join("s1/subagents/agent-a1.jsonl")
+                .canonicalize()
+                .unwrap(),
+            proj_a.join("s1.jsonl").canonicalize().unwrap(),
+            proj_b.join("s1.jsonl").canonicalize().unwrap(),
+        ];
+        assert_eq!(
+            res.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn scan_sessions_in_dirs_falls_back_for_unhinted_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let proj_a = root.join("projects/-a");
+        let proj_b = root.join("projects/-b");
+        fs::create_dir_all(&proj_a).unwrap();
+        fs::create_dir_all(&proj_b).unwrap();
+        fs::write(proj_a.join("hinted.jsonl"), "{}\n").unwrap();
+        fs::write(proj_b.join("unhinted.jsonl"), "{}\n").unwrap();
+
+        let sids = BTreeSet::from(["hinted".to_owned(), "unhinted".to_owned()]);
+        let hints = BTreeMap::from([("hinted".to_owned(), BTreeSet::from([proj_a.clone()]))]);
+        let res = scan_sessions_in_dirs(root, &sids, &hints);
+        let expected = vec![
+            proj_a.join("hinted.jsonl").canonicalize().unwrap(),
+            proj_b.join("unhinted.jsonl").canonicalize().unwrap(),
+        ];
+        assert_eq!(
+            res.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn scan_sessions_in_dirs_does_not_enumerate_unrelated_project_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let projects = root.join("projects");
+        for i in 0..120 {
+            let dir = projects.join(format!("-p{i:03}"));
+            fs::create_dir_all(&dir).unwrap();
+            if i == 0 || i == 77 {
+                fs::write(dir.join("s1.jsonl"), "{}\n").unwrap();
+            }
+        }
+        // Remove read permission from `<root>/projects` (execute-only): `read_dir` fails with
+        // EACCES while direct path traversal to hinted directories still succeeds.
+        fs::set_permissions(&projects, fs::Permissions::from_mode(0o111)).unwrap();
+
+        let sids = BTreeSet::from(["s1".to_owned()]);
+        let hinted_dir = projects.join("-p000");
+        let hints = BTreeMap::from([("s1".to_owned(), BTreeSet::from([hinted_dir.clone()]))]);
+        let res = scan_sessions_in_dirs(root, &sids, &hints);
+
+        // Restore permissions before asserting so tempdir cleanup always succeeds.
+        fs::set_permissions(&projects, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let expected = vec![hinted_dir.join("s1.jsonl").canonicalize().unwrap()];
+        assert_eq!(
+            res.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            expected
         );
     }
 }

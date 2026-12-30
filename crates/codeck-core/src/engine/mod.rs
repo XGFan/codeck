@@ -133,6 +133,7 @@ fn changed_sessions(root: &Path, paths: &[PathBuf]) -> SyncScope {
     let real_projects = projects.canonicalize().ok();
     let sessions = sessions_dir(root);
     let mut out = BTreeSet::new();
+    let mut dir_hints: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
     for p in paths.iter().filter(|p| !p.starts_with(&sessions)) {
         let Some(rel) = p
             .strip_prefix(&projects)
@@ -151,20 +152,28 @@ fn changed_sessions(root: &Path, paths: &[PathBuf]) -> SyncScope {
         else {
             return SyncScope::Full;
         };
-        let sid = match comps.as_slice() {
-            [_, name] => match name.strip_suffix(".jsonl") {
-                Some(s) => s,
+        let (project_dir, sid) = match comps.as_slice() {
+            [project_dir, name] => match name.strip_suffix(".jsonl") {
+                Some(s) => (*project_dir, s),
                 None => return SyncScope::Full,
             },
-            [_, sid, _, ..] => sid,
+            [project_dir, sid, _, ..] => (*project_dir, *sid),
             _ => return SyncScope::Full,
         };
-        out.insert(sid.to_owned());
+        let sid = sid.to_owned();
+        dir_hints
+            .entry(sid.clone())
+            .or_default()
+            .insert(projects.join(project_dir));
+        out.insert(sid);
     }
     if out.is_empty() {
         SyncScope::Full
     } else {
-        SyncScope::Scoped(out)
+        SyncScope::Scoped {
+            sessions: out,
+            dir_hints,
+        }
     }
 }
 
@@ -996,5 +1005,68 @@ mod tests {
         assert!(!engine.is_live("other-sdk-session"));
         pids.lock().remove(&pid);
         assert!(engine.is_live("other-sdk-session"));
+    }
+
+    #[test]
+    fn changed_sessions_captures_project_dir_hints_and_preserves_full_fallbacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let projects = projects_dir(root);
+        let proj_a = projects.join("-a");
+        let proj_b = projects.join("-b");
+        std::fs::create_dir_all(&proj_a).unwrap();
+        std::fs::create_dir_all(&proj_b).unwrap();
+
+        // Main file + agent file across two project dirs for the same session, plus a live
+        // process file under `<root>/sessions` that is ignored.
+        let batch = vec![
+            proj_a.join("s1.jsonl"),
+            proj_b.join("s1/subagents/agent-a1.jsonl"),
+            proj_b.join("s2/workflows/wf1.json"),
+            sessions_dir(root).join("1234.json"),
+        ];
+        assert_eq!(
+            changed_sessions(root, &batch),
+            SyncScope::Scoped {
+                sessions: BTreeSet::from(["s1".to_owned(), "s2".to_owned()]),
+                dir_hints: BTreeMap::from([
+                    (
+                        "s1".to_owned(),
+                        BTreeSet::from([proj_a.clone(), proj_b.clone()])
+                    ),
+                    ("s2".to_owned(), BTreeSet::from([proj_b.clone()])),
+                ]),
+            }
+        );
+
+        // Canonicalized `<root>/projects` path still yields `<root>/projects/<project_dir>`.
+        let real_projects = projects.canonicalize().unwrap();
+        assert_eq!(
+            changed_sessions(root, &[real_projects.join("-a/s1.jsonl")]),
+            SyncScope::Scoped {
+                sessions: BTreeSet::from(["s1".to_owned()]),
+                dir_hints: BTreeMap::from([("s1".to_owned(), BTreeSet::from([proj_a.clone()]))]),
+            }
+        );
+
+        // Empty batch, directory-level tree event, non-jsonl file, and unrecognized path all
+        // fall back to SyncScope::Full.
+        assert_eq!(changed_sessions(root, &[]), SyncScope::Full);
+        assert_eq!(
+            changed_sessions(root, std::slice::from_ref(&proj_a)),
+            SyncScope::Full
+        );
+        assert_eq!(
+            changed_sessions(root, &[proj_a.join("s1")]),
+            SyncScope::Full
+        );
+        assert_eq!(
+            changed_sessions(root, &[proj_a.join("notes.txt")]),
+            SyncScope::Full
+        );
+        assert_eq!(
+            changed_sessions(root, &[root.join("other/s1.jsonl")]),
+            SyncScope::Full
+        );
     }
 }
