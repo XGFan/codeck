@@ -44,21 +44,6 @@ fn run_engine(e: Engine) -> Result<()> {
     e.run(lines)
 }
 
-/// `COLSxROWS`.
-fn parse_size(s: &str) -> Result<(u16, u16)> {
-    let (c, r) = s
-        .split_once('x')
-        .context("--size 的格式是 COLSxROWS，如 120x40")?;
-    let (c, r): (u16, u16) = (
-        c.parse().context("--size 的列数不对")?,
-        r.parse().context("--size 的行数不对")?,
-    );
-    if c < 40 || r < 10 || c > 1000 || r > 500 {
-        bail!("--size 须在 40x10 到 1000x500 之间");
-    }
-    Ok((c, r))
-}
-
 /// `attach <Holder ID | sessionId>`.
 pub fn resolve_target(roots: &Roots, target: &str) -> Result<Pane> {
     let panes = toh::list(roots)?;
@@ -177,55 +162,33 @@ fn attach(roots: &Roots, args: &[String]) -> Result<()> {
 }
 
 fn new(roots: &Roots, args: &[String]) -> Result<()> {
-    let (opts, claude_args) = match args.iter().position(|a| a == "--") {
-        Some(i) => (&args[..i], &args[i + 1..]),
-        None => (args, &[][..]),
-    };
-    let mut cwd = None;
-    let mut hidden = false;
-    let mut size = WORK_SIZE;
-    let (mut fork, mut fork_at, mut fork_restore, mut fork_title) = (None, None, None, None);
-    let mut it = opts.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--cwd" => cwd = Some(it.next().context("--cwd 需要目录")?.clone()),
-            "--fork" => fork = Some(it.next().context("--fork 需要 sessionId")?.clone()),
-            "--fork-at" => fork_at = Some(it.next().context("--fork-at 需要 uuid")?.clone()),
-            "--fork-restore" => {
-                fork_restore = Some(match it.next().map(String::as_str) {
-                    Some("conversation") => RewindOption::Conversation,
-                    Some("both") => RewindOption::Both,
-                    _ => bail!("--fork-restore 只能是 conversation 或 both"),
-                })
-            }
-            "--fork-title" => {
-                fork_title = Some(it.next().context("--fork-title 需要标题")?.clone())
-            }
-            "--hidden" => hidden = true,
-            "--log" => crate::log::open(Path::new(it.next().context("--log 需要文件")?))?,
-            "--size" => size = parse_size(it.next().context("--size 需要 COLSxROWS")?)?,
-            other => bail!("new：不认识的参数 {other}；claude 的参数放在 -- 之后"),
-        }
+    let opts = crate::launch::LaunchOptions::parse_new(args)?;
+    if let Some(log) = &opts.log {
+        crate::log::open(log)?;
     }
     // The plugin must be there for the Session to be controllable (ADR-0003).
-    if !claude_args.iter().any(|a| a == "--plugin-dir") && !crate::plugin::enabled(roots) {
+    if !opts.extra_claude_args.iter().any(|a| a == "--plugin-dir") && !crate::plugin::enabled(roots)
+    {
         bail!("ccrpc 插件未启用：先运行 ccrpc plugin install");
     }
-    let fork = match fork {
+    let fork = match opts.fork.clone() {
         Some(origin) => Some(fork_job(
             roots,
             origin,
-            cwd.as_deref(),
-            fork_at,
-            fork_restore,
-            fork_title,
+            opts.cwd.as_deref(),
+            opts.fork_at.clone(),
+            opts.fork_restore,
+            opts.fork_title.clone(),
         )?),
-        None if fork_at.is_some() || fork_restore.is_some() || fork_title.is_some() => {
+        None if opts.fork_at.is_some()
+            || opts.fork_restore.is_some()
+            || opts.fork_title.is_some() =>
+        {
             bail!("--fork-at、--fork-restore、--fork-title 要和 --fork 一起用")
         }
         None => None,
     };
-    let mut claude_args = claude_args.to_vec();
+    let mut claude_args = opts.build_claude_args(&[])?;
     if let Some(f) = &fork {
         claude_args.extend([
             "--resume".to_string(),
@@ -234,13 +197,16 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
         ]);
     }
     let mut toh_args = Vec::new();
-    if let Some(d) = &cwd {
+    if let Some(d) = &opts.cwd {
         toh_args.extend(["--cwd".to_string(), d.clone()]);
     }
     // The PTY starts at the size Claude Code is laid out for; whoever shows the Pane then sets it
     // (a hidden one keeps it: nobody shows it on the Mac).
-    toh_args.extend(["--size".to_string(), format!("{}x{}", size.0, size.1)]);
-    if hidden {
+    toh_args.extend([
+        "--size".to_string(),
+        format!("{}x{}", opts.size.0, opts.size.1),
+    ]);
+    if opts.hidden {
         toh_args.extend(["--window".to_string(), "hidden".to_string()]);
     }
     toh_args.push("--".into());
@@ -270,6 +236,7 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
     e.made_pane = fork.is_none();
     e.fork = fork;
+    e.guardrails = guardrails::Guardrails::new(opts.max_turns, opts.max_budget_usd);
     run_engine(e)
 }
 

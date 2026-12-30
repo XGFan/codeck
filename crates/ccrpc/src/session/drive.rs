@@ -669,7 +669,10 @@ impl Engine {
         match (if_busy, &self.state) {
             (Some(rpc::IfBusy::Steer), State::Busy) => self.steer_input(input),
             (Some(rpc::IfBusy::Steer), State::Waiting { .. }) => err("not_idle", "有请求在等作答"),
-            _ => self.send_input(input, keep_draft),
+            _ => {
+                self.guardrails.check_before_prompt()?;
+                self.send_input(input, keep_draft)
+            }
         }
     }
 

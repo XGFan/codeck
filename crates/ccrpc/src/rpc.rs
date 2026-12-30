@@ -144,6 +144,13 @@ pub enum Command {
     SetEffort {
         level: String,
     },
+    /// Updates ccrpc-enforced execution guardrails (`max_turns`, `max_budget_usd`).
+    SetLimits {
+        /// `Some(Some(n))` sets limit, `Some(None)` clears limit, `None` leaves unchanged.
+        max_turns: Option<Option<u64>>,
+        /// `Some(Some(v))` sets limit, `Some(None)` clears limit, `None` leaves unchanged.
+        max_budget_usd: Option<Option<f64>>,
+    },
     Compact {
         instructions: Option<String>,
     },
@@ -744,6 +751,36 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
             }
             Ok(Command::SetEffort { level })
         }
+        "set_limits" => {
+            let max_turns = match obj.get("max_turns") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::Number(n)) => {
+                    let v = n
+                        .as_u64()
+                        .filter(|&v| v > 0)
+                        .ok_or("set_limits 的 max_turns 必须是正整数")?;
+                    Some(Some(v))
+                }
+                Some(_) => return Err("set_limits 的 max_turns 必须是正整数或 null".into()),
+            };
+            let max_budget_usd = match obj.get("max_budget_usd") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(Value::Number(n)) => {
+                    let v = n
+                        .as_f64()
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .ok_or("set_limits 的 max_budget_usd 必须是非负有限数字")?;
+                    Some(Some(v))
+                }
+                Some(_) => return Err("set_limits 的 max_budget_usd 必须是非负数字或 null".into()),
+            };
+            Ok(Command::SetLimits {
+                max_turns,
+                max_budget_usd,
+            })
+        }
         "compact" => Ok(Command::Compact {
             instructions: opt_text(obj, kind, "instructions")?,
         }),
@@ -849,6 +886,7 @@ pub fn command_name(c: &Command) -> &'static str {
         Command::Rename { .. } => "rename",
         Command::SetModel { .. } => "set_model",
         Command::SetEffort { .. } => "set_effort",
+        Command::SetLimits { .. } => "set_limits",
         Command::Compact { .. } => "compact",
         Command::Clear => "clear",
         Command::SendKeys { .. } => "send_keys",
@@ -1594,6 +1632,7 @@ mod tests {
             "rename",
             "set_model",
             "set_effort",
+            "set_limits",
             "compact",
             "clear",
             "send_keys",

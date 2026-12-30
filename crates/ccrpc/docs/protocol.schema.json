@@ -883,6 +883,9 @@
           "$ref": "#/$defs/commands/set_effort"
         },
         {
+          "$ref": "#/$defs/commands/set_limits"
+        },
+        {
           "$ref": "#/$defs/commands/compact"
         },
         {
@@ -1364,6 +1367,39 @@
         "required": [
           "type",
           "level"
+        ],
+        "additionalProperties": false
+      },
+      "set_limits": {
+        "title": "set_limits",
+        "description": "更新 ccrpc 护栏上限（max_turns、max_budget_usd）；省略字段保持不变，null 清除上限。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "set_limits"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "max_turns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "最大完成轮次数；null 表示不限制。"
+          },
+          "max_budget_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "累计估算费用上限（美元）；null 表示不限制。"
+          }
+        },
+        "required": [
+          "type"
         ],
         "additionalProperties": false
       },
@@ -1957,6 +1993,39 @@
         "type": "object",
         "properties": {},
         "required": []
+      },
+      "set_limits": {
+        "title": "set_limits",
+        "description": "当前护栏配置与累计用量。",
+        "type": "object",
+        "properties": {
+          "max_turns": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_budget_usd": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "turns_completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_cost_usd": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "max_turns",
+          "max_budget_usd",
+          "turns_completed",
+          "total_cost_usd"
+        ]
       },
       "compact": {
         "title": "compact",
@@ -2951,6 +3020,16 @@
               "null"
             ],
             "description": "按价格表估算的美元，有模型没有价格时为 null。"
+          },
+          "stop_reason": {
+            "enum": [
+              "end_turn",
+              "max_turns",
+              "max_budget_usd",
+              "aborted",
+              "error"
+            ],
+            "description": "本轮结束原因（ADR-0004）；旧版录音没有此字段。"
           },
           "background_tasks": {
             "type": "array",

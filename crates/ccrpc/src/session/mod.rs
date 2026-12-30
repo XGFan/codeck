@@ -34,6 +34,7 @@ mod btw;
 mod code_calls;
 mod drive;
 mod fork;
+pub(crate) mod guardrails;
 mod model;
 mod pending_texts;
 mod reported;
@@ -325,6 +326,8 @@ pub struct Engine {
     recorded_read_at: Option<Instant>,
     /// Turns: opened and ended by the plugin's hooks, with what each did.
     turns: TurnTracker,
+    /// Turn & budget guardrails (`--max-turns`, `--max-budget-usd`, ADR-0004).
+    pub(super) guardrails: guardrails::Guardrails,
     library: Library,
     analyzer: Option<Analyzer>,
     /// The analysis in flight: dialog signature and where its result arrives.
@@ -426,6 +429,7 @@ fn serves_in_wait(c: &Command) -> bool {
             | Command::GetTasks
             | Command::GetToolResult { .. }
             | Command::GetImage { .. }
+            | Command::SetLimits { .. }
     )
 }
 
@@ -512,6 +516,7 @@ impl Engine {
             recorded_asks: Vec::new(),
             recorded_read_at: None,
             turns: TurnTracker::new(),
+            guardrails: guardrails::Guardrails::default(),
             library: Library::load(layout::library_dir()),
             analyzer: Analyzer::from_env(),
             analysis: None,
@@ -1602,6 +1607,13 @@ impl Engine {
             Command::Rename { title } => self.rename(title),
             Command::SetModel { model } => self.slash(&format!("model {model}")),
             Command::SetEffort { level } => self.slash(&format!("effort {level}")),
+            Command::SetLimits {
+                max_turns,
+                max_budget_usd,
+            } => {
+                self.guardrails.update(*max_turns, *max_budget_usd);
+                Ok(self.guardrails.to_json())
+            }
             Command::Compact { instructions } => self.compact(instructions.as_deref()),
             Command::Clear => self.slash("clear"),
             Command::SendKeys { keys } => self.send_keys(keys),

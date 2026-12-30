@@ -438,6 +438,15 @@ impl TurnTracker {
         self.active
     }
 
+    /// Estimated USD cost accrued so far in the currently active turn.
+    pub(super) fn current_cost(&self) -> f64 {
+        if self.active {
+            self.stats.cost.unwrap_or(0.0)
+        } else {
+            0.0
+        }
+    }
+
     /// A turn already running at connect: its Stop (whatever its prompt id) ends it.
     pub(super) fn adopt_running(&mut self) {
         // Its Stop was already read in the first look: it ends as any stopped turn.
@@ -944,6 +953,16 @@ impl Engine {
                 if main {
                     self.note_main_usage(model.as_deref(), effort.as_deref(), &usage);
                 }
+                if self.turns.active()
+                    && !self.guardrails.mid_turn_budget_tripped()
+                    && self.guardrails.budget_exceeded(self.turns.current_cost())
+                {
+                    crate::clog!(
+                        "guardrail: max_budget_usd reached mid-turn, sending Esc to abort"
+                    );
+                    self.guardrails.note_mid_turn_budget_trip();
+                    let _ = self.conn.input(key::ESC);
+                }
             }
             TxEvent::UserPrompt { uuid, text, images } => {
                 // A person's prompt after a rewind (a resend of the same one forks no Branch):
@@ -988,6 +1007,12 @@ impl Engine {
                         json!(restored.as_deref().and_then(|t| self.marks.prompt_uuid(t)));
                     v["restored_text"] = json!(restored);
                     v["background_tasks"] = json!(self.running_tasks());
+                    let stop_reason = self.guardrails.on_turn_end(
+                        v["aborted"] == true,
+                        !v["error"].is_null(),
+                        v["api_cost"].as_f64(),
+                    );
+                    v["stop_reason"] = json!(stop_reason.as_str());
                     self.settle_armed = true;
                     self.emit(v)
                 }
