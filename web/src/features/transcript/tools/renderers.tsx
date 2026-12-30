@@ -514,19 +514,15 @@ export function SendMessageView({ nodeId, call, startMs }: RenderProps) {
   const message = str(input.message) || str(input.content);
   const summary = str(input.summary) || message.split("\n", 1)[0]!;
   const res = parseJson<SendResult>(call.result?.extraJson) ?? parseJson<SendResult>(call.result?.text);
-  const runs = t ? [...t.runs.values()] : [];
+  const runs = t ? [...t.runs().values()] : [];
   const run = runs.find((r) => r.agentId === to) ?? runs.find((r) => r.teammate && r.name === to);
   const agent = !!run && !run.teammate;
   const session = !run && (to.startsWith("uds:") || input.recipient_kind === "session");
   const color = run?.color ?? res?.routing?.targetColor ?? null;
   const verb = agent ? "续接 Subagent" : session ? "发消息给会话" : "发消息给";
-  const target = agent
-    ? (run.description ?? run.agentType ?? to)
-    : session
-      ? (t?.peerNames.get(to) ?? "另一个会话")
-      : to;
+  const target = agent ? (run.description ?? run.agentType ?? to) : session ? (t?.peerName(to) ?? "另一个会话") : to;
   const failed = isErr(call) || res?.success === false;
-  const card = agent && run.toolUseId ? t?.toolNode.get(run.toolUseId) : undefined;
+  const card = agent && run.toolUseId ? t?.toolNode(run.toolUseId) : undefined;
   return (
     <Shell
       nodeId={nodeId}

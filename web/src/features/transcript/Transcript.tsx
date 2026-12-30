@@ -19,7 +19,13 @@ import { MAIN_SCOPE, parseWorkerPanelId, useUi, workerPanelId } from "@/state/ui
 import { useOwnWorkers, useReadTaskEnds } from "@/features/haa";
 import { useFollowBottom, usePublishTurns, useRows, useScrollRequestConsumer } from "./listHooks";
 import { isContinuation, RowView } from "./nodes";
-import { scrollToNode, TranscriptContext, type TranscriptCtx } from "./nodes/scroll";
+import {
+  PromptActionsContext,
+  type PromptActionsCtx,
+  scrollToNode,
+  TranscriptContext,
+  type TranscriptCtx,
+} from "./nodes/scroll";
 import { turnAt } from "./util";
 import { peerNames } from "./teammate";
 import { ColumnBox } from "./ColumnBox";
@@ -194,8 +200,10 @@ export function TranscriptList({
   const isMain = scope.kind === "main" && !inPanel;
   const transcript = useShownTranscript(fetched, isMain);
   const sessionId = transcript.sessionId;
-  const panelStack = useUi((s) => s.panelStack);
+  const topPanel = useUi((s) => s.panelStack[s.panelStack.length - 1] ?? null);
   const setPanelStack = useUi((s) => s.setPanelStack);
+  const activeWorkerId = parseWorkerPanelId(topPanel);
+  const activeAgentId = activeWorkerId ? null : topPanel;
   const active = useSessionRunning(isMain ? sessionId : null);
   const haaLive = useOwnWorkers(isMain ? sessionId : null);
   useReadTaskEnds(isMain ? sessionId : null);
@@ -216,25 +224,30 @@ export function TranscriptList({
   const promptIds = useMemo(() => new Set(rows.flatMap((r) => (r.kind === "prompt" ? [r.node.id] : []))), [rows]);
 
   const names = useMemo(() => peerNames(transcript.nodes), [transcript.nodes]);
+  const runsMap = useMemo(() => {
+    const m = new Map<string, SubagentRun>();
+    for (const r of extraRuns ?? []) m.set(r.agentId, r);
+    for (const r of transcript.subagents) m.set(r.agentId, r);
+    return m;
+  }, [extraRuns, transcript.subagents]);
   // Always the latest, without a new context (which draws every row again) each time the transcript grows.
+  const runsRef = useRef<ReadonlyMap<string, SubagentRun>>(runsMap);
+  runsRef.current = runsMap;
+  const toolNodeRef = useRef<ReadonlyMap<string, string>>(grouping.toolNode);
+  toolNodeRef.current = grouping.toolNode;
+  const peerNamesRef = useRef<ReadonlyMap<string, string>>(names);
+  peerNamesRef.current = names;
   const turnOf = useRef<TranscriptCtx["turnOf"]>(null!);
   turnOf.current = (nodeId) => turnAt(transcript.nodes, promptIds, nodeId);
-  const ctx = useMemo<TranscriptCtx>(() => {
-    const runs = new Map<string, SubagentRun>();
-    for (const r of extraRuns ?? []) runs.set(r.agentId, r);
-    for (const r of transcript.subagents) runs.set(r.agentId, r);
-    const topPanel = panelStack[panelStack.length - 1] ?? null;
-    const activeWorkerId = parseWorkerPanelId(topPanel);
-    return {
+  const ctx = useMemo<TranscriptCtx>(
+    () => ({
       sessionId,
       scope,
-      runs,
-      toolNode: grouping.toolNode,
-      activeAgentId: activeWorkerId ? null : topPanel,
+      runs: () => runsRef.current,
+      toolNode: (toolUseId) => toolNodeRef.current.get(toolUseId),
+      activeAgentId,
       activeWorkerId,
-      rewindable,
-      forkable,
-      peerNames: names,
+      peerName: (address) => peerNamesRef.current.get(address),
       turnOf: (nodeId) => turnOf.current(nodeId),
       openAgent: (agentId) => {
         const stack = useUi.getState().panelStack;
@@ -245,19 +258,10 @@ export function TranscriptList({
         }
       },
       openWorker: (workerSessionId) => setPanelStack([workerPanelId(workerSessionId)]),
-    };
-  }, [
-    sessionId,
-    scope,
-    extraRuns,
-    transcript.subagents,
-    grouping.toolNode,
-    panelStack,
-    setPanelStack,
-    rewindable,
-    forkable,
-    names,
-  ]);
+    }),
+    [sessionId, scope, activeAgentId, activeWorkerId, setPanelStack],
+  );
+  const promptActions = useMemo<PromptActionsCtx>(() => ({ rewindable, forkable }), [rewindable, forkable]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
@@ -292,85 +296,87 @@ export function TranscriptList({
 
   return (
     <TranscriptContext.Provider value={ctx}>
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <div
-          ref={scrollRef}
-          onScroll={onScroll}
-          onWheel={unlockTurn}
-          onPointerDown={unlockTurn}
-          onTouchStart={unlockTurn}
-          onKeyDown={onKeyDown}
-          data-testid={testId}
-          data-scope={inPanel && scope.kind === "main" ? undefined : scope.kind === "main" ? "main" : scope.agentId}
-          className="no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 select-text"
-        >
-          <div className="relative mx-auto max-w-(--conv-w)" style={{ height: total + 40 }}>
-            {virtualizer.getVirtualItems().map((v) => {
-              const row = rows[v.index]!;
-              // Rewound (conversation restored, no prompt since): dimmed under a divider, until the next prompt.
-              const dimFrom = rewind?.dimFrom ?? null;
-              const rewound = dimFrom != null && v.index >= dimFrom && row.key !== SENT_PROMPT_NODE;
-              return (
-                <div
-                  key={v.key}
-                  ref={virtualizer.measureElement}
-                  data-index={v.index}
-                  data-row={row.kind}
-                  data-rewound={rewound || undefined}
-                  className={cn(
-                    // A preview open in the row (an image marker's, which may hang below it) over the rows after it.
-                    "absolute top-0 left-0 w-full has-[[role=tooltip]]:z-10",
-                    v.index === 0 ? "" : isContinuation(row) ? "pt-2" : "pt-[18px]",
-                    rewound && v.index > dimFrom && "opacity-[.38]",
-                  )}
-                  style={{ transform: `translateY(${v.start + 20}px)` }}
-                >
-                  {v.index === dimFrom ? (
-                    <>
-                      <RewoundDivider label={rewind!.label} />
-                      <div className="opacity-[.38]">
-                        <RowView row={row} />
-                      </div>
-                    </>
-                  ) : (
-                    <RowView row={row} />
-                  )}
-                </div>
-              );
-            })}
+      <PromptActionsContext.Provider value={promptActions}>
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <div
+            ref={scrollRef}
+            onScroll={onScroll}
+            onWheel={unlockTurn}
+            onPointerDown={unlockTurn}
+            onTouchStart={unlockTurn}
+            onKeyDown={onKeyDown}
+            data-testid={testId}
+            data-scope={inPanel && scope.kind === "main" ? undefined : scope.kind === "main" ? "main" : scope.agentId}
+            className="no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 select-text"
+          >
+            <div className="relative mx-auto max-w-(--conv-w)" style={{ height: total + 40 }}>
+              {virtualizer.getVirtualItems().map((v) => {
+                const row = rows[v.index]!;
+                // Rewound (conversation restored, no prompt since): dimmed under a divider, until the next prompt.
+                const dimFrom = rewind?.dimFrom ?? null;
+                const rewound = dimFrom != null && v.index >= dimFrom && row.key !== SENT_PROMPT_NODE;
+                return (
+                  <div
+                    key={v.key}
+                    ref={virtualizer.measureElement}
+                    data-index={v.index}
+                    data-row={row.kind}
+                    data-rewound={rewound || undefined}
+                    className={cn(
+                      // A preview open in the row (an image marker's, which may hang below it) over the rows after it.
+                      "absolute top-0 left-0 w-full has-[[role=tooltip]]:z-10",
+                      v.index === 0 ? "" : isContinuation(row) ? "pt-2" : "pt-[18px]",
+                      rewound && v.index > dimFrom && "opacity-[.38]",
+                    )}
+                    style={{ transform: `translateY(${v.start + 20}px)` }}
+                  >
+                    {v.index === dimFrom ? (
+                      <>
+                        <RewoundDivider label={rewind!.label} />
+                        <div className="opacity-[.38]">
+                          <RowView row={row} />
+                        </div>
+                      </>
+                    ) : (
+                      <RowView row={row} />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {follow && !inPanel && (
+              // Room at the end for the floating input area (its height, kept in `--connect-h` by the panel), and the
+              // open Session's connection line: neither belongs to a Worker conversation followed in the right panel.
+              <div
+                ref={tailRef}
+                className="mx-auto -mt-5 max-w-(--conv-w)"
+                style={{ paddingBottom: "calc(var(--connect-h, 0px) + 20px)" }}
+              >
+                <ConnectTail promptIds={promptIds} />
+              </div>
+            )}
           </div>
-          {follow && !inPanel && (
-            // Room at the end for the floating input area (its height, kept in `--connect-h` by the panel), and the
-            // open Session's connection line: neither belongs to a Worker conversation followed in the right panel.
+          <OverlayScrollbar scrollRef={scrollRef} onUserScroll={unlockTurn} testId={testId && `${testId}-scrollbar`} />
+          {isMain && <ColumnBox />}
+          {unread && (
+            // Centered by flex, not translate(-50%): an odd width would put the text on a half pixel, which blurs it.
             <div
-              ref={tailRef}
-              className="mx-auto -mt-5 max-w-(--conv-w)"
-              style={{ paddingBottom: "calc(var(--connect-h, 0px) + 20px)" }}
+              style={{ bottom: "calc(var(--connect-h, 0px) + 16px)" }}
+              className="pointer-events-none absolute inset-x-0 z-10 flex justify-center"
             >
-              <ConnectTail promptIds={promptIds} />
+              <button
+                type="button"
+                data-testid="new-messages"
+                onClick={jumpToBottom}
+                className="pointer-events-auto flex items-center gap-1 rounded-full bg-accent px-3 py-1 text-[12px] text-white shadow-lg"
+              >
+                有新消息
+                <ArrowDown size={12} strokeWidth={2} />
+              </button>
             </div>
           )}
         </div>
-        <OverlayScrollbar scrollRef={scrollRef} onUserScroll={unlockTurn} testId={testId && `${testId}-scrollbar`} />
-        {isMain && <ColumnBox />}
-        {unread && (
-          // Centered by flex, not translate(-50%): an odd width would put the text on a half pixel, which blurs it.
-          <div
-            style={{ bottom: "calc(var(--connect-h, 0px) + 16px)" }}
-            className="pointer-events-none absolute inset-x-0 z-10 flex justify-center"
-          >
-            <button
-              type="button"
-              data-testid="new-messages"
-              onClick={jumpToBottom}
-              className="pointer-events-auto flex items-center gap-1 rounded-full bg-accent px-3 py-1 text-[12px] text-white shadow-lg"
-            >
-              有新消息
-              <ArrowDown size={12} strokeWidth={2} />
-            </button>
-          </div>
-        )}
-      </div>
+      </PromptActionsContext.Provider>
     </TranscriptContext.Provider>
   );
 }

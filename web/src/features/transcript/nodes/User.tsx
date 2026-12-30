@@ -16,13 +16,14 @@ import { type TeammateItem, previewOf, teammateItems, teammateParts } from "../t
 import { clock, commandLine, prettyJson } from "../util";
 import { TaskPromptCard } from "./Agents";
 import { Anchor } from "./Anchor";
-import { scrollToNode, useTranscriptCtx } from "./scroll";
+import { scrollToNode, usePromptActions, useTranscriptCtx } from "./scroll";
 
 type UserBody = Extract<Node["body"], { kind: "userPrompt" }>;
 
 /** Human / command prompt (turn start), with the branch switcher when it is a branch head. */
 export function UserPromptView({ node, body, branch }: { node: Node; body: UserBody; branch?: BranchPoint | null }) {
-  const { rewindable, forkable, sessionId } = useTranscriptCtx();
+  const { sessionId } = useTranscriptCtx();
+  const { rewindable, forkable } = usePromptActions();
   const o = body.origin;
   if (o.kind === "teammate") return <TeammateCard node={node} body={body} />;
   if (o.kind === "peer") return <PeerCard node={node} body={body} />;
@@ -174,7 +175,7 @@ function PromptText({ text, node, body }: { text: string; node: Node; body: User
 /** In a Subagent Run: a message its parent sent it (SendMessage), shown like the task prompt. */
 function CoordinatorCard({ node, body }: { node: Node; body: UserBody }) {
   const { scope, runs } = useTranscriptCtx();
-  const parent = scope.kind === "subagent" ? runs.get(scope.agentId)?.parentAgentId : null;
+  const parent = scope.kind === "subagent" ? runs().get(scope.agentId)?.parentAgentId : null;
   return (
     <TaskPromptCard node={node} text={body.text} title={parent ? "上级 Subagent 发来的消息" : "主对话发来的消息"} />
   );
@@ -196,14 +197,14 @@ export function NotificationRow({ node, body }: { node: Node; body: UserBody }) 
   const { runs, toolNode, scope } = useTranscriptCtx();
   const o = body.origin;
   if (o.kind !== "taskNotification") return null;
-  const run = [...runs.values()].find(
+  const run = [...runs().values()].find(
     (r) => (o.toolUseId && r.toolUseId === o.toolUseId) || (o.taskId && r.agentId === o.taskId),
   );
   // The launch is the run's Agent call; after a SendMessage resumed the agent, the notification names that call instead.
   const launch = run?.toolUseId ?? o.toolUseId;
-  const cardNode = launch ? toolNode.get(launch) : undefined;
+  const cardNode = launch ? toolNode(launch) : undefined;
   const resumedBy = o.toolUseId && o.toolUseId !== launch ? o.toolUseId : null;
-  const resumeNode = resumedBy ? toolNode.get(resumedBy) : undefined;
+  const resumeNode = resumedBy ? toolNode(resumedBy) : undefined;
   const failed = o.status === "failed" || o.status === "error";
   const n = describeNotice(o.summary, run ? (run.description ?? run.agentType ?? o.taskId) : null);
   return (

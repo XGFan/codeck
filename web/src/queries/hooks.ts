@@ -4,6 +4,7 @@ import type {
   FindRequest,
   ImageRequest,
   SearchRequest,
+  SessionDetail,
   SessionQuery,
   StatsRequest,
   ToolDetailRequest,
@@ -79,11 +80,12 @@ export function useSessionList() {
   return useSessions({ projectIds, sort: "lastActive", descending: true, timeRange: drill ? drillRange : null, drill });
 }
 
-export const useSession = (sessionId: string | null) =>
+export const useSession = <T = SessionDetail>(sessionId: string | null, select?: (data: SessionDetail) => T) =>
   useQuery({
     queryKey: queryKeys.session(sessionId ?? ""),
     queryFn: () => api.getSession(sessionId!),
     enabled: sessionId != null,
+    select,
   });
 
 export const useTurnStats = (sessionId: string, messageIds: string[]) =>
@@ -105,7 +107,7 @@ export async function loadTranscript(qc: QueryClient, req: TranscriptRequest): P
   return have && changes ? applyChanges(have, changes) : api.getTranscript(req);
 }
 
-export function useTranscript(req: TranscriptRequest | null) {
+export function useTranscript<T = Transcript>(req: TranscriptRequest | null, select?: (data: Transcript) => T) {
   const qc = useQueryClient();
   return useQuery({
     queryKey: req ? queryKeys.transcript(req) : ["transcript", null],
@@ -113,15 +115,16 @@ export function useTranscript(req: TranscriptRequest | null) {
     enabled: req != null,
     placeholderData: keepPreviousData,
     gcTime: TRANSCRIPT_GC_MS,
+    select,
   });
 }
 
 /** Transcript of the open session using the scope / branch / hidden state from the UI store. */
-export function useCurrentTranscript() {
+export function useCurrentTranscript<T = Transcript>(select?: (data: Transcript) => T) {
   const sessionId = useUi((s) => s.sessionId);
   const branchChoices = useUi((s) => s.branchChoices);
   const includeHidden = useUi((s) => s.showHidden);
-  return useTranscript(sessionId ? { sessionId, scope: MAIN_SCOPE, branchChoices, includeHidden } : null);
+  return useTranscript(sessionId ? { sessionId, scope: MAIN_SCOPE, branchChoices, includeHidden } : null, select);
 }
 
 export const useToolDetail = (req: ToolDetailRequest | null, enabled = true) =>

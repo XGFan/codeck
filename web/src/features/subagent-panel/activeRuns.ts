@@ -10,11 +10,14 @@ export interface ActiveRun {
   task: Task | null;
 }
 
+const EMPTY_TASK_MAP = new Map<string, Task>();
+const tasksCache = new WeakMap<readonly SubagentRun[], WeakMap<readonly Task[], Map<string, Task>>>();
+
 /**
  * The Runs' background tasks in ccrpc's list, each task to one Run: by the Run's id or call; a Teammate (listed under
  * a task id of its own) by its description, a running task to the latest Run first.
  */
-function tasksOf(runs: readonly SubagentRun[], tasks: readonly Task[]): Map<string, Task> {
+function computeTasksOf(runs: readonly SubagentRun[], tasks: readonly Task[]): Map<string, Task> {
   const agents = tasks.filter((t) => t.kind === "agent");
   const out = new Map<string, Task>();
   const used = new Set<Task>();
@@ -34,6 +37,22 @@ function tasksOf(runs: readonly SubagentRun[], tasks: readonly Task[]): Map<stri
       used.add(t);
     }
   }
+  return out;
+}
+
+/** Memoized `tasksOf` per `(runs, tasks)` reference pair so multiple mounted teammate cards share one scan. */
+export function tasksOf(runs: readonly SubagentRun[], tasks: readonly Task[]): Map<string, Task> {
+  if (tasks.length === 0 || runs.length === 0) return EMPTY_TASK_MAP;
+  let byTasks = tasksCache.get(runs);
+  if (byTasks) {
+    const hit = byTasks.get(tasks);
+    if (hit) return hit;
+  } else {
+    byTasks = new WeakMap();
+    tasksCache.set(runs, byTasks);
+  }
+  const out = computeTasksOf(runs, tasks);
+  byTasks.set(tasks, out);
   return out;
 }
 

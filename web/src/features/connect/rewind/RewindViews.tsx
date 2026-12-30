@@ -1,7 +1,7 @@
 // Rewind's parts outside the input area's cards: 「回退」 on the transcript's prompts, the marker over the rewound
 // part, and the 「选回退点」 notice.
 import { RotateCcw } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { Transcript } from "@/ipc/bindings";
 import { cn } from "@/lib/cn";
 import { isComposingKey, popupOpen } from "@/lib/hotkeys";
@@ -34,6 +34,22 @@ const liveConn = (s: Parameters<typeof connFor>[0], sessionId: string | null) =>
   return c && isLive(c) && c.ready ? c : null;
 };
 
+const EMPTY_PROMPTS: ReadonlySet<string> = new Set();
+
+function reuseSet(prev: ReadonlySet<string>, next: readonly string[]): ReadonlySet<string> {
+  if (prev.size === next.length) {
+    let same = true;
+    for (const id of next) {
+      if (!prev.has(id)) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return prev;
+  }
+  return next.length === 0 ? EMPTY_PROMPTS : new Set(next);
+}
+
 /**
  * Rewind and Fork in the main transcript (`transcript` null elsewhere): the Main Line prompts offering 「Fork」, and while
  * Connected those offering 「回退」 and the rewound part. Entering 「选回退点」 scrolls to the last prompt; the marker goes once its prompt is no
@@ -54,15 +70,22 @@ export function useRewindView(transcript: Transcript | null, rows: Row[]): Rewin
     () => (transcript ? mainLinePrompts(transcript.nodes, transcript.branchPoints) : null),
     [transcript],
   );
+  const prevRewindable = useRef<ReadonlySet<string>>(EMPTY_PROMPTS);
+  const prevForkable = useRef<ReadonlySet<string>>(EMPTY_PROMPTS);
   const view = useMemo<RewindView | null>(() => {
     if (!main) return null;
     const ids = connected ? rewindable(main.ids, rewound?.uuid ?? null) : [];
+    const forkIds = canFork ? main.ids.slice(1) : [];
     // Shown only on the Main Line itself: on another Branch, what follows the prompt is not what was rewound.
     const at =
       rewound && main.wholeMain ? rows.findIndex((r) => r.kind === "prompt" && r.node.id === rewound.uuid) : -1;
+    const nextRewindable = reuseSet(prevRewindable.current, ids);
+    const nextForkable = reuseSet(prevForkable.current, forkIds);
+    prevRewindable.current = nextRewindable;
+    prevForkable.current = nextForkable;
     return {
-      rewindable: new Set(ids),
-      forkable: new Set(canFork ? main.ids.slice(1) : []),
+      rewindable: nextRewindable,
+      forkable: nextForkable,
       dimFrom: at >= 0 ? at : null,
       label: rewound ? rewoundLabel(rewound.withCode) : "",
     };

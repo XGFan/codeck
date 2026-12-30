@@ -1,5 +1,7 @@
 import { ArrowDown, Check, Loader, Network, Unlink, Workflow, X } from "lucide-react";
-import type { Node, SubagentRun, ToolCall, WorkflowAgent, WorkflowRun } from "@/ipc/bindings";
+import { useCallback } from "react";
+import type { Node, SubagentRun, ToolCall, Transcript, WorkflowAgent, WorkflowRun } from "@/ipc/bindings";
+import type { Task } from "@/ipc/protocol/ccrpc";
 import { cn } from "@/lib/cn";
 import { formatTokens } from "@/lib/format";
 import { connFor, isLive, useConnect } from "@/features/connect/state/store";
@@ -32,24 +34,38 @@ export function RunStatus({ state }: { state: RunState | null }) {
   return <CardStatus tone={tone} label={STATE_LABEL[state]} testId="run-status" state={state} />;
 }
 
+const EMPTY_TASKS: readonly Task[] = [];
+
 /** Whether the Session is live (its process runs, or it was just written). */
 export function useSessionLive(sessionId: string | null): boolean {
-  return useSession(sessionId).data?.summary.live != null;
+  return useSession(sessionId, (d) => d.summary.live != null).data ?? false;
 }
 
 /** `runState` of a Run of `sessionId`, with what ccrpc says of it when Connected. */
 export function useRunState(sessionId: string | null, run: SubagentRun | undefined, call?: ToolCall): RunState | null {
   const live = useSessionLive(sessionId);
-  const { data } = useCurrentTranscript();
+  const base = run ? runState(run, call, live) : null;
+  const needLive = !!run?.teammate && base === "running";
   const own = useConnect((s) => {
+    if (!needLive) return null;
     const c = connFor(s, sessionId);
     return c && isLive(c) ? c.tasks : null;
   });
   // On the phone the app has the Connect.
-  const native = useNativeConnect((s) => s.c?.tasks ?? null);
+  const native = useNativeConnect((s) => (needLive ? (s.c?.tasks ?? null) : null));
+  const tasks = own ?? native ?? EMPTY_TASKS;
+  const selectState = useCallback(
+    (data: Transcript): RunState | null => {
+      if (!needLive || !run) return base;
+      const runs = data.sessionId === sessionId && data.scope.kind === "main" ? data.subagents : [run];
+      return liveRunState(base, run, runs, tasks);
+    },
+    [needLive, sessionId, run, base, tasks],
+  );
+  const { data } = useCurrentTranscript(selectState);
   if (!run) return null;
-  const runs = data?.sessionId === sessionId && data.scope.kind === "main" ? data.subagents : [run];
-  return liveRunState(runState(run, call, live), run, runs, own ?? native ?? []);
+  if (!needLive) return base;
+  return data !== undefined ? data : liveRunState(base, run, [run], tasks);
 }
 
 const runDuration = (r: SubagentRun) => (r.startedMs != null && r.endedMs != null ? r.endedMs - r.startedMs : null);

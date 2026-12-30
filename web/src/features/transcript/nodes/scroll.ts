@@ -64,10 +64,10 @@ export const anchorAttr = (nodeId: string, toolUseId?: string | null) => ({
 export interface TranscriptCtx {
   sessionId: string;
   scope: TranscriptScope;
-  /** Subagent Runs known for the session (main transcript + the panel transcript). */
-  runs: Map<string, SubagentRun>;
-  /** toolUseId → node id, for card ↔ notification links. */
-  toolNode: Map<string, string>;
+  /** Subagent Runs known for the session (main transcript + the panel transcript), read via ref. */
+  runs: () => ReadonlyMap<string, SubagentRun>;
+  /** toolUseId → node id, for card ↔ notification links, read via ref. */
+  toolNode: (toolUseId: string) => string | undefined;
   /** Opens a Subagent Run in the right panel (replaces the stack from main, pushes from inside the panel). */
   openAgent: (agentId: string) => void;
   /** Innermost Subagent Run shown in the panel (`null` when the panel is closed or showing a haa Worker). */
@@ -76,12 +76,8 @@ export interface TranscriptCtx {
   openWorker: (workerSessionId: string) => void;
   /** Worker Session id currently shown in the right panel (`null` otherwise). */
   activeWorkerId: string | null;
-  /** Prompts offering 「回退」 (the Main Line's in a Connected Session's main transcript). */
-  rewindable: ReadonlySet<string>;
-  /** Prompts offering 「Fork」 (the Main Line's but the first, in the main transcript). */
-  forkable: ReadonlySet<string>;
-  /** Another Session's socket → its name, from the messages it sent (for SendMessage to that Session). */
-  peerNames: ReadonlyMap<string, string>;
+  /** Another Session's socket → its name, from the messages it sent (for SendMessage to that Session), read via ref. */
+  peerName: (address: string) => string | undefined;
   /** The turn a node belongs to: when its prompt was sent, and its messages. */
   turnOf: (nodeId: string) => { startMs: number | null; messageIds: string[] };
 }
@@ -92,6 +88,25 @@ export function useTranscriptCtx(): TranscriptCtx {
   const c = useContext(TranscriptContext);
   if (!c) throw new Error("TranscriptContext missing");
   return c;
+}
+
+/** Prompt-only actions (「回退」 / 「Fork」), isolated so new prompts do not invalidate `TranscriptContext`. */
+export interface PromptActionsCtx {
+  /** Prompts offering 「回退」 (the Main Line's in a Connected Session's main transcript). */
+  rewindable: ReadonlySet<string>;
+  /** Prompts offering 「Fork」 (the Main Line's but the first, in the main transcript). */
+  forkable: ReadonlySet<string>;
+}
+
+const NO_PROMPT_ACTIONS: ReadonlySet<string> = new Set();
+
+export const PromptActionsContext = createContext<PromptActionsCtx>({
+  rewindable: NO_PROMPT_ACTIONS,
+  forkable: NO_PROMPT_ACTIONS,
+});
+
+export function usePromptActions(): PromptActionsCtx {
+  return useContext(PromptActionsContext);
 }
 
 const bottomListeners = new Set<() => void>();

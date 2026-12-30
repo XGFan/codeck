@@ -1,12 +1,22 @@
 // The hooks behind `TranscriptList`: rows, turn publishing (outline / j-k), staying at the bottom, scroll requests.
 import type { Virtualizer } from "@tanstack/react-virtual";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { HaaTask, SubagentRun, Transcript, TranscriptScope } from "@/ipc/bindings";
+import type { HaaTask, InheritedRange, SubagentRun, Transcript, TranscriptScope } from "@/ipc/bindings";
 import type { HaaWorker } from "@/ipc/protocol/haa";
 import { useUi } from "@/state/ui";
 import { foldTurns } from "./fold";
-import { anchorKey, buildRows, type Grouping, type GroupingInput, type Row, rowIndexOf } from "./grouping";
-import { haaCards, insertHaaTasks } from "./haaTasks";
+import {
+  anchorKey,
+  buildRows,
+  type GroupItem,
+  type Grouping,
+  type GroupingInput,
+  type ParallelCard,
+  type RoleInfo,
+  type Row,
+  rowIndexOf,
+} from "./grouping";
+import { type HaaCard, haaCards, insertHaaTasks } from "./haaTasks";
 import { INHERITED_KEY, isFoldKey } from "./keys";
 import { clearScroll, onScrollToBottom, type PendingScroll, usePendingScroll } from "./nodes/scroll";
 import { resetReading, setCurrentTurn, setTurns, useReading } from "./reading";
@@ -39,6 +49,205 @@ function useLastTurnRunning(nodes: Transcript["nodes"], running: boolean | undef
     setSeen({ running, before });
   }
   return running === true && (before === undefined || last !== before);
+}
+
+function sameArray<T>(a: readonly T[] | undefined, b: readonly T[] | undefined, eq: (x: T, y: T) => boolean): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!eq(a[i]!, b[i]!)) return false;
+  return true;
+}
+
+const sameRef = <T>(a: T, b: T) => a === b;
+
+function sameRole(a: RoleInfo | null, b: RoleInfo | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.node === b.node && a.branch === b.branch && sameArray(a.retries, b.retries, sameRef);
+}
+
+function sameAnswer(a?: { text: string; timeMs: number | null }, b?: { text: string; timeMs: number | null }): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.text === b.text && a.timeMs === b.timeMs;
+}
+
+function sameGroupItem(a: GroupItem, b: GroupItem): boolean {
+  if (a === b) return true;
+  if (a.type !== b.type || a.node !== b.node) return false;
+  if (a.type === "call") return b.type === "call" && a.call === b.call;
+  return b.type === "thinking" && a.text === b.text && a.blockIndex === b.blockIndex;
+}
+
+function sameCounts(a: Array<[string, number]>, b: Array<[string, number]>): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i]![0] !== b[i]![0] || a[i]![1] !== b[i]![1]) return false;
+  return true;
+}
+
+function sameHaaCard(a: HaaCard, b: HaaCard): boolean {
+  if (a === b) return true;
+  return (
+    a.toolUseId === b.toolUseId &&
+    a.worker === b.worker &&
+    a.title === b.title &&
+    a.task === b.task &&
+    a.status === b.status &&
+    a.model === b.model &&
+    a.backend === b.backend &&
+    a.sessionId === b.sessionId &&
+    a.durationMs === b.durationMs &&
+    a.result === b.result
+  );
+}
+
+function sameParallelCard(a: ParallelCard, b: ParallelCard): boolean {
+  if (a === b) return true;
+  if (a.node !== b.node || a.call !== b.call) return false;
+  if ("run" in a) return "run" in b && a.run === b.run;
+  return !("run" in b) && sameHaaCard(a.card, b.card);
+}
+
+function sameInheritedRange(a: InheritedRange | null, b: InheritedRange | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.originSessionId === b.originSessionId &&
+    a.originTitle === b.originTitle &&
+    a.lastInheritedId === b.lastInheritedId &&
+    a.count === b.count
+  );
+}
+
+function sameRow(a: Row, b: Row): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.key !== b.key || a.turn !== b.turn || a.fold !== b.fold) return false;
+  switch (a.kind) {
+    case "prompt":
+      return b.kind === "prompt" && a.node === b.node && a.body === b.body && a.branch === b.branch;
+    case "taskPrompt":
+      return b.kind === "taskPrompt" && a.node === b.node && a.text === b.text;
+    case "notification":
+      return b.kind === "notification" && a.node === b.node && a.body === b.body;
+    case "text":
+      return (
+        b.kind === "text" &&
+        a.node === b.node &&
+        a.text === b.text &&
+        sameRole(a.role, b.role) &&
+        sameAnswer(a.answer, b.answer) &&
+        a.layer === b.layer
+      );
+    case "thinking":
+      return b.kind === "thinking" && a.node === b.node && a.text === b.text && sameRole(a.role, b.role);
+    case "tool":
+      return b.kind === "tool" && a.node === b.node && a.call === b.call && sameRole(a.role, b.role);
+    case "group":
+      return (
+        b.kind === "group" &&
+        a.callCount === b.callCount &&
+        a.failedCount === b.failedCount &&
+        a.live === b.live &&
+        sameRole(a.role, b.role) &&
+        sameCounts(a.counts, b.counts) &&
+        sameArray(a.items, b.items, sameGroupItem)
+      );
+    case "subagent":
+      return (
+        b.kind === "subagent" && a.node === b.node && a.call === b.call && a.run === b.run && sameRole(a.role, b.role)
+      );
+    case "parallel":
+      return (
+        b.kind === "parallel" &&
+        a.node === b.node &&
+        sameRole(a.role, b.role) &&
+        sameArray(a.cards, b.cards, sameParallelCard)
+      );
+    case "workflow":
+      return (
+        b.kind === "workflow" && a.node === b.node && a.call === b.call && a.run === b.run && sameRole(a.role, b.role)
+      );
+    case "ask":
+      return (
+        b.kind === "ask" && a.node === b.node && a.call === b.call && a.code === b.code && sameRole(a.role, b.role)
+      );
+    case "unknownBlock":
+      return (
+        b.kind === "unknownBlock" &&
+        a.node === b.node &&
+        a.blockType === b.blockType &&
+        a.rawJson === b.rawJson &&
+        sameRole(a.role, b.role)
+      );
+    case "compact":
+      return b.kind === "compact" && a.boundary === b.boundary && a.summary === b.summary;
+    case "apiRetry":
+      return b.kind === "apiRetry" && a.recovered === b.recovered && sameArray(a.nodes, b.nodes, sameRef);
+    case "node":
+      return b.kind === "node" && a.node === b.node;
+    case "inheritedBanner":
+      return (
+        b.kind === "inheritedBanner" &&
+        a.count === b.count &&
+        a.expanded === b.expanded &&
+        a.lastTimestampMs === b.lastTimestampMs &&
+        sameInheritedRange(a.range, b.range)
+      );
+    case "inheritedDivider":
+      return b.kind === "inheritedDivider";
+    case "orphanHeader":
+      return b.kind === "orphanHeader" && a.count === b.count;
+    case "fold":
+      return (
+        b.kind === "fold" &&
+        a.open === b.open &&
+        a.ms === b.ms &&
+        a.texts === b.texts &&
+        a.calls === b.calls &&
+        a.subagents === b.subagents &&
+        a.haaTasks === b.haaTasks
+      );
+    case "orphan":
+      return b.kind === "orphan" && a.run === b.run;
+    case "finalResult":
+      return b.kind === "finalResult" && a.run === b.run && a.text === b.text;
+    case "haaTask":
+      return (
+        b.kind === "haaTask" &&
+        a.node === b.node &&
+        a.call === b.call &&
+        sameRole(a.role, b.role) &&
+        sameHaaCard(a.card, b.card)
+      );
+  }
+}
+
+/**
+ * Reuses `Row` objects from `prev` whose key and payload are unchanged in `next`, preserving object identity so
+ * `React.memo(RowView)` skips re-rendering completed turns on live appends.
+ */
+export function reconcileRows(prev: readonly Row[], next: Row[]): Row[] {
+  if (prev.length === 0) return next;
+  const byKey = new Map<string, Row>();
+  for (const r of prev) byKey.set(r.key, r);
+  let reused = 0;
+  let sameOrder = prev.length === next.length;
+  const out = new Array<Row>(next.length);
+  for (let i = 0; i < next.length; i++) {
+    const n = next[i]!;
+    const p = byKey.get(n.key);
+    if (p && sameRow(p, n)) {
+      out[i] = p;
+      reused++;
+      if (sameOrder && prev[i] !== p) sameOrder = false;
+    } else {
+      out[i] = n;
+      sameOrder = false;
+    }
+  }
+  if (sameOrder && reused === next.length) return prev as Row[];
+  return reused > 0 ? out : next;
 }
 
 /**
@@ -82,10 +291,13 @@ export function useRows(
   // `folds` is the trigger; the fold keys are read from the store when it changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const folded = useMemo(() => foldTurns(built, useUi.getState().expanded), [built, folds]);
-  const grouping = useMemo(
-    () => (haa?.loose.length ? insertHaaTasks(folded, transcript.nodes, haa.loose) : folded),
-    [folded, transcript.nodes, haa],
-  );
+  const prevRowsRef = useRef<Row[]>([]);
+  const grouping = useMemo(() => {
+    const next = haa?.loose.length ? insertHaaTasks(folded, transcript.nodes, haa.loose) : folded;
+    const rows = reconcileRows(prevRowsRef.current, next.rows);
+    prevRowsRef.current = rows;
+    return rows === next.rows ? next : { ...next, rows };
+  }, [folded, transcript.nodes, haa]);
   return { input, grouping, inheritedExpanded };
 }
 

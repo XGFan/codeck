@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SubagentRun, Transcript } from "@/ipc/bindings";
 import type { Task } from "@/ipc/protocol/ccrpc";
 import { asstNode, call, userNode } from "@/mocks/data/builders";
-import { activeRuns, liveRunState } from "./activeRuns";
+import { activeRuns, liveRunState, tasksOf } from "./activeRuns";
 
 const run = (agentId: string, o: Partial<SubagentRun> = {}): SubagentRun => ({
   agentId,
@@ -139,5 +139,31 @@ describe("liveRunState", () => {
     // Not connected, or working again.
     expect(liveRunState("running", mate, runs, [])).toBe("running");
     expect(liveRunState("running", mate, runs, [task("t-mate", { description: "补文档" })])).toBe("running");
+  });
+
+  it("memoizes tasksOf per (runs, tasks) pair across multiple teammate cards", () => {
+    const mate1 = run("mate-1", { teammate: true, description: "任务 1", status: "running", startedMs: 1 });
+    const mate2 = run("mate-2", { teammate: true, description: "任务 2", status: "running", startedMs: 2 });
+    const runs = [mate1, mate2];
+    const tasks = [
+      task("t-1", { description: "任务 1", idle: true }),
+      task("t-2", { description: "任务 2", idle: false }),
+    ];
+
+    const first = tasksOf(runs, tasks);
+    const second = tasksOf(runs, tasks);
+    expect(second).toBe(first);
+    expect(liveRunState("running", mate1, runs, tasks)).toBe("idle");
+    expect(liveRunState("running", mate2, runs, tasks)).toBe("running");
+
+    // Recomputes when either array reference changes.
+    const nextTasks = [
+      task("t-1", { description: "任务 1", idle: false }),
+      task("t-2", { description: "任务 2", idle: true }),
+    ];
+    const third = tasksOf(runs, nextTasks);
+    expect(third).not.toBe(first);
+    expect(liveRunState("running", mate1, runs, nextTasks)).toBe("running");
+    expect(liveRunState("running", mate2, runs, nextTasks)).toBe("idle");
   });
 });
