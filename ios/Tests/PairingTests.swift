@@ -1354,6 +1354,281 @@ final class PairingTests: XCTestCase {
     }
 
     @MainActor
+    func testHostModelPairAtAddressSerializesConcurrentPairCalls() async throws {
+        let suite = "PairingTests.serialAtAddress.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostStore(defaults: defaults, keychain: MemoryKeychain(), allowLoopback: false)
+        let stubSession = StubURLProtocol.makeSession()
+        StubURLProtocol.handler = { _ in (500, Data(), [:]) }
+
+        let model = HostModel(
+            store: store,
+            clientFactory: { host, _ in HostClient(host: host, session: stubSession) },
+            streamFactory: { host, _ in EventStream(host: host, session: stubSession) }
+        )
+        let address = HostAddress(host: "10.0.0.2", port: 38471)
+        let link = PairingLink(
+            hosts: ["10.0.0.2"],
+            port: 38471,
+            fingerprint: Self.validFP,
+            key: Self.validKey
+        )
+        let gate = AsyncGate()
+        let recorder = CallRecorder()
+        let deps = PairingDependencies(
+            checkHealth: { _, _, _ in
+                XCTFail("checkHealth should not be called when address is pre-resolved")
+                return HostHealth(product: "CoDeck", apiVersion: 2, version: nil)
+            },
+            checkToken: { _, _, _ in },
+            pair: { _, _, _, _ in
+                recorder.record("pair")
+                await gate.wait()
+                return ("dev1", "tok1")
+            },
+            save: { try store.save($0) }
+        )
+
+        let firstTask = Task { try await model.pair(with: link, at: address, dependencies: deps) }
+        for _ in 0..<50 where !model.isPairing {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(model.isPairing)
+
+        let secondResult = try await model.pair(with: link, at: address, dependencies: deps)
+        XCTAssertFalse(secondResult)
+        let thirdResult = try await model.pair(with: link, dependencies: deps)
+        XCTAssertFalse(thirdResult)
+
+        await gate.open()
+        let firstResult = try await firstTask.value
+        model.pause()
+        XCTAssertTrue(firstResult)
+        XCTAssertFalse(model.isPairing)
+        XCTAssertEqual(recorder.calls, ["pair"])
+    }
+
+    @MainActor
+    func testHostModelPairAtAddressIsRedeemingOnlyDuringPairExchange() async throws {
+        let suite = "PairingTests.redeemPhaseAtAddress.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostStore(defaults: defaults, keychain: MemoryKeychain(), allowLoopback: false)
+
+        let oldHost = PairedHost(
+            address: HostAddress(host: "10.0.0.1", port: 38471),
+            fingerprint: Self.validFP,
+            deviceId: "dev-old",
+            token: "tok-old"
+        )
+        try store.save(oldHost)
+
+        let stubSession = StubURLProtocol.makeSession()
+        StubURLProtocol.handler = { _ in (500, Data(), [:]) }
+
+        let model = HostModel(
+            store: store,
+            clientFactory: { host, _ in HostClient(host: host, session: stubSession) },
+            streamFactory: { host, _ in EventStream(host: host, session: stubSession) }
+        )
+        model.pause()
+
+        let address = HostAddress(host: "10.0.0.2", port: 38471)
+        let link = PairingLink(
+            hosts: ["10.0.0.2"],
+            port: 38471,
+            fingerprint: Self.validFP,
+            key: Self.validKey
+        )
+        let checkTokenGate = AsyncGate()
+        let pairGate = AsyncGate()
+        let recorder = CallRecorder()
+        let deps = PairingDependencies(
+            checkHealth: { _, _, _ in
+                XCTFail("checkHealth should not be called when address is pre-resolved")
+                return HostHealth(product: "CoDeck", apiVersion: 2, version: nil)
+            },
+            checkToken: { _, _, _ in
+                recorder.record("checkToken")
+                await checkTokenGate.wait()
+                throw HostError.removed
+            },
+            pair: { _, _, _, _ in
+                recorder.record("pair")
+                await pairGate.wait()
+                return ("dev-new", "tok-new")
+            },
+            save: { try store.save($0) }
+        )
+
+        let task = Task { try await model.pair(with: link, at: address, dependencies: deps) }
+        for _ in 0..<100 where !recorder.calls.contains("checkToken") {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Token check phase: pairing is active, redemption has NOT started yet.
+        XCTAssertTrue(model.isPairing)
+        XCTAssertFalse(model.isRedeeming)
+
+        await checkTokenGate.open()
+        for _ in 0..<100 where !recorder.calls.contains("pair") {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Redemption phase: `/v1/pair` is in flight.
+        XCTAssertTrue(model.isPairing)
+        XCTAssertTrue(model.isRedeeming)
+
+        await pairGate.open()
+        _ = try await task.value
+        model.pause()
+        XCTAssertFalse(model.isPairing)
+        XCTAssertFalse(model.isRedeeming)
+    }
+
+    @MainActor
+    func testHostModelPairAtAddressCancellationStopsBeforeUseAndKeychainDelete() async throws {
+        let suite = "PairingTests.cancelAtAddress.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recorder = CallRecorder()
+        let keychain = MemoryKeychain()
+        let store = HostStore(defaults: defaults, keychain: keychain, allowLoopback: false)
+
+        let oldHost = PairedHost(
+            address: HostAddress(host: "10.0.0.1", port: 38471),
+            fingerprint: Self.validFP,
+            deviceId: "dev-old",
+            token: "tok-old"
+        )
+        try store.save(oldHost)
+
+        let stubSession = StubURLProtocol.makeSession()
+        StubURLProtocol.handler = { _ in (500, Data(), [:]) }
+
+        let model = HostModel(
+            store: store,
+            clientFactory: { host, _ in
+                recorder.record("use:\(host.deviceId ?? "")")
+                return HostClient(host: host, session: stubSession)
+            },
+            streamFactory: { host, _ in EventStream(host: host, session: stubSession) }
+        )
+        model.pause()
+        keychain.onWrite = { account in recorder.record("kc:write:\(account)") }
+        keychain.onDelete = { account in recorder.record("kc:delete:\(account)") }
+
+        let address = HostAddress(host: "10.0.0.2", port: 38471)
+        let link = PairingLink(
+            hosts: ["10.0.0.2"],
+            port: 38471,
+            fingerprint: Self.otherFP,
+            key: Self.validKey
+        )
+        let deps = PairingDependencies(
+            checkHealth: { _, _, _ in
+                XCTFail("checkHealth should not be called when address is pre-resolved")
+                return HostHealth(product: "CoDeck", apiVersion: 2, version: nil)
+            },
+            checkToken: { _, _, _ in },
+            pair: { _, _, _, _ in
+                recorder.record("pair")
+                return ("dev-new", "tok-new")
+            },
+            save: { host in
+                try store.save(host)
+                recorder.record("save")
+                // Cancel after executePairing's last check so performPairing's pre-use cancellation check triggers.
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        )
+
+        let task = Task {
+            try await model.pair(with: link, at: address, dependencies: deps)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {}
+
+        XCTAssertFalse(model.isPairing)
+        XCTAssertFalse(model.isRedeeming)
+        XCTAssertEqual(model.host?.deviceId, "dev-old")
+        XCTAssertEqual(keychain.read(service: HostStore.keychainService, account: "dev-old"), "tok-old")
+        XCTAssertEqual(recorder.calls, [
+            "use:dev-old",
+            "pair",
+            "kc:write:dev-new",
+            "save",
+        ])
+    }
+
+    @MainActor
+    func testHostModelPairAtAddressDeletesOldKeychainItemOnlyAfterUseSwitchesConnection() async throws {
+        let suite = "PairingTests.keychainOrderAtAddress.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let recorder = CallRecorder()
+        let keychain = MemoryKeychain()
+        let store = HostStore(defaults: defaults, keychain: keychain, allowLoopback: false)
+
+        let oldHost = PairedHost(
+            address: HostAddress(host: "10.0.0.1", port: 38471),
+            fingerprint: Self.validFP,
+            deviceId: "dev-old",
+            token: "tok-old"
+        )
+        try store.save(oldHost)
+
+        let stubSession = StubURLProtocol.makeSession()
+        StubURLProtocol.handler = { _ in (500, Data(), [:]) }
+
+        let model = HostModel(
+            store: store,
+            clientFactory: { host, _ in
+                recorder.record("use:\(host.deviceId ?? "")")
+                if host.deviceId == "dev-new" {
+                    // During `use(paired)`, the old Keychain item must still exist (deleted only after switch).
+                    XCTAssertEqual(keychain.read(service: HostStore.keychainService, account: "dev-old"), "tok-old")
+                }
+                return HostClient(host: host, session: stubSession)
+            },
+            streamFactory: { host, _ in EventStream(host: host, session: stubSession) }
+        )
+        model.pause()
+        keychain.onWrite = { account in recorder.record("kc:write:\(account)") }
+        keychain.onDelete = { account in recorder.record("kc:delete:\(account)") }
+
+        let address = HostAddress(host: "10.0.0.2", port: 38471)
+        let link = PairingLink(
+            hosts: ["10.0.0.2"],
+            port: 38471,
+            fingerprint: Self.otherFP,
+            key: Self.validKey
+        )
+        let deps = PairingDependencies(
+            checkHealth: { _, _, _ in
+                XCTFail("checkHealth should not be called when address is pre-resolved")
+                return HostHealth(product: "CoDeck", apiVersion: 2, version: nil)
+            },
+            checkToken: { _, _, _ in },
+            pair: { _, _, _, _ in ("dev-new", "tok-new") },
+            save: { try store.save($0) }
+        )
+
+        let paired = try await model.pair(with: link, at: address, dependencies: deps)
+        model.pause()
+        XCTAssertTrue(paired)
+        XCTAssertNil(keychain.read(service: HostStore.keychainService, account: "dev-old"))
+        XCTAssertEqual(keychain.read(service: HostStore.keychainService, account: "dev-new"), "tok-new")
+        XCTAssertEqual(recorder.calls, [
+            "use:dev-old",
+            "kc:write:dev-new",
+            "use:dev-new",
+            "kc:delete:dev-old",
+        ])
+    }
+
+    @MainActor
     func testConnectStoreRewindAndAnswerRewindDropStaleWritesAfterReset() async throws {
         let store = ConnectStore()
         let hostA = PairedHost(address: HostAddress(host: "10.0.0.1", port: 38471), fingerprint: Self.validFP, deviceId: "dA", token: "tA")
