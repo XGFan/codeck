@@ -596,7 +596,7 @@ export function GenericView({ nodeId, call, startMs, ctx, summary }: RenderProps
       target="_blank"
       rel="noreferrer"
       data-testid="tool-link"
-      className="min-w-0 truncate font-mono text-[12px] text-accent hover:underline"
+      className="min-w-0 max-w-[50%] truncate font-mono text-[12px] text-accent hover:underline"
     >
       {url}
     </a>
@@ -609,18 +609,8 @@ export function GenericView({ nodeId, call, startMs, ctx, summary }: RenderProps
       failed={failed}
       icon={<Wrench {...ip} />}
       name={call.name}
-      summary={
-        url === summary ? (
-          link
-        ) : (
-          <>
-            {/* With a link both shrink (ellipsis), so a long summary (a path) never runs over the row's end. */}
-            <Mono className={link ? undefined : "flex-1"}>{summary}</Mono>
-            {link && <span className="shrink-0 text-secondary/70">·</span>}
-            {link}
-          </>
-        )
-      }
+      summary={url === summary ? null : <Mono className="flex-1">{summary}</Mono>}
+      action={link}
     >
       <Label>输入</Label>
       {loading ? (

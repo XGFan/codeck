@@ -230,8 +230,10 @@ test("工具输入里有网址时（如 Artifact 的 url）可点击打开，点
     calls.filter({ hasText: "project/canvas.json" }).filter({ hasNotText: "/private/" }),
   ];
   for (const call of [byUrl, byPath]) {
-    await expect(call.getByTestId("tool-link")).toHaveAttribute("href", "https://claude.ai/artifact/M0ckDesignCanvas");
-    await expect(call.getByTestId("tool-link")).toHaveAttribute("target", "_blank");
+    const link = call.getByTestId("tool-link");
+    await expect(link).toHaveAttribute("href", "https://claude.ai/artifact/M0ckDesignCanvas");
+    await expect(link).toHaveAttribute("target", "_blank");
+    expect(await link.evaluate((el) => el.closest("button"))).toBeNull();
   }
   // The new window's page is served from here: the test does not depend on the real site answering.
   await page.context().route("https://claude.ai/**", (route) => route.fulfill({ contentType: "text/html", body: "" }));
@@ -239,9 +241,26 @@ test("工具输入里有网址时（如 Artifact 的 url）可点击打开，点
   await byPath.getByTestId("tool-link").click();
   await (await popup).close();
   await expect(byPath.getByTestId("tool-body")).toHaveCount(0);
+
+  // Keyboard Tab and Enter operate the toggle button and the sibling link independently.
+  const toggle = byPath.getByRole("button").first();
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(byPath.getByTestId("tool-body")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(byPath.getByTestId("tool-body")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(byPath.getByTestId("tool-link")).toBeFocused();
+  const kbPopup = page.waitForEvent("popup");
+  await page.keyboard.press("Enter");
+  await (await kbPopup).close();
+  await expect(byPath.getByTestId("tool-body")).toHaveCount(0);
+
   // A long summary (an absolute path) shrinks with the link and stays inside its row, clear of the time.
   const long = calls.filter({ hasText: "/private/tmp/" });
-  const row = (await long.getByRole("button").first().boundingBox())!;
+  const row = (await long.boundingBox())!;
   for (const el of [long.locator("code").first(), long.getByTestId("tool-link")]) {
     const b = (await el.boundingBox())!;
     expect(b.width).toBeGreaterThan(20);

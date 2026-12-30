@@ -55,6 +55,7 @@ export function Shell({
   icon,
   name,
   summary,
+  action,
   status,
   failed,
   durationMs,
@@ -70,6 +71,8 @@ export function Shell({
   /** Label for a tool without a verb of its own (MCP tools and the like). */
   name?: string;
   summary: ReactNode;
+  /** Optional interactive sibling in the header row (e.g. an external link), kept outside the toggle button. */
+  action?: ReactNode;
   /** Replaces the default status (nothing when done, 失败, or what a call without a result does). */
   status?: ReactNode;
   failed: boolean;
@@ -95,46 +98,50 @@ export function Shell({
       data-failed={failed || undefined}
       className="flex w-full flex-col gap-1"
     >
-      <button
-        type="button"
-        aria-expanded={open}
-        // A link in the summary opens itself (the opener plugin takes `_blank` links) instead of toggling.
-        onClick={(e) => (e.target as Element).closest("a[href]") || toggle(key)}
-        className={cn(
-          "group/tool flex w-full items-center gap-2 rounded-md text-left",
-          quiet ? "min-h-[22px] text-[12px]" : "min-h-7 text-[13px]",
-          failed ? "text-error" : quiet ? "text-secondary/90 hover:text-text" : "text-secondary hover:text-text",
-        )}
-      >
-        <span className={cn("flex shrink-0 items-center", quiet ? "[&>svg]:size-[13px]" : "[&>svg]:size-[14px]")}>
-          {icon}
-        </span>
-        {!quiet && (
-          <span className={cn("shrink-0", failed ? "" : "text-text/90")}>{VERB[call.name] ?? name ?? call.name}</span>
-        )}
-        <span className="flex min-w-0 flex-1 items-center gap-2">{summary}</span>
-        {status ??
-          (result == null ? (
-            <span className="shrink-0 text-[12px] text-live-waiting">{pendingText}…</span>
-          ) : failed ? (
-            <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium">
-              <CircleX size={13} strokeWidth={1.8} />
-              失败
-            </span>
-          ) : null)}
-        {dur != null && <span className="shrink-0 text-[12px] text-secondary/80">{formatDuration(dur, "detail")}</span>}
-        {open ? (
-          <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
-        ) : (
-          <ChevronRight
-            size={12}
-            strokeWidth={2}
-            // Shown on hover; a finger has none, so always.
-            className="shrink-0 opacity-0 group-hover/tool:opacity-100 pointer-coarse:opacity-100"
-            aria-hidden
-          />
-        )}
-      </button>
+      <div className="group/tool flex w-full items-center gap-2">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => toggle(key)}
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-md text-left",
+            quiet ? "min-h-[22px] text-[12px]" : "min-h-7 text-[13px]",
+            failed ? "text-error" : quiet ? "text-secondary/90 hover:text-text" : "text-secondary hover:text-text",
+          )}
+        >
+          <span className={cn("flex shrink-0 items-center", quiet ? "[&>svg]:size-[13px]" : "[&>svg]:size-[14px]")}>
+            {icon}
+          </span>
+          {!quiet && (
+            <span className={cn("shrink-0", failed ? "" : "text-text/90")}>{VERB[call.name] ?? name ?? call.name}</span>
+          )}
+          <span className="flex min-w-0 flex-1 items-center gap-2">{summary}</span>
+          {status ??
+            (result == null ? (
+              <span className="shrink-0 text-[12px] text-live-waiting">{pendingText}…</span>
+            ) : failed ? (
+              <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium">
+                <CircleX size={13} strokeWidth={1.8} />
+                失败
+              </span>
+            ) : null)}
+          {dur != null && (
+            <span className="shrink-0 text-[12px] text-secondary/80">{formatDuration(dur, "detail")}</span>
+          )}
+          {open ? (
+            <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
+          ) : (
+            <ChevronRight
+              size={12}
+              strokeWidth={2}
+              // Shown on hover; a finger has none, so always.
+              className="shrink-0 opacity-0 group-hover/tool:opacity-100 pointer-coarse:opacity-100"
+              aria-hidden
+            />
+          )}
+        </button>
+        {action}
+      </div>
       {open && (
         <div
           data-testid="tool-body"
