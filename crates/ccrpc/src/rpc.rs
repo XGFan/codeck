@@ -1927,6 +1927,31 @@ mod tests {
                 "protocol.schema.json 缺少命令 {name}"
             );
         }
+        let cmd_one_of: Vec<&str> = schema["$defs"]["command"]["oneOf"]
+            .as_array()
+            .expect("缺少 command.oneOf")
+            .iter()
+            .filter_map(|v| v["$ref"].as_str())
+            .collect();
+        for key in commands.keys() {
+            let expected_ref = format!("#/$defs/commands/{key}");
+            assert!(
+                cmd_one_of.contains(&expected_ref.as_str()),
+                "protocol.schema.json command.oneOf 缺少 {expected_ref}"
+            );
+        }
+        let resp_one_of: Vec<&str> = schema["$defs"]["response_success"]["oneOf"]
+            .as_array()
+            .expect("缺少 response_success.oneOf")
+            .iter()
+            .filter_map(|v| v["properties"]["command"]["const"].as_str())
+            .collect();
+        for key in commands.keys() {
+            assert!(
+                resp_one_of.contains(&key.as_str()),
+                "protocol.schema.json response_success.oneOf 缺少 {key}"
+            );
+        }
     }
 
     /// Every event type the non-test sources emit is declared in the schema, and every declared
@@ -2034,5 +2059,18 @@ mod tests {
             stale.is_empty(),
             "protocol.schema.json 里的事件源码没有发出 {stale:?}"
         );
+        let ev_one_of: Vec<&str> = defs["event"]["oneOf"]
+            .as_array()
+            .expect("缺少 event.oneOf")
+            .iter()
+            .filter_map(|v| v["$ref"].as_str())
+            .collect();
+        for key in defs["events"].as_object().unwrap().keys() {
+            let expected_ref = format!("#/$defs/events/{key}");
+            assert!(
+                ev_one_of.contains(&expected_ref.as_str()),
+                "protocol.schema.json event.oneOf 缺少 {expected_ref}"
+            );
+        }
     }
 }

@@ -539,10 +539,10 @@ pub fn run_bridge(args: &[String]) -> Result<()> {
     let mut out = stdout.lock();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
-        if let Some(resp) = handle_rpc_line(&socket, &line) {
-            if writeln!(out, "{resp}").is_err() || out.flush().is_err() {
-                break;
-            }
+        if let Some(resp) = handle_rpc_line(&socket, &line)
+            && (writeln!(out, "{resp}").is_err() || out.flush().is_err())
+        {
+            break;
         }
     }
     Ok(())

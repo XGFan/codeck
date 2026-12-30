@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::launch::{LaunchOptions, parse_shared_flag};
 use crate::locate::Roots;
 use crate::rpc::{Decision, Input, Out};
-use crate::session::{Engine, TICK, guardrails};
+use crate::session::{Engine, State, TICK, TRUST_ADD_DIR_LAYOUT, TRUST_LAYOUT, guardrails};
 use crate::{hook, toh};
 
 /// Output format for `ccrpc run` / `ccrpc query`.
@@ -180,6 +180,29 @@ pub struct RunSummary {
     pub duration_ms: Option<u64>,
 }
 
+/// Determines whether a one-shot run succeeded based on its stop reason and error fields.
+pub(crate) fn is_run_ok(
+    stop_reason: &str,
+    error: Option<&str>,
+    structured_output_error: Option<&str>,
+) -> bool {
+    error.is_none()
+        && structured_output_error.is_none()
+        && matches!(stop_reason, "end_turn" | "max_turns")
+}
+
+/// Picks the `"allow"` option id from a startup trust `choice` event (falling back to `"1"`).
+fn trust_allow_option_id(ev: &Value) -> &str {
+    ev["options"]
+        .as_array()
+        .and_then(|opts| {
+            opts.iter()
+                .find(|o| o["meaning"].as_str() == Some("allow"))
+                .and_then(|o| o["id"].as_str())
+        })
+        .unwrap_or("1")
+}
+
 /// Formats the final run summary for `json` or `text` output modes.
 pub fn format_summary(fmt: OutputFormat, summary: &RunSummary) -> Option<String> {
     match fmt {
@@ -316,19 +339,58 @@ pub fn cmd_run(roots: &Roots, args: &[String]) -> Result<()> {
     let mut ready = false;
     let mut fatal_msg: Option<String> = None;
 
-    // 1. Wait for Session ready.
-    while !ready && !e.exited && fatal_msg.is_none() {
+    // 1. Settle, emit `ready`, and wait until the Session is actually idle with its input box ready.
+    e.settle();
+    if let Some(f) = e.fatal.take() {
+        if !opts.keep_pane && !e.exited {
+            let _ = e.exit(true, true);
+        }
+        bail!("{f}");
+    }
+    e.ready();
+
+    while !(ready && matches!(e.state, State::Idle) && e.input_ready())
+        && !e.exited
+        && !e.launch_failed
+        && fatal_msg.is_none()
+    {
         if deadline.is_some_and(|dl| Instant::now() >= dl) {
             fatal_msg = Some("等待 Claude Code 启动超时".into());
             break;
         }
         let seen = e.wake.seen();
         e.tick();
+        if let Some(f) = e.fatal.take() {
+            fatal_msg = Some(f);
+            break;
+        }
+        if e.launch_failed {
+            let err = e.fail_launch();
+            fatal_msg = Some(format!("{err:#}"));
+            break;
+        }
         while let Ok(ev) = rx.try_recv() {
             match ev["type"].as_str() {
                 Some("ready") => {
-                    session_id = ev["session_id"].as_str().map(str::to_string);
+                    if let Some(sid) = ev["session_id"].as_str() {
+                        session_id = Some(sid.to_string());
+                    }
                     ready = true;
+                }
+                Some("started") | Some("session_changed") => {
+                    if let Some(sid) = ev["session_id"].as_str() {
+                        session_id = Some(sid.to_string());
+                    }
+                }
+                Some("choice") if opts.auto_approve => {
+                    if matches!(
+                        ev["layout"].as_str(),
+                        Some(TRUST_LAYOUT | TRUST_ADD_DIR_LAYOUT)
+                    ) && let Some(req_id) = ev["request_id"].as_str()
+                    {
+                        let opt_id = trust_allow_option_id(&ev);
+                        let _ = e.answer_choice(req_id, opt_id);
+                    }
                 }
                 Some("start_failed") | Some("fatal") => {
                     fatal_msg = Some(ev["message"].as_str().unwrap_or("启动失败").to_string());
@@ -336,13 +398,17 @@ pub fn cmd_run(roots: &Roots, args: &[String]) -> Result<()> {
                 _ => {}
             }
         }
-        if !ready && !e.exited && fatal_msg.is_none() {
+        if !(ready && matches!(e.state, State::Idle) && e.input_ready())
+            && !e.exited
+            && !e.launch_failed
+            && fatal_msg.is_none()
+        {
             e.wake.wait(seen, TICK);
         }
     }
 
     if let Some(msg) = fatal_msg {
-        if !opts.keep_pane && !e.exited {
+        if !opts.keep_pane && !e.exited && !e.launch_failed {
             let _ = e.exit(true, true);
         }
         bail!("{msg}");
@@ -363,10 +429,10 @@ pub fn cmd_run(roots: &Roots, args: &[String]) -> Result<()> {
         bail!("发送提示词失败（{code}）：{msg}");
     }
 
-    // 3. Drive until `turn_end` (or exit / timeout).
+    // 3. Drive until `turn_end` (or exit / timeout / fatal).
     let mut turn_end: Option<Value> = None;
     let mut timed_out = false;
-    while turn_end.is_none() && !e.exited {
+    while turn_end.is_none() && !e.exited && fatal_msg.is_none() {
         if deadline.is_some_and(|dl| Instant::now() >= dl) {
             timed_out = true;
             let _ = e.abort();
@@ -374,11 +440,20 @@ pub fn cmd_run(roots: &Roots, args: &[String]) -> Result<()> {
         }
         let seen = e.wake.seen();
         e.tick();
+        if let Some(f) = e.fatal.take() {
+            fatal_msg = Some(f);
+            break;
+        }
         while let Ok(ev) = rx.try_recv() {
             match ev["type"].as_str() {
-                Some("permission") if opts.auto_approve => {
+                Some("permission_request") if opts.auto_approve => {
                     if let Some(req_id) = ev["request_id"].as_str() {
                         let _ = e.answer_permission(req_id, &Decision::Allow, None, None, None);
+                    }
+                }
+                Some("started") | Some("session_changed") => {
+                    if let Some(sid) = ev["session_id"].as_str() {
+                        session_id = Some(sid.to_string());
                     }
                 }
                 Some("turn_end") => {
@@ -444,9 +519,11 @@ pub fn cmd_run(roots: &Roots, args: &[String]) -> Result<()> {
         )
     };
 
-    let ok = error.is_none()
-        && structured_output_error.is_none()
-        && matches!(stop_reason.as_str(), "end_turn" | "aborted");
+    let ok = is_run_ok(
+        &stop_reason,
+        error.as_deref(),
+        structured_output_error.as_deref(),
+    );
 
     let summary = RunSummary {
         kind: "result",
@@ -549,5 +626,35 @@ mod tests {
         assert!(format_summary(OutputFormat::StreamJson, &summary).is_none());
         let txt = format_summary(OutputFormat::Text, &summary).unwrap();
         assert!(txt.contains("\"answer\": 42"));
+    }
+
+    #[test]
+    fn run_ok_logic_covers_stop_reasons_and_errors() {
+        assert!(is_run_ok("end_turn", None, None));
+        assert!(is_run_ok("max_turns", None, None));
+        assert!(!is_run_ok("max_budget_usd", None, None));
+        assert!(!is_run_ok("aborted", None, None));
+        assert!(!is_run_ok("error", None, None));
+        assert!(!is_run_ok("timeout", None, None));
+        assert!(!is_run_ok("end_turn", Some("boom"), None));
+        assert!(!is_run_ok("max_turns", None, Some("schema mismatch")));
+    }
+
+    #[test]
+    fn trust_allow_option_id_picks_allow_or_defaults_to_1() {
+        let ev = json!({
+            "options": [
+                {"id": "2", "label": "No", "meaning": "deny"},
+                {"id": "1", "label": "Yes", "meaning": "allow"}
+            ]
+        });
+        assert_eq!(trust_allow_option_id(&ev), "1");
+        let custom = json!({
+            "options": [
+                {"id": "yes_opt", "label": "Trust", "meaning": "allow"}
+            ]
+        });
+        assert_eq!(trust_allow_option_id(&custom), "yes_opt");
+        assert_eq!(trust_allow_option_id(&json!({})), "1");
     }
 }

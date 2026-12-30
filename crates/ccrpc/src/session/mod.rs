@@ -101,8 +101,8 @@ const ANSWER_SETTLE: Duration = Duration::from_millis(1500);
 const CHECKIN_GRACE: Duration = Duration::from_secs(5);
 /// The layout ids of the startup trust dialogs, for the folder claude starts in and for an
 /// `--add-dir` one (built into the recognizer, not the library).
-const TRUST_LAYOUT: &str = "trust_folder";
-const TRUST_ADD_DIR_LAYOUT: &str = "trust_add_dir";
+pub(super) const TRUST_LAYOUT: &str = "trust_folder";
+pub(super) const TRUST_ADD_DIR_LAYOUT: &str = "trust_add_dir";
 /// A dialog ignores keys for a moment after it appears (against accidental answers): keys that
 /// answer one wait until it has been up this long.
 const DIALOG_SETTLE: Duration = Duration::from_millis(500);
@@ -1565,6 +1565,15 @@ impl Engine {
         }
     }
 
+    /// Whether Claude Code's input box is currently visible and ready to accept input.
+    pub(super) fn input_ready(&self) -> bool {
+        self.state != State::Exited
+            && self
+                .screen()
+                .ok()
+                .is_some_and(|s| recognize::input_text(&s).is_some())
+    }
+
     /// What `get_state` and `ready` say about the Session now.
     fn snapshot(&self) -> Snapshot<'_> {
         Snapshot {
@@ -1580,11 +1589,7 @@ impl Engine {
             code_calls: self.code_calls.open(),
             pending_texts: self.pending_texts.open(),
             feedback_draft: self.feedback.as_ref().map_or(Value::Null, public_draft),
-            input_ready: self.state != State::Exited
-                && self
-                    .screen()
-                    .ok()
-                    .is_some_and(|s| recognize::input_text(&s).is_some()),
+            input_ready: self.input_ready(),
             settled: self.settled_now(),
         }
     }
@@ -1766,8 +1771,13 @@ impl Engine {
                         "MCP 工具桥接未启用（启动时需传 --mcp-bridge 或 --tool）",
                     );
                 };
-                mcp.set_tools(tools.clone());
-                let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+                let active_schema = self
+                    .active_output_schema
+                    .as_ref()
+                    .or(self.default_output_schema.as_ref());
+                let effective = merge_tools_with_structured_output(tools, active_schema);
+                mcp.set_tools(effective.clone());
+                let names: Vec<&str> = effective.iter().map(|t| t.name.as_str()).collect();
                 Ok(json!({"tools": names}))
             }
             Command::AnswerToolCall {
@@ -1855,7 +1865,7 @@ impl Engine {
         res
     }
 
-    fn ready(&mut self) {
+    pub(super) fn ready(&mut self) {
         self.ready_sent = true;
         self.ready_at = Some(Instant::now());
         let version = self.pf.as_ref().and_then(|p| p.version.clone());
@@ -1996,7 +2006,7 @@ impl Engine {
     /// `start_failed` for a `new` whose claude never got a Session (gone, or not there after
     /// [`LAUNCH_TIMEOUT`]): says why from the Pane's screen, answers what was read with `exited`,
     /// ends the Pane's shell and returns the error that ends ccrpc.
-    fn fail_launch(&mut self) -> anyhow::Error {
+    pub(super) fn fail_launch(&mut self) -> anyhow::Error {
         let mut last = (self.conn.generation(), Instant::now());
         let deadline = Instant::now() + Duration::from_secs(3);
         while last.1.elapsed() < LAUNCH_SCREEN_SETTLE && Instant::now() < deadline {
@@ -2061,7 +2071,7 @@ impl Engine {
 
     /// First observation without events (they would describe the past); a turn already running
     /// stays open so its end is still reported.
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         self.quiet = true;
         self.last_locate = None;
         self.tick();
@@ -2316,6 +2326,23 @@ fn in_queue(item: &str) -> bool {
     !t.starts_with("<task-notification>") && !t.contains("<teammate-message") && !harness_event
 }
 
+/// Preserves/re-upserts the internal `StructuredOutput` MCP tool when an output schema is active
+/// and the caller's `register_tools` list did not explicitly provide one.
+fn merge_tools_with_structured_output(
+    tools: &[crate::mcp::ToolDef],
+    active_schema: Option<&Value>,
+) -> Vec<crate::mcp::ToolDef> {
+    let mut out = tools.to_vec();
+    if let Some(schema) = active_schema
+        && !out
+            .iter()
+            .any(|t| t.name == crate::schema::STRUCTURED_OUTPUT_TOOL)
+    {
+        out.push(crate::schema::structured_output_tool_def(schema.clone()));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2471,5 +2498,38 @@ mod tests {
             ]
         );
         assert_eq!(view[1].images, Some(vec!["/tmp/a.png".to_owned()]));
+    }
+
+    #[test]
+    fn register_tools_preserves_structured_output_when_schema_active() {
+        let custom = crate::mcp::ToolDef {
+            name: "lookup".into(),
+            description: "look up a key".into(),
+            input_schema: json!({"type": "object"}),
+        };
+        let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
+
+        // No active schema: caller tools are kept as-is.
+        let without = merge_tools_with_structured_output(std::slice::from_ref(&custom), None);
+        assert_eq!(without.len(), 1);
+        assert_eq!(without[0].name, "lookup");
+
+        // Active schema and caller didn't include StructuredOutput: internal tool is preserved.
+        let with = merge_tools_with_structured_output(std::slice::from_ref(&custom), Some(&schema));
+        assert_eq!(with.len(), 2);
+        assert_eq!(with[0].name, "lookup");
+        assert_eq!(with[1].name, crate::schema::STRUCTURED_OUTPUT_TOOL);
+        assert_eq!(with[1].input_schema, schema);
+
+        // Caller explicitly included StructuredOutput: caller's definition is kept without duplicates.
+        let caller_so = crate::mcp::ToolDef {
+            name: crate::schema::STRUCTURED_OUTPUT_TOOL.into(),
+            description: "custom".into(),
+            input_schema: json!({"type": "object", "properties": {"x": {"type": "number"}}}),
+        };
+        let explicit =
+            merge_tools_with_structured_output(&[custom, caller_so.clone()], Some(&schema));
+        assert_eq!(explicit.len(), 2);
+        assert_eq!(explicit[1], caller_so);
     }
 }

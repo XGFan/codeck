@@ -874,6 +874,12 @@
           "$ref": "#/$defs/commands/answer_hook"
         },
         {
+          "$ref": "#/$defs/commands/register_tools"
+        },
+        {
+          "$ref": "#/$defs/commands/answer_tool_call"
+        },
+        {
           "$ref": "#/$defs/commands/answer_question"
         },
         {
@@ -2164,10 +2170,22 @@
       },
       "answer_hook": {
         "title": "answer_hook",
-        "description": "空对象。",
+        "description": "Hook 作答结果。",
         "type": "object",
-        "properties": {},
-        "required": []
+        "properties": {
+          "event": {
+            "type": "string",
+            "description": "被作答的 Hook 事件名。"
+          },
+          "action": {
+            "type": "string",
+            "description": "发回给 Claude Code 的动作。"
+          }
+        },
+        "required": [
+          "event",
+          "action"
+        ]
       },
       "register_tools": {
         "title": "register_tools",
@@ -2664,6 +2682,46 @@
         {
           "properties": {
             "command": {
+              "const": "subscribe_hooks"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/subscribe_hooks"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "answer_hook"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/answer_hook"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "register_tools"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/register_tools"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "answer_tool_call"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/answer_tool_call"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
               "const": "answer_question"
             },
             "data": {
@@ -2708,6 +2766,16 @@
             },
             "data": {
               "$ref": "#/$defs/response_data/set_effort"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "set_limits"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/set_limits"
             }
           }
         },
@@ -4419,6 +4487,9 @@
         },
         {
           "$ref": "#/$defs/events/hook_event"
+        },
+        {
+          "$ref": "#/$defs/events/tool_call"
         },
         {
           "$ref": "#/$defs/events/turn_end"

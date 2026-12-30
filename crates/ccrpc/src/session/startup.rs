@@ -211,7 +211,7 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
         None => None,
     };
     let wake = crate::wake::Wake::new();
-    let mcp = if opts.mcp_bridge || !opts.tool_defs.is_empty() {
+    let mcp = if opts.mcp_bridge || !opts.tool_defs.is_empty() || opts.json_schema.is_some() {
         Some(crate::mcp::McpBridgeServer::start(
             &hook::state_dir(),
             wake.clone(),
@@ -220,11 +220,11 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     } else {
         None
     };
-    let mut claude_args = opts.build_claude_args(&[])?;
-    if let Some(m) = &mcp {
-        claude_args.push("--mcp-config".into());
-        claude_args.push(m.mcp_config_path().to_string_lossy().into_owned());
-    }
+    let extra_mcp: Vec<String> = mcp
+        .as_ref()
+        .map(|m| vec![m.mcp_config_path().to_string_lossy().into_owned()])
+        .unwrap_or_default();
+    let mut claude_args = opts.build_claude_args(&extra_mcp)?;
     if let Some(f) = &fork {
         claude_args.extend([
             "--resume".to_string(),

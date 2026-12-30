@@ -95,8 +95,8 @@ fn validate_at(
         return Err(format!("{path}: schema recursion limit exceeded"));
     }
     match schema {
-        Value::Bool(true) => return Ok(()),
-        Value::Bool(false) => return Err(format!("{path}: value disallowed by false schema")),
+        Value::Bool(true) => Ok(()),
+        Value::Bool(false) => Err(format!("{path}: value disallowed by false schema")),
         Value::Object(obj) => validate_obj(root, obj, instance, path, depth),
         _ => Err(format!(
             "{path}: invalid schema (expected object or boolean)"
