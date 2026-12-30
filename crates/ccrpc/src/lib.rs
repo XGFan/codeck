@@ -13,6 +13,7 @@ pub mod procfile;
 pub mod pty;
 pub mod recognize;
 pub mod rpc;
+pub mod schema;
 pub mod screen;
 pub mod session;
 pub mod tail;

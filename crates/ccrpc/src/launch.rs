@@ -50,6 +50,8 @@ pub struct LaunchOptions {
     // JSONL-bridged custom tool MCP server (ADR-0006)
     pub mcp_bridge: bool,
     pub tool_defs: Vec<crate::mcp::ToolDef>,
+    // Structured output JSON Schema (ADR-0007)
+    pub json_schema: Option<serde_json::Value>,
     // Extra passthrough arguments after `--`
     pub extra_claude_args: Vec<String>,
 }
@@ -86,6 +88,7 @@ impl Default for LaunchOptions {
             subscribe_hooks: Vec::new(),
             mcp_bridge: false,
             tool_defs: Vec::new(),
+            json_schema: None,
             extra_claude_args: Vec::new(),
         }
     }
@@ -288,6 +291,18 @@ pub fn parse_shared_flag<'a>(
             }
             opts.mcp_bridge = true;
         }
+        "--json-schema" => {
+            let raw = it.next().context("--json-schema 需要 JSON 或 @文件")?;
+            let schema = crate::schema::parse_schema_arg(raw)?;
+            let def = crate::schema::structured_output_tool_def(schema.clone());
+            if let Some(existing) = opts.tool_defs.iter_mut().find(|t| t.name == def.name) {
+                *existing = def;
+            } else {
+                opts.tool_defs.push(def);
+            }
+            opts.json_schema = Some(schema);
+            opts.mcp_bridge = true;
+        }
         _ => return Ok(false),
     }
     Ok(true)
@@ -345,8 +360,26 @@ impl LaunchOptions {
         if let Some(sp) = &self.system_prompt {
             out.extend(["--system-prompt".into(), sp.clone()]);
         }
-        if let Some(asp) = &self.append_system_prompt {
-            out.extend(["--append-system-prompt".into(), asp.clone()]);
+        match (&self.append_system_prompt, &self.json_schema) {
+            (Some(asp), Some(schema)) => {
+                out.extend([
+                    "--append-system-prompt".into(),
+                    format!(
+                        "{asp}\n\n{}",
+                        crate::schema::structured_output_instruction(schema)
+                    ),
+                ]);
+            }
+            (Some(asp), None) => {
+                out.extend(["--append-system-prompt".into(), asp.clone()]);
+            }
+            (None, Some(schema)) => {
+                out.extend([
+                    "--append-system-prompt".into(),
+                    crate::schema::structured_output_instruction(schema),
+                ]);
+            }
+            (None, None) => {}
         }
         if let Some(spf) = &self.system_prompt_file {
             out.extend(["--system-prompt-file".into(), spf.clone()]);

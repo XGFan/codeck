@@ -121,6 +121,7 @@ pub enum Command {
         input: Input,
         if_busy: Option<IfBusy>,
         keep_draft: bool,
+        output_schema: Option<Value>,
     },
     Steer {
         input: Input,
@@ -652,17 +653,25 @@ fn parse_key(item: &Value, index: usize) -> Result<Key, String> {
 
 fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String> {
     match kind {
-        "prompt" => Ok(Command::Prompt {
-            input: parse_input(obj, kind)?,
-            if_busy: match obj.get("if_busy") {
+        "prompt" => {
+            let output_schema = match obj.get("output_schema") {
                 None | Some(Value::Null) => None,
-                Some(v) => Some(match v.as_str() {
-                    Some("steer") => IfBusy::Steer,
-                    _ => return Err("prompt 的 if_busy 只能是 steer".into()),
-                }),
-            },
-            keep_draft: opt_bool(obj, kind, "keep_draft")?,
-        }),
+                Some(v) if v.is_object() => Some(v.clone()),
+                Some(_) => return Err("prompt 的 output_schema 必须是 JSON 对象".into()),
+            };
+            Ok(Command::Prompt {
+                input: parse_input(obj, kind)?,
+                if_busy: match obj.get("if_busy") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(match v.as_str() {
+                        Some("steer") => IfBusy::Steer,
+                        _ => return Err("prompt 的 if_busy 只能是 steer".into()),
+                    }),
+                },
+                keep_draft: opt_bool(obj, kind, "keep_draft")?,
+                output_schema,
+            })
+        }
         "set_mode" => {
             let m = req_text(obj, kind, "mode")?;
             let mode = PermissionMode::CYCLE
@@ -1231,6 +1240,7 @@ mod tests {
                 input: want.clone(),
                 if_busy: None,
                 keep_draft: false,
+                output_schema: None,
             }
         );
         assert_eq!(want.typed_text(), "AAA ");
@@ -1258,6 +1268,7 @@ mod tests {
                 },
                 if_busy: None,
                 keep_draft: false,
+                output_schema: None,
             }
         );
         // Not both forms, at least one item, each item exactly one of text / image.
@@ -1288,7 +1299,17 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: None,
                     keep_draft: false,
+                    output_schema: None,
                 },
+            }
+        );
+        assert_eq!(
+            parse(r#"{"type":"prompt","text":"hi","output_schema":{"type":"object"}}"#).command,
+            Command::Prompt {
+                input: Input::text("hi"),
+                if_busy: None,
+                keep_draft: false,
+                output_schema: Some(json!({"type": "object"})),
             }
         );
         for (v, want) in [("\"steer\"", Some(IfBusy::Steer)), ("null", None)] {
@@ -1298,6 +1319,7 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: want,
                     keep_draft: false,
+                    output_schema: None,
                 }
             );
         }
@@ -1315,6 +1337,7 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: None,
                     keep_draft: want,
+                    output_schema: None,
                 }
             );
         }

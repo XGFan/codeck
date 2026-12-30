@@ -274,6 +274,7 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     e.fork = fork;
     e.guardrails = guardrails::Guardrails::new(opts.max_turns, opts.max_budget_usd);
     e.subscribed_hooks = opts.subscribe_hooks.into_iter().collect();
+    e.default_output_schema = opts.json_schema.clone();
     e.mcp = mcp;
     run_engine(e)
 }

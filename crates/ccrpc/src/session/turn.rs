@@ -1013,6 +1013,29 @@ impl Engine {
                         v["api_cost"].as_f64(),
                     );
                     v["stop_reason"] = json!(stop_reason.as_str());
+                    let turn_schema = self
+                        .active_output_schema
+                        .take()
+                        .or_else(|| self.default_output_schema.clone());
+                    let captured = self.structured_output.take();
+                    if let Some(schema) = turn_schema {
+                        if let Some(val) = captured {
+                            v["structured_output"] = val;
+                        } else if let Some(txt) = v["last_text"].as_str() {
+                            match crate::schema::extract_json_from_text(txt) {
+                                Some(val) => match crate::schema::validate(&schema, &val) {
+                                    Ok(()) => v["structured_output"] = val,
+                                    Err(e) => v["structured_output_error"] = json!(e),
+                                },
+                                None => {
+                                    v["structured_output_error"] =
+                                        json!("未收到符合 schema 的结构化输出");
+                                }
+                            }
+                        } else {
+                            v["structured_output_error"] = json!("未收到符合 schema 的结构化输出");
+                        }
+                    }
                     self.settle_armed = true;
                     self.emit(v)
                 }

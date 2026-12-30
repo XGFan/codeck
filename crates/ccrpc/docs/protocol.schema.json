@@ -986,6 +986,10 @@
             "type": "boolean",
             "default": false,
             "description": "为 true 时，发送前输入框里有未发送的内容就不按任何键，报 has_draft；读不出输入框（/btw 面板开着、屏幕认不出）时照常报错，同样不按任何键。if_busy 为 steer 走插话路径时不受影响。"
+          },
+          "output_schema": {
+            "type": "object",
+            "description": "本轮结构化输出 JSON Schema（ADR-0007）；结束时在 turn_end 上附带 structured_output 或 structured_output_error。"
           }
         },
         "required": [
@@ -3355,6 +3359,13 @@
               "error"
             ],
             "description": "本轮结束原因（ADR-0004）；旧版录音没有此字段。"
+          },
+          "structured_output": {
+            "description": "启用 --json-schema 或 prompt.output_schema 且校验通过时的结构化 JSON 结果（ADR-0007）。"
+          },
+          "structured_output_error": {
+            "type": "string",
+            "description": "启用结构化输出但未生成或校验失败时的错误说明（ADR-0007）。"
           },
           "background_tasks": {
             "type": "array",

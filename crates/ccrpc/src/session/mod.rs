@@ -36,6 +36,7 @@ mod drive;
 mod fork;
 pub(crate) mod guardrails;
 mod model;
+pub mod oneshot;
 mod pending_texts;
 mod reported;
 mod requests;
@@ -43,6 +44,8 @@ mod rewind;
 mod startup;
 mod tasks;
 mod turn;
+
+pub use oneshot::cmd_run;
 
 use self::announce::Announced;
 pub use self::fork::ForkJob;
@@ -223,6 +226,12 @@ pub struct Engine {
     pending_tool_calls: HashMap<String, (String, UnixStream)>,
     /// Monotonic sequence for `tool:N` request ids.
     tool_req_seq: u64,
+    /// Session-wide JSON Schema from `--json-schema` (ADR-0007).
+    pub(super) default_output_schema: Option<Value>,
+    /// Per-turn JSON Schema from `prompt.output_schema` (overrides default for the current turn).
+    pub(super) active_output_schema: Option<Value>,
+    /// Validated structured output captured via the internal `StructuredOutput` MCP tool.
+    pub(super) structured_output: Option<Value>,
     pre_tools: VecDeque<PreTool>,
     /// Code Mode: the code running and the calls it makes, from the plugin's hooks.
     code_calls: code_calls::CodeCalls,
@@ -483,6 +492,9 @@ impl Engine {
             mcp: None,
             pending_tool_calls: HashMap::new(),
             tool_req_seq: 0,
+            default_output_schema: None,
+            active_output_schema: None,
+            structured_output: None,
             pre_tools: VecDeque::new(),
             code_calls: code_calls::CodeCalls::default(),
             pending_texts: pending_texts::PendingTexts::default(),
@@ -1051,6 +1063,35 @@ impl Engine {
             self.emit(json!({"type": "request_end", "request_id": id}));
         }
         while let Some(call) = self.mcp.as_ref().and_then(|m| m.try_recv()) {
+            // Internal StructuredOutput tool interception (ADR-0007): validate and reply
+            // directly without emitting a user-facing `tool_call` event.
+            if call.tool_name == crate::schema::STRUCTURED_OUTPUT_TOOL
+                && let Some(schema) = self
+                    .active_output_schema
+                    .as_ref()
+                    .or(self.default_output_schema.as_ref())
+            {
+                match crate::schema::validate(schema, &call.arguments) {
+                    Ok(()) => {
+                        self.structured_output = Some(call.arguments);
+                        let _ = crate::mcp::send_tool_result(
+                            call.reply,
+                            Value::String("Structured output validated and recorded.".into()),
+                            false,
+                        );
+                    }
+                    Err(e) => {
+                        let _ = crate::mcp::send_tool_result(
+                            call.reply,
+                            Value::String(format!(
+                                "Schema validation failed: {e}. Please fix the arguments and call StructuredOutput again."
+                            )),
+                            true,
+                        );
+                    }
+                }
+                continue;
+            }
             self.tool_req_seq += 1;
             let request_id = format!("tool:{}", self.tool_req_seq);
             self.emit(json!({
@@ -1644,7 +1685,8 @@ impl Engine {
                 input,
                 if_busy,
                 keep_draft,
-            } => self.prompt_cmd(input, *if_busy, *keep_draft),
+                output_schema,
+            } => self.prompt_cmd(input, *if_busy, *keep_draft, output_schema.as_ref()),
             Command::SetMode { mode } => self.set_mode(*mode),
             Command::GetTasks => Ok(json!({"tasks": self.tasks()})),
             Command::StopTask { task_id } => self.stop_task(task_id),
