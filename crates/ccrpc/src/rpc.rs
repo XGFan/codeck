@@ -241,6 +241,16 @@ pub enum Command {
         request_id: String,
         option: Option<RewindOption>,
     },
+    /// Replaces the custom tools advertised by the MCP bridge (ADR-0006).
+    RegisterTools {
+        tools: Vec<crate::mcp::ToolDef>,
+    },
+    /// Answers an incoming `tool_call` event from the MCP bridge (ADR-0006).
+    AnswerToolCall {
+        request_id: String,
+        content: Value,
+        is_error: bool,
+    },
 }
 
 /// What a rewind restores (the confirm page's `Restore …` options).
@@ -963,6 +973,36 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                 Some(v) => v.as_u64().ok_or("get_image 的 index 必须是非负整数")? as usize,
             },
         }),
+        "register_tools" => {
+            let items = match obj.get("tools") {
+                Some(Value::Array(a)) => a,
+                _ => return Err("register_tools 需要 tools 数组".into()),
+            };
+            let mut tools = Vec::with_capacity(items.len());
+            for item in items {
+                let def: crate::mcp::ToolDef = serde_json::from_value(item.clone())
+                    .map_err(|e| format!("register_tools 的工具定义不对：{e}"))?;
+                def.validate().map_err(|e| e.to_string())?;
+                tools.push(def);
+            }
+            Ok(Command::RegisterTools { tools })
+        }
+        "answer_tool_call" => {
+            let request_id = req_text(obj, kind, "request_id")?;
+            let content = obj
+                .get("content")
+                .cloned()
+                .ok_or_else(|| "answer_tool_call 需要 content".to_string())?;
+            if !matches!(content, Value::String(_) | Value::Array(_)) {
+                return Err("answer_tool_call 的 content 必须是字符串或内容块数组".into());
+            }
+            let is_error = opt_bool(obj, kind, "is_error")?;
+            Ok(Command::AnswerToolCall {
+                request_id,
+                content,
+                is_error,
+            })
+        }
         other => Err(format!("unknown::{other}")),
     }
 }
@@ -1033,6 +1073,8 @@ pub fn command_name(c: &Command) -> &'static str {
         Command::AnswerChoice { .. } => "answer_choice",
         Command::Rewind { .. } => "rewind",
         Command::AnswerRewind { .. } => "answer_rewind",
+        Command::RegisterTools { .. } => "register_tools",
+        Command::AnswerToolCall { .. } => "answer_tool_call",
         Command::Exit { .. } => "exit",
     }
 }
@@ -1379,6 +1421,34 @@ mod tests {
                     system_message: Some("warn".into()),
                     additional_context: Some("ctx".into()),
                     continue_session: None,
+                },
+            }
+        );
+        assert_eq!(
+            parse(
+                r#"{"type":"register_tools","tools":[{"name":"sum","description":"Add","input_schema":{"type":"object"}}]}"#
+            ),
+            Request {
+                id: None,
+                command: Command::RegisterTools {
+                    tools: vec![crate::mcp::ToolDef {
+                        name: "sum".into(),
+                        description: "Add".into(),
+                        input_schema: json!({"type": "object"}),
+                    }],
+                },
+            }
+        );
+        assert_eq!(
+            parse(
+                r#"{"type":"answer_tool_call","request_id":"tool:1","content":"42","is_error":false}"#
+            ),
+            Request {
+                id: None,
+                command: Command::AnswerToolCall {
+                    request_id: "tool:1".into(),
+                    content: json!("42"),
+                    is_error: false,
                 },
             }
         );
@@ -1825,6 +1895,8 @@ mod tests {
             "answer_choice",
             "rewind",
             "answer_rewind",
+            "register_tools",
+            "answer_tool_call",
             "exit",
         ] {
             assert!(

@@ -210,7 +210,21 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
         }
         None => None,
     };
+    let wake = crate::wake::Wake::new();
+    let mcp = if opts.mcp_bridge || !opts.tool_defs.is_empty() {
+        Some(crate::mcp::McpBridgeServer::start(
+            &hook::state_dir(),
+            wake.clone(),
+            opts.tool_defs.clone(),
+        )?)
+    } else {
+        None
+    };
     let mut claude_args = opts.build_claude_args(&[])?;
+    if let Some(m) = &mcp {
+        claude_args.push("--mcp-config".into());
+        claude_args.push(m.mcp_config_path().to_string_lossy().into_owned());
+    }
     if let Some(f) = &fork {
         claude_args.extend([
             "--resume".to_string(),
@@ -255,11 +269,12 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     toh_args.push("claude".into());
     toh_args.extend(claude_args.iter().cloned());
     let pane = toh::new_pane(roots, &toh_args)?;
-    let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
+    let mut e = Engine::open_with_wake(roots.clone(), &pane, Out::stdout(), wake)?;
     e.made_pane = fork.is_none();
     e.fork = fork;
     e.guardrails = guardrails::Guardrails::new(opts.max_turns, opts.max_budget_usd);
     e.subscribed_hooks = opts.subscribe_hooks.into_iter().collect();
+    e.mcp = mcp;
     run_engine(e)
 }
 

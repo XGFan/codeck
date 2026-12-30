@@ -217,6 +217,12 @@ pub struct Engine {
     pending_hooks: HashMap<String, (String, UnixStream)>,
     /// Monotonic sequence for `hook:N` request ids.
     hook_req_seq: u64,
+    /// Optional JSONL-bridged custom tool MCP server (ADR-0006).
+    pub(super) mcp: Option<crate::mcp::McpBridgeServer>,
+    /// Blocking MCP `tools/call` requests awaiting `answer_tool_call` (`tool:N` -> `(name, stream)`).
+    pending_tool_calls: HashMap<String, (String, UnixStream)>,
+    /// Monotonic sequence for `tool:N` request ids.
+    tool_req_seq: u64,
     pre_tools: VecDeque<PreTool>,
     /// Code Mode: the code running and the calls it makes, from the plugin's hooks.
     code_calls: code_calls::CodeCalls,
@@ -438,6 +444,8 @@ fn serves_in_wait(c: &Command) -> bool {
             | Command::SetLimits { .. }
             | Command::SubscribeHooks { .. }
             | Command::AnswerHook { .. }
+            | Command::RegisterTools { .. }
+            | Command::AnswerToolCall { .. }
     )
 }
 
@@ -452,9 +460,17 @@ impl Engine {
     /// Connects to `pane`'s Holder. The PTY keeps the size people's Clients set: shown in the
     /// caller's UI and on ToH at once, either side may type (ADR-0001).
     pub fn open(roots: Roots, pane: &Pane, out: Out) -> Result<Engine> {
+        Self::open_with_wake(roots, pane, out, Wake::new())
+    }
+
+    pub(super) fn open_with_wake(
+        roots: Roots,
+        pane: &Pane,
+        out: Out,
+        wake: Arc<Wake>,
+    ) -> Result<Engine> {
         let conn = HolderConn::connect(&pane.socket)?;
         let size = conn.size();
-        let wake = Wake::new();
         conn.set_wake(wake.clone());
         let fs = FsWatch::new(wake.clone());
         Ok(Engine {
@@ -464,6 +480,9 @@ impl Engine {
             subscribed_hooks: HashSet::new(),
             pending_hooks: HashMap::new(),
             hook_req_seq: 0,
+            mcp: None,
+            pending_tool_calls: HashMap::new(),
+            tool_req_seq: 0,
             pre_tools: VecDeque::new(),
             code_calls: code_calls::CodeCalls::default(),
             pending_texts: pending_texts::PendingTexts::default(),
@@ -1029,6 +1048,28 @@ impl Engine {
             .collect();
         for id in gone_hooks {
             self.pending_hooks.remove(&id);
+            self.emit(json!({"type": "request_end", "request_id": id}));
+        }
+        while let Some(call) = self.mcp.as_ref().and_then(|m| m.try_recv()) {
+            self.tool_req_seq += 1;
+            let request_id = format!("tool:{}", self.tool_req_seq);
+            self.emit(json!({
+                "type": "tool_call",
+                "request_id": request_id,
+                "tool_name": call.tool_name,
+                "arguments": call.arguments,
+            }));
+            self.pending_tool_calls
+                .insert(request_id, (call.tool_name, call.reply));
+        }
+        let gone_tools: Vec<String> = self
+            .pending_tool_calls
+            .iter()
+            .filter(|(_, (_, s))| hook::peer_gone(s))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone_tools {
+            self.pending_tool_calls.remove(&id);
             self.emit(json!({"type": "request_end", "request_id": id}));
         }
         // A held hook Claude Code killed (answered in the dialog, timed out): the request, if
@@ -1674,6 +1715,37 @@ impl Engine {
                     Ok(json!({"event": event, "action": action.as_str()}))
                 } else {
                     err("timeout", "hook 进程在回复前已经退出")
+                }
+            }
+            Command::RegisterTools { tools } => {
+                let Some(mcp) = &self.mcp else {
+                    return err(
+                        "unsupported",
+                        "MCP 工具桥接未启用（启动时需传 --mcp-bridge 或 --tool）",
+                    );
+                };
+                mcp.set_tools(tools.clone());
+                let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+                Ok(json!({"tools": names}))
+            }
+            Command::AnswerToolCall {
+                request_id,
+                content,
+                is_error,
+            } => {
+                let Some((tool_name, stream)) = self.pending_tool_calls.remove(request_id) else {
+                    return err(
+                        "unknown_request",
+                        format!("没有等待作答的工具调用：{request_id}"),
+                    );
+                };
+                let replied =
+                    crate::mcp::send_tool_result(stream, content.clone(), *is_error).is_ok();
+                self.emit(json!({"type": "request_end", "request_id": request_id}));
+                if replied {
+                    Ok(json!({"tool_name": tool_name, "is_error": is_error}))
+                } else {
+                    err("timeout", "mcp-bridge 进程在回复前已经退出")
                 }
             }
             Command::AnswerQuestion {

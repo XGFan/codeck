@@ -1321,6 +1321,84 @@
         ],
         "additionalProperties": false
       },
+      "register_tools": {
+        "title": "register_tools",
+        "description": "替换当前 MCP 工具桥接暴露的自定义工具列表（ADR-0006）。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "register_tools"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": {
+                  "type": "string"
+                },
+                "input_schema": {
+                  "type": "object"
+                },
+                "inputSchema": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "name"
+              ]
+            }
+          }
+        },
+        "required": [
+          "type",
+          "tools"
+        ],
+        "additionalProperties": false
+      },
+      "answer_tool_call": {
+        "title": "answer_tool_call",
+        "description": "回答阻塞中的 tool_call 事件（ADR-0006）；可在其他命令等待期间立即作答。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "answer_tool_call"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array"
+              }
+            ]
+          },
+          "is_error": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "type",
+          "request_id",
+          "content"
+        ],
+        "additionalProperties": false
+      },
       "answer_question": {
         "title": "answer_question",
         "description": "回答 AskUserQuestion；waiting.question 时可用。",
@@ -2086,6 +2164,39 @@
         "type": "object",
         "properties": {},
         "required": []
+      },
+      "register_tools": {
+        "title": "register_tools",
+        "description": "当前已注册的自定义工具名列表。",
+        "type": "object",
+        "properties": {
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "tools"
+        ]
+      },
+      "answer_tool_call": {
+        "title": "answer_tool_call",
+        "description": "工具调用作答结果。",
+        "type": "object",
+        "properties": {
+          "tool_name": {
+            "type": "string"
+          },
+          "is_error": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tool_name",
+          "is_error"
+        ]
       },
       "slash": {
         "title": "slash",
@@ -3129,6 +3240,31 @@
           "agent_id",
           "input",
           "blocking"
+        ],
+        "additionalProperties": false
+      },
+      "tool_call": {
+        "title": "tool_call",
+        "description": "Claude Code 通过 MCP 桥接发起的自定义工具调用（ADR-0006）；等待 answer_tool_call，结束时发 request_end。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "tool_call"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tool_name": {
+            "type": "string"
+          },
+          "arguments": {}
+        },
+        "required": [
+          "type",
+          "request_id",
+          "tool_name",
+          "arguments"
         ],
         "additionalProperties": false
       },

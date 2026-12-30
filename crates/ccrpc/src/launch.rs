@@ -47,6 +47,9 @@ pub struct LaunchOptions {
     pub max_budget_usd: Option<f64>,
     // Opt-in hook forwarding (ADR-0005)
     pub subscribe_hooks: Vec<String>,
+    // JSONL-bridged custom tool MCP server (ADR-0006)
+    pub mcp_bridge: bool,
+    pub tool_defs: Vec<crate::mcp::ToolDef>,
     // Extra passthrough arguments after `--`
     pub extra_claude_args: Vec<String>,
 }
@@ -81,6 +84,8 @@ impl Default for LaunchOptions {
             max_turns: None,
             max_budget_usd: None,
             subscribe_hooks: Vec::new(),
+            mcp_bridge: false,
+            tool_defs: Vec::new(),
             extra_claude_args: Vec::new(),
         }
     }
@@ -271,6 +276,17 @@ pub fn parse_shared_flag<'a>(
                     opts.subscribe_hooks.push(ev.to_string());
                 }
             }
+        }
+        "--mcp-bridge" => opts.mcp_bridge = true,
+        "--tool" => {
+            let raw = it.next().context("--tool 需要 JSON 或 @文件")?;
+            let def = crate::mcp::ToolDef::parse_spec(raw)?;
+            if let Some(existing) = opts.tool_defs.iter_mut().find(|t| t.name == def.name) {
+                *existing = def;
+            } else {
+                opts.tool_defs.push(def);
+            }
+            opts.mcp_bridge = true;
         }
         _ => return Ok(false),
     }
@@ -524,5 +540,21 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(opts.agents.as_deref().unwrap()).unwrap();
         assert_eq!(parsed["helper"]["description"], "d");
+    }
+
+    #[test]
+    fn parses_mcp_bridge_and_tool_flags() {
+        let opts = LaunchOptions::parse_new(&s(&[
+            "--tool",
+            r#"{"name":"lookup","description":"Find","input_schema":{"type":"object"}}"#,
+        ]))
+        .unwrap();
+        assert!(opts.mcp_bridge);
+        assert_eq!(opts.tool_defs.len(), 1);
+        assert_eq!(opts.tool_defs[0].name, "lookup");
+
+        let opts2 = LaunchOptions::parse_new(&s(&["--mcp-bridge"])).unwrap();
+        assert!(opts2.mcp_bridge);
+        assert!(opts2.tool_defs.is_empty());
     }
 }
