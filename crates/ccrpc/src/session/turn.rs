@@ -1029,7 +1029,7 @@ impl Engine {
         shows_prompt(&shown, &prompt).then_some(prompt)
     }
 
-    pub(super) fn on_hook(&mut self, m: HookMsg) {
+    pub(super) fn on_hook(&mut self, mut m: HookMsg) {
         let busy = matches!(self.state, State::Busy | State::Waiting { .. });
         let i = &m.input;
         // MessageDisplay comes for every few lines of text shown: not logged.
@@ -1064,6 +1064,19 @@ impl Engine {
         {
             self.emit(ev);
         }
+        // Opt-in hook forwarding (ADR-0005): forward subscribed non-PermissionRequest events.
+        let forward_reply =
+            if m.event != "PermissionRequest" && self.subscribed_hooks.contains(&m.event) {
+                m.reply.take()
+            } else {
+                None
+            };
+        let forward_payload =
+            if m.event != "PermissionRequest" && self.subscribed_hooks.contains(&m.event) {
+                Some((m.event.clone(), m.input.clone()))
+            } else {
+                None
+            };
         match m.event.as_str() {
             "SessionStart" => {
                 self.note_start_model(i["model"].as_str());
@@ -1139,6 +1152,27 @@ impl Engine {
                 }
             }
             _ => {}
+        }
+        if let Some((event, input)) = forward_payload {
+            self.hook_req_seq += 1;
+            let rid = format!("hook:{}", self.hook_req_seq);
+            let blocking = forward_reply.is_some();
+            if let Some(stream) = forward_reply {
+                self.pending_hooks
+                    .insert(rid.clone(), (event.clone(), stream));
+            }
+            self.emit(json!({
+                "type": "hook_event",
+                "request_id": rid,
+                "event": event,
+                "session_id": input["session_id"].as_str(),
+                "tool_name": input["tool_name"].as_str(),
+                "tool_use_id": input["tool_use_id"].as_str(),
+                "tool_input": input.get("tool_input").cloned().unwrap_or(Value::Null),
+                "agent_id": input["agent_id"].as_str(),
+                "input": input,
+                "blocking": blocking,
+            }));
         }
     }
 

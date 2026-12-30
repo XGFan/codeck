@@ -17,6 +17,28 @@ pub enum Decision {
     Deny,
 }
 
+/// Action taken by the caller in `answer_hook` (ADR-0005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookAction {
+    Pass,
+    Allow,
+    Deny,
+    Ask,
+    Block,
+}
+
+impl HookAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HookAction::Pass => "pass",
+            HookAction::Allow => "allow",
+            HookAction::Deny => "deny",
+            HookAction::Ask => "ask",
+            HookAction::Block => "block",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     Options(Vec<String>),
@@ -119,6 +141,22 @@ pub enum Command {
         request_id: String,
         decision: Decision,
         message: Option<String>,
+        updated_input: Option<Value>,
+        updated_permissions: Option<Value>,
+    },
+    /// Replaces the opt-in set of forwarded Claude Code hook events (ADR-0005).
+    SubscribeHooks {
+        events: Vec<String>,
+    },
+    /// Answers a forwarded `hook_event` (ADR-0005).
+    AnswerHook {
+        request_id: String,
+        action: HookAction,
+        reason: Option<String>,
+        updated_input: Option<Value>,
+        additional_context: Option<String>,
+        system_message: Option<String>,
+        continue_session: Option<bool>,
     },
     /// `answer_question`: one answer per question (`None`: not answered; at least one is).
     AnswerQuestion {
@@ -675,10 +713,101 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
             if message.is_some() && decision != Decision::Deny {
                 return Err("answer_permission 的 message 只能和 deny 一起用".into());
             }
+            let updated_input = match obj.get("updated_input") {
+                None | Some(Value::Null) => None,
+                Some(v) if v.is_object() => {
+                    if decision == Decision::Deny {
+                        return Err(
+                            "answer_permission 的 updated_input 只能和 allow / allow_always 一起用"
+                                .into(),
+                        );
+                    }
+                    Some(v.clone())
+                }
+                Some(_) => return Err("answer_permission 的 updated_input 必须是对象".into()),
+            };
+            let updated_permissions = match obj.get("updated_permissions") {
+                None | Some(Value::Null) => None,
+                Some(v) if v.is_array() => {
+                    if decision == Decision::Deny {
+                        return Err(
+                            "answer_permission 的 updated_permissions 只能和 allow / allow_always 一起用"
+                                .into(),
+                        );
+                    }
+                    Some(v.clone())
+                }
+                Some(_) => return Err("answer_permission 的 updated_permissions 必须是数组".into()),
+            };
             Ok(Command::AnswerPermission {
                 request_id,
                 decision,
                 message,
+                updated_input,
+                updated_permissions,
+            })
+        }
+        "subscribe_hooks" => {
+            let items = match obj.get("events") {
+                None | Some(Value::Null) => return Err("subscribe_hooks 缺少 events".into()),
+                Some(Value::Array(a)) => a,
+                Some(_) => return Err("subscribe_hooks 的 events 必须是数组".into()),
+            };
+            let mut events = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let Some(s) = item.as_str() else {
+                    return Err(format!("subscribe_hooks 的 events[{i}] 必须是字符串"));
+                };
+                if !crate::hook::is_subscribable_event(s) {
+                    return Err(format!(
+                        "subscribe_hooks 不支持事件 {s}（可选：{}）",
+                        crate::hook::SUBSCRIBABLE_EVENTS.join(" / ")
+                    ));
+                }
+                if !events.iter().any(|x| x == s) {
+                    events.push(s.to_string());
+                }
+            }
+            Ok(Command::SubscribeHooks { events })
+        }
+        "answer_hook" => {
+            let request_id = req_text(obj, kind, "request_id")?;
+            let action = match opt_text(obj, kind, "action")? {
+                None => HookAction::Pass,
+                Some(a) => match a.as_str() {
+                    "pass" => HookAction::Pass,
+                    "allow" => HookAction::Allow,
+                    "deny" => HookAction::Deny,
+                    "ask" => HookAction::Ask,
+                    "block" => HookAction::Block,
+                    other => {
+                        return Err(format!(
+                            "answer_hook 的 action 只能是 pass / allow / deny / ask / block，收到 {other}"
+                        ));
+                    }
+                },
+            };
+            let reason = opt_text(obj, kind, "reason")?;
+            let updated_input = match obj.get("updated_input") {
+                None | Some(Value::Null) => None,
+                Some(v) if v.is_object() => Some(v.clone()),
+                Some(_) => return Err("answer_hook 的 updated_input 必须是对象".into()),
+            };
+            let additional_context = opt_text(obj, kind, "additional_context")?;
+            let system_message = opt_text(obj, kind, "system_message")?;
+            let continue_session = match obj.get("continue") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                Some(_) => return Err("answer_hook 的 continue 必须是布尔值".into()),
+            };
+            Ok(Command::AnswerHook {
+                request_id,
+                action,
+                reason,
+                updated_input,
+                additional_context,
+                system_message,
+                continue_session,
             })
         }
         "answer_question" if obj.get("chat").is_some_and(|c| c != &Value::Null) => {
@@ -881,6 +1010,8 @@ pub fn command_name(c: &Command) -> &'static str {
         Command::EditQueue => "edit_queue",
         Command::CancelQueue { .. } => "cancel_queue",
         Command::AnswerPermission { .. } => "answer_permission",
+        Command::SubscribeHooks { .. } => "subscribe_hooks",
+        Command::AnswerHook { .. } => "answer_hook",
         Command::AnswerQuestion { .. } | Command::ChatAboutQuestion { .. } => "answer_question",
         Command::Slash { .. } => "slash",
         Command::Rename { .. } => "rename",
@@ -1190,6 +1321,8 @@ mod tests {
                     request_id: "t1".into(),
                     decision: Decision::Allow,
                     message: None,
+                    updated_input: None,
+                    updated_permissions: None,
                 },
             }
         );
@@ -1203,6 +1336,49 @@ mod tests {
                     request_id: "t1".into(),
                     decision: Decision::Deny,
                     message: Some("no".into()),
+                    updated_input: None,
+                    updated_permissions: None,
+                },
+            }
+        );
+        assert_eq!(
+            parse(
+                r#"{"type":"answer_permission","request_id":"t2","decision":"allow","updated_input":{"command":"ls"},"updated_permissions":[{"type":"addRules"}]}"#
+            ),
+            Request {
+                id: None,
+                command: Command::AnswerPermission {
+                    request_id: "t2".into(),
+                    decision: Decision::Allow,
+                    message: None,
+                    updated_input: Some(json!({"command": "ls"})),
+                    updated_permissions: Some(json!([{"type": "addRules"}])),
+                },
+            }
+        );
+        assert_eq!(
+            parse(r#"{"type":"subscribe_hooks","events":["PreToolUse","Stop"]}"#),
+            Request {
+                id: None,
+                command: Command::SubscribeHooks {
+                    events: vec!["PreToolUse".into(), "Stop".into()],
+                },
+            }
+        );
+        assert_eq!(
+            parse(
+                r#"{"type":"answer_hook","request_id":"hook-1","action":"deny","reason":"blocked","updated_input":{"a":1},"system_message":"warn","additional_context":"ctx"}"#
+            ),
+            Request {
+                id: None,
+                command: Command::AnswerHook {
+                    request_id: "hook-1".into(),
+                    action: HookAction::Deny,
+                    reason: Some("blocked".into()),
+                    updated_input: Some(json!({"a": 1})),
+                    system_message: Some("warn".into()),
+                    additional_context: Some("ctx".into()),
+                    continue_session: None,
                 },
             }
         );
@@ -1627,6 +1803,8 @@ mod tests {
             "edit_queue",
             "cancel_queue",
             "answer_permission",
+            "subscribe_hooks",
+            "answer_hook",
             "answer_question",
             "slash",
             "rename",

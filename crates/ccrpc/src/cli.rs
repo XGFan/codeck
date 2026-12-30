@@ -21,9 +21,9 @@ const USAGE: &str = "用法：ccrpc [--toh-state-dir DIR] [--claude-config-dir D
             [--allowed-tools LIST] [--disallowed-tools LIST] [--tools LIST]
             [--add-dir DIR]… [--mcp-config PATH|JSON]… [--strict-mcp-config]
             [--setting-sources LIST] [--agents JSON|@FILE]
-            [--max-turns N] [--max-budget-usd USD] [-- claude 参数…]
+            [--max-turns N] [--max-budget-usd USD] [--subscribe-hooks LIST] [-- claude 参数…]
   ccrpc new … --fork <sessionId> [--fork-at <uuid>] [--fork-restore conversation|both] [--fork-title 标题] [-- claude 参数…]
-  ccrpc attach [--log FILE] <Holder ID | sessionId>
+  ccrpc attach [--log FILE] [--subscribe-hooks LIST] <Holder ID | sessionId>
   ccrpc ls [--json [--watch]]
   ccrpc hide | show <Holder ID>
   ccrpc plugin install | uninstall | generate <目录>

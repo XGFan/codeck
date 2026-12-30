@@ -868,6 +868,12 @@
           "$ref": "#/$defs/commands/answer_permission"
         },
         {
+          "$ref": "#/$defs/commands/subscribe_hooks"
+        },
+        {
+          "$ref": "#/$defs/commands/answer_hook"
+        },
+        {
           "$ref": "#/$defs/commands/answer_question"
         },
         {
@@ -1207,12 +1213,111 @@
           "message": {
             "type": "string",
             "description": "只能配 deny。经插件作答时作为反馈交给模型、本轮继续；按屏幕作答时（后台 Subagent 等）在拒绝、回到 idle 后作为 prompt 发出。"
+          },
+          "updated_input": {
+            "type": "object",
+            "description": "只能配 allow / allow_always。经插件 PermissionRequest hook 回传修改后的工具输入。"
+          },
+          "updated_permissions": {
+            "type": "array",
+            "description": "只能配 allow / allow_always。经插件 PermissionRequest hook 回传权限规则更新。"
           }
         },
         "required": [
           "type",
           "request_id",
           "decision"
+        ],
+        "additionalProperties": false
+      },
+      "subscribe_hooks": {
+        "title": "subscribe_hooks",
+        "description": "替换当前按需转发的 Claude Code hook 事件集合（空数组取消订阅，ADR-0005）。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "subscribe_hooks"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "SessionStart",
+                "UserPromptSubmit",
+                "PreToolUse",
+                "PostToolUse",
+                "PostToolUseFailure",
+                "PermissionDenied",
+                "Stop",
+                "StopFailure",
+                "SubagentStart",
+                "SubagentStop",
+                "PreCompact",
+                "Notification"
+              ]
+            },
+            "description": "要订阅的 hook 事件列表。"
+          }
+        },
+        "required": [
+          "type",
+          "events"
+        ],
+        "additionalProperties": false
+      },
+      "answer_hook": {
+        "title": "answer_hook",
+        "description": "回答阻塞中的 hook_event（ADR-0005）；可在其他命令等待期间立即作答。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "answer_hook"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "hook_event 的 request_id。"
+          },
+          "action": {
+            "enum": [
+              "pass",
+              "allow",
+              "deny",
+              "ask",
+              "block"
+            ],
+            "description": "处理动作，缺省 pass。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "拒绝、阻断或停止的原因。"
+          },
+          "updated_input": {
+            "type": "object",
+            "description": "PreToolUse 时改写后的工具输入。"
+          },
+          "additional_context": {
+            "type": "string",
+            "description": "经 hookSpecificOutput.additionalContext 注入模型的上下文。"
+          },
+          "system_message": {
+            "type": "string",
+            "description": "经 systemMessage 展示给用户的提示。"
+          },
+          "continue": {
+            "type": "boolean",
+            "description": "是否继续执行（false 指示 Claude Code 停止）。"
+          }
+        },
+        "required": [
+          "type",
+          "request_id"
         ],
         "additionalProperties": false
       },
@@ -1958,6 +2063,29 @@
         "required": [
           "state"
         ]
+      },
+      "subscribe_hooks": {
+        "title": "subscribe_hooks",
+        "description": "当前已订阅的 Hook 事件列表。",
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "events"
+        ]
+      },
+      "answer_hook": {
+        "title": "answer_hook",
+        "description": "空对象。",
+        "type": "object",
+        "properties": {},
+        "required": []
       },
       "slash": {
         "title": "slash",
@@ -2942,6 +3070,67 @@
           "prompt_id",
           "trigger"
         ]
+      },
+      "hook_event": {
+        "title": "hook_event",
+        "description": "按需订阅的 Claude Code hook 事件（ADR-0005）；blocking 为 true 时等待 answer_hook，结束时发 request_end。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "hook_event"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "event": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_use_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_input": {},
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "input": {
+            "type": "object"
+          },
+          "blocking": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "type",
+          "request_id",
+          "event",
+          "session_id",
+          "tool_name",
+          "tool_use_id",
+          "tool_input",
+          "agent_id",
+          "input",
+          "blocking"
+        ],
+        "additionalProperties": false
       },
       "turn_end": {
         "title": "turn_end",
@@ -4080,6 +4269,9 @@
         },
         {
           "$ref": "#/$defs/events/turn_start"
+        },
+        {
+          "$ref": "#/$defs/events/hook_event"
         },
         {
           "$ref": "#/$defs/events/turn_end"

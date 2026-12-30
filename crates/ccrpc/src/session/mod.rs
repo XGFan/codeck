@@ -211,6 +211,12 @@ pub struct Engine {
     state_dir: PathBuf,
     /// The Session's hook socket, bound once claude is found.
     hooks: Option<HookServer>,
+    /// Opt-in hook events forwarded over JSONL (ADR-0005).
+    pub(super) subscribed_hooks: HashSet<String>,
+    /// Blocking forwarded hooks awaiting `answer_hook` (`hook:N` -> `(event, stream)`).
+    pending_hooks: HashMap<String, (String, UnixStream)>,
+    /// Monotonic sequence for `hook:N` request ids.
+    hook_req_seq: u64,
     pre_tools: VecDeque<PreTool>,
     /// Code Mode: the code running and the calls it makes, from the plugin's hooks.
     code_calls: code_calls::CodeCalls,
@@ -430,6 +436,8 @@ fn serves_in_wait(c: &Command) -> bool {
             | Command::GetToolResult { .. }
             | Command::GetImage { .. }
             | Command::SetLimits { .. }
+            | Command::SubscribeHooks { .. }
+            | Command::AnswerHook { .. }
     )
 }
 
@@ -453,6 +461,9 @@ impl Engine {
             roots,
             state_dir: hook::state_dir(),
             hooks: None,
+            subscribed_hooks: HashSet::new(),
+            pending_hooks: HashMap::new(),
+            hook_req_seq: 0,
             pre_tools: VecDeque::new(),
             code_calls: code_calls::CodeCalls::default(),
             pending_texts: pending_texts::PendingTexts::default(),
@@ -647,7 +658,12 @@ impl Engine {
             self.claude_seen_at = Some(Instant::now());
             // Listen before reading the check-in: a SessionStart in between still reaches us.
             match HookServer::bind(&self.state_dir, p.pid, self.wake.clone()) {
-                Ok(h) => self.hooks = Some(h),
+                Ok(h) => {
+                    if !self.subscribed_hooks.is_empty() {
+                        h.set_subscribed(&self.subscribed_hooks);
+                    }
+                    self.hooks = Some(h);
+                }
                 Err(e) => self.fatal = Some(format!("{e:#}")),
             }
         }
@@ -790,7 +806,12 @@ impl Engine {
             }
         }
         match HookServer::bind(&self.state_dir, pid.unwrap_or(pane_pid), self.wake.clone()) {
-            Ok(h) => self.hooks = Some(h),
+            Ok(h) => {
+                if !self.subscribed_hooks.is_empty() {
+                    h.set_subscribed(&self.subscribed_hooks);
+                }
+                self.hooks = Some(h);
+            }
             Err(e) => {
                 self.fatal = Some(format!("{e:#}"));
                 return;
@@ -998,6 +1019,17 @@ impl Engine {
         self.read_title();
         while let Some(m) = self.hooks.as_ref().and_then(HookServer::try_recv) {
             self.on_hook(m);
+        }
+        // Clean up any forwarded blocking hooks whose peer exited (timeout, Esc, etc.).
+        let gone_hooks: Vec<String> = self
+            .pending_hooks
+            .iter()
+            .filter(|(_, (_, s))| hook::peer_gone(s))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone_hooks {
+            self.pending_hooks.remove(&id);
+            self.emit(json!({"type": "request_end", "request_id": id}));
         }
         // A held hook Claude Code killed (answered in the dialog, timed out): the request, if
         // still on screen, is answered with keys from now on.
@@ -1594,7 +1626,56 @@ impl Engine {
                 request_id,
                 decision,
                 message,
-            } => self.answer_permission(request_id, decision, message.as_deref()),
+                updated_input,
+                updated_permissions,
+            } => self.answer_permission(
+                request_id,
+                decision,
+                message.as_deref(),
+                updated_input.as_ref(),
+                updated_permissions.as_ref(),
+            ),
+            Command::SubscribeHooks { events } => {
+                self.subscribed_hooks = events.iter().cloned().collect();
+                if let Some(h) = &self.hooks {
+                    h.set_subscribed(&self.subscribed_hooks);
+                }
+                let mut sorted: Vec<String> = self.subscribed_hooks.iter().cloned().collect();
+                sorted.sort();
+                Ok(json!({"events": sorted}))
+            }
+            Command::AnswerHook {
+                request_id,
+                action,
+                reason,
+                updated_input,
+                additional_context,
+                system_message,
+                continue_session,
+            } => {
+                let Some((event, stream)) = self.pending_hooks.remove(request_id) else {
+                    return err(
+                        "unknown_request",
+                        format!("没有等待作答的 hook 请求：{request_id}"),
+                    );
+                };
+                let output = hook::build_hook_output(
+                    &event,
+                    action.as_str(),
+                    reason.as_deref(),
+                    updated_input.as_ref(),
+                    additional_context.as_deref(),
+                    system_message.as_deref(),
+                    *continue_session,
+                );
+                let replied = hook::send_reply(stream, output).is_ok();
+                self.emit(json!({"type": "request_end", "request_id": request_id}));
+                if replied {
+                    Ok(json!({"event": event, "action": action.as_str()}))
+                } else {
+                    err("timeout", "hook 进程在回复前已经退出")
+                }
+            }
             Command::AnswerQuestion {
                 request_id,
                 answers,

@@ -83,7 +83,8 @@ pub fn resolve_target(roots: &Roots, target: &str) -> Result<Pane> {
     bail!("找不到 {target}：既不是运行中的 Holder，也不是运行中的 Session")
 }
 
-const ATTACH_USAGE: &str = "用法：ccrpc attach [--log FILE] <Holder ID | sessionId>";
+const ATTACH_USAGE: &str =
+    "用法：ccrpc attach [--log FILE] [--subscribe-hooks EVENTS] <Holder ID | sessionId>";
 
 /// The error of an ending whose reason already went out as an event (`fork` with an error,
 /// `start_failed`): the process still ends with it, but no `fatal` is added.
@@ -122,10 +123,29 @@ pub fn cmd_new(roots: &Roots, args: &[String]) -> Result<()> {
 
 fn attach(roots: &Roots, args: &[String]) -> Result<()> {
     let mut target = None;
+    let mut subscribe_hooks = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--log" => crate::log::open(Path::new(it.next().context("--log 需要文件")?))?,
+            "--subscribe-hooks" => {
+                let raw = it.next().context("--subscribe-hooks 需要 hook 事件名")?;
+                for ev in raw.split(',') {
+                    let ev = ev.trim();
+                    if ev.is_empty() {
+                        continue;
+                    }
+                    if !crate::hook::is_subscribable_event(ev) {
+                        bail!(
+                            "--subscribe-hooks 不支持事件 {ev}（可选：{}）",
+                            crate::hook::SUBSCRIBABLE_EVENTS.join(" / ")
+                        );
+                    }
+                    if !subscribe_hooks.iter().any(|x| x == ev) {
+                        subscribe_hooks.push(ev.to_string());
+                    }
+                }
+            }
             t if target.is_none() && !t.starts_with('-') => target = Some(t.to_string()),
             _ => bail!(ATTACH_USAGE),
         }
@@ -158,7 +178,9 @@ fn attach(roots: &Roots, args: &[String]) -> Result<()> {
     {
         bail!("已有 ccrpc 连着这个 Session");
     }
-    run_engine(Engine::open(roots.clone(), &pane, Out::stdout())?)
+    let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
+    e.subscribed_hooks = subscribe_hooks.into_iter().collect();
+    run_engine(e)
 }
 
 fn new(roots: &Roots, args: &[String]) -> Result<()> {
@@ -237,6 +259,7 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     e.made_pane = fork.is_none();
     e.fork = fork;
     e.guardrails = guardrails::Guardrails::new(opts.max_turns, opts.max_budget_usd);
+    e.subscribed_hooks = opts.subscribe_hooks.into_iter().collect();
     run_engine(e)
 }
 

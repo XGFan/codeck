@@ -45,6 +45,8 @@ pub struct LaunchOptions {
     // Execution guardrails enforced by ccrpc (ADR-0004)
     pub max_turns: Option<u64>,
     pub max_budget_usd: Option<f64>,
+    // Opt-in hook forwarding (ADR-0005)
+    pub subscribe_hooks: Vec<String>,
     // Extra passthrough arguments after `--`
     pub extra_claude_args: Vec<String>,
 }
@@ -78,6 +80,7 @@ impl Default for LaunchOptions {
             agents: None,
             max_turns: None,
             max_budget_usd: None,
+            subscribe_hooks: Vec::new(),
             extra_claude_args: Vec::new(),
         }
     }
@@ -250,6 +253,24 @@ pub fn parse_shared_flag<'a>(
                 bail!("--max-budget-usd 必须是非负有限数字");
             }
             opts.max_budget_usd = Some(v);
+        }
+        "--subscribe-hooks" => {
+            let raw = it.next().context("--subscribe-hooks 需要 hook 事件名")?;
+            for ev in raw.split(',') {
+                let ev = ev.trim();
+                if ev.is_empty() {
+                    continue;
+                }
+                if !crate::hook::is_subscribable_event(ev) {
+                    bail!(
+                        "--subscribe-hooks 不支持事件 {ev}（可选：{}）",
+                        crate::hook::SUBSCRIBABLE_EVENTS.join(" / ")
+                    );
+                }
+                if !opts.subscribe_hooks.iter().any(|x| x == ev) {
+                    opts.subscribe_hooks.push(ev.to_string());
+                }
+            }
         }
         _ => return Ok(false),
     }

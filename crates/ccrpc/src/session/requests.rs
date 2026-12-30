@@ -564,6 +564,8 @@ impl Engine {
         request_id: &str,
         decision: &Decision,
         message: Option<&str>,
+        updated_input: Option<&Value>,
+        updated_permissions: Option<&Value>,
     ) -> CmdResult {
         self.check_request(WaitKind::Permission, request_id)?;
         // A message that cannot be sent is refused before the decision goes out.
@@ -585,9 +587,15 @@ impl Engine {
         {
             self.requests[idx].reply = None;
         }
-        // "Always allow" is the dialog's own option: the rule it adds (`python3 *`) is not the
-        // suggestion the hook gets (the exact command). The held hook is let go after the key.
-        if *decision == Decision::AllowAlways && self.requests[idx].reply.is_some() {
+        let has_hook_updates = updated_input.is_some() || updated_permissions.is_some();
+        // "Always allow" without explicit hook updates uses the dialog's own option: the rule it
+        // adds (`python3 *`) is not the suggestion the hook gets (the exact command). When the
+        // caller supplies `updated_input` or `updated_permissions`, answer directly through the
+        // held hook instead.
+        if *decision == Decision::AllowAlways
+            && !has_hook_updates
+            && self.requests[idx].reply.is_some()
+        {
             let held = self.requests[idx].reply.take();
             let res = self.answer_permission_on_screen(request_id, decision, None);
             if res.is_err()
@@ -599,7 +607,9 @@ impl Engine {
         }
         if self.requests[idx].reply.is_some() {
             let output = match decision {
-                Decision::Allow | Decision::AllowAlways => hook::allow_output(None, None),
+                Decision::Allow | Decision::AllowAlways => {
+                    hook::allow_output(updated_permissions.cloned(), updated_input.cloned())
+                }
                 Decision::Deny => hook::deny_output(message),
             };
             let stream = self.requests[idx].reply.take().expect("held");
@@ -608,6 +618,12 @@ impl Engine {
                 return self.wait_leave_request(request_id);
             }
             // The hook was gone after all: the dialog is still there for keys.
+        }
+        if has_hook_updates {
+            return err(
+                "unsupported",
+                "当前审批不是经 hook 挂起的，无法修改工具输入或权限规则",
+            );
         }
         self.answer_permission_on_screen(request_id, decision, message)
     }
