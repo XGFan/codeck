@@ -4,13 +4,13 @@ import type { Node } from "@/ipc/bindings";
 /** 毫秒时间戳 -> "10:42"。 */
 export const clock = (ms: number | null | undefined): string => (ms == null ? "" : format(ms, "HH:mm"));
 
-/** The turn node `id` is in: from the prompt (one of `promptIds`) before it up to the next one. */
-export function turnAt(nodes: readonly Node[], promptIds: ReadonlySet<string>, id: string) {
+/** The turn node `id` is in: from the node that starts one (in `starts`) before it up to the next. */
+export function turnAt(nodes: readonly Node[], starts: ReadonlySet<string>, id: string) {
   const at = nodes.findIndex((n) => n.id === id);
   let start = at;
-  while (start >= 0 && !promptIds.has(nodes[start]!.id)) start--;
+  while (start >= 0 && !starts.has(nodes[start]!.id)) start--;
   const messageIds: string[] = [];
-  for (let i = Math.max(start + 1, 0); at >= 0 && i < nodes.length && !promptIds.has(nodes[i]!.id); i++) {
+  for (let i = Math.max(start + 1, 0); at >= 0 && i < nodes.length && !starts.has(nodes[i]!.id); i++) {
     const b = nodes[i]!.body;
     if (b.kind === "assistant" && b.messageId) messageIds.push(b.messageId);
   }

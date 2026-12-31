@@ -214,11 +214,16 @@ export function TranscriptList({
   const forkable = rewind?.forkable ?? NO_PROMPTS;
   // The prompts shown: a prompt just sent stays a placeholder at the end until it is among them.
   const promptIds = useMemo(() => new Set(rows.flatMap((r) => (r.kind === "prompt" ? [r.node.id] : []))), [rows]);
+  // Where a round starts: at a prompt, or a notification that woke Claude after its answer.
+  const starts = useMemo(
+    () => new Set([...promptIds, ...rows.flatMap((r) => (r.kind === "notification" && r.starts ? [r.node.id] : []))]),
+    [promptIds, rows],
+  );
 
   const names = useMemo(() => peerNames(transcript.nodes), [transcript.nodes]);
   // Always the latest, without a new context (which draws every row again) each time the transcript grows.
   const turnOf = useRef<TranscriptCtx["turnOf"]>(null!);
-  turnOf.current = (nodeId) => turnAt(transcript.nodes, promptIds, nodeId);
+  turnOf.current = (nodeId) => turnAt(transcript.nodes, starts, nodeId);
   const ctx = useMemo<TranscriptCtx>(() => {
     const runs = new Map<string, SubagentRun>();
     for (const r of extraRuns ?? []) runs.set(r.agentId, r);
