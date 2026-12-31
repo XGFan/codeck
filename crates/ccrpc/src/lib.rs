@@ -3,6 +3,7 @@ pub mod analyze;
 pub mod cli;
 pub mod history;
 pub mod hook;
+pub mod launch;
 pub mod layout;
 pub mod locate;
 pub mod log;

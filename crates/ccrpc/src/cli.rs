@@ -14,7 +14,13 @@ use crate::toh::Pane;
 use crate::wake::{FsWatch, Wake};
 
 const USAGE: &str = "用法：ccrpc [--toh-state-dir DIR] [--claude-config-dir DIR] <命令>
-  ccrpc new [--cwd DIR] [--size COLSxROWS] [--hidden] [--log FILE] [-- claude 参数…]
+  ccrpc new [--cwd DIR] [--size COLSxROWS] [--hidden] [--log FILE]
+            [--model MODEL] [--fallback-model MODEL] [--permission-mode MODE] [--effort LEVEL]
+            [--system-prompt TEXT] [--append-system-prompt TEXT]
+            [--system-prompt-file FILE] [--append-system-prompt-file FILE]
+            [--allowed-tools LIST] [--disallowed-tools LIST] [--tools LIST]
+            [--add-dir DIR]… [--mcp-config PATH|JSON]… [--strict-mcp-config]
+            [--setting-sources LIST] [--agents JSON|@FILE] [-- claude 参数…]
   ccrpc new … --fork <sessionId> [--fork-at <uuid>] [--fork-restore conversation|both] [--fork-title 标题] [-- claude 参数…]
   ccrpc attach [--log FILE] <Holder ID | sessionId>
   ccrpc ls [--json [--watch]]
