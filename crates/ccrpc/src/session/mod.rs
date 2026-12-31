@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -35,6 +35,7 @@ mod code_calls;
 mod drive;
 mod fork;
 mod guardrails;
+mod hooks;
 mod model;
 mod pending_texts;
 mod reported;
@@ -212,6 +213,15 @@ pub struct Engine {
     state_dir: PathBuf,
     /// The Session's hook socket, bound once claude is found.
     hooks: Option<HookServer>,
+    /// Shared hook subscriptions read by the HookServer accept thread.
+    hook_subs: Arc<RwLock<hook::HookSubscriptions>>,
+    /// Extra hook events (outside `plugin::EVENTS`) registered via a companion plugin at launch.
+    extra_hook_events: HashSet<String>,
+    /// Blocking non-PermissionRequest hooks currently awaiting `answer_hook`.
+    pending_hooks: Vec<hooks::PendingHook>,
+    pending_hook_seq: u64,
+    /// Monotonic counter incremented when a blocking `UserPromptSubmit` hook blocks a prompt.
+    blocked_prompt_seq: u64,
     pre_tools: VecDeque<PreTool>,
     /// Code Mode: the code running and the calls it makes, from the plugin's hooks.
     code_calls: code_calls::CodeCalls,
@@ -430,6 +440,8 @@ fn serves_in_wait(c: &Command) -> bool {
             | Command::GetToolResult { .. }
             | Command::GetImage { .. }
             | Command::SetLimits { .. }
+            | Command::SubscribeHooks { .. }
+            | Command::AnswerHook { .. }
     )
 }
 
@@ -453,6 +465,11 @@ impl Engine {
             roots,
             state_dir: hook::state_dir(),
             hooks: None,
+            hook_subs: Arc::new(RwLock::new(hook::HookSubscriptions::default())),
+            extra_hook_events: HashSet::new(),
+            pending_hooks: Vec::new(),
+            pending_hook_seq: 0,
+            blocked_prompt_seq: 0,
             pre_tools: VecDeque::new(),
             code_calls: code_calls::CodeCalls::default(),
             pending_texts: pending_texts::PendingTexts::default(),
@@ -598,6 +615,7 @@ impl Engine {
     fn sync_requests(&mut self) {
         let facts = reported::Facts {
             open: self.requests.iter().map(|r| r.id.clone()).collect(),
+            open_hooks: self.pending_hooks.iter().map(|h| h.id.clone()).collect(),
             screen_question: self
                 .pending_ask()
                 .map(|p| p.id.clone())
@@ -652,7 +670,12 @@ impl Engine {
             self.claude_pid = Some(p.pid);
             self.claude_seen_at = Some(Instant::now());
             // Listen before reading the check-in: a SessionStart in between still reaches us.
-            match HookServer::bind(&self.state_dir, p.pid, self.wake.clone()) {
+            match HookServer::bind_with_subs(
+                &self.state_dir,
+                p.pid,
+                self.wake.clone(),
+                self.hook_subs.clone(),
+            ) {
                 Ok(h) => self.hooks = Some(h),
                 Err(e) => self.fatal = Some(format!("{e:#}")),
             }
@@ -795,7 +818,12 @@ impl Engine {
                 copied = tail::entry_uuids(&old);
             }
         }
-        match HookServer::bind(&self.state_dir, pid.unwrap_or(pane_pid), self.wake.clone()) {
+        match HookServer::bind_with_subs(
+            &self.state_dir,
+            pid.unwrap_or(pane_pid),
+            self.wake.clone(),
+            self.hook_subs.clone(),
+        ) {
             Ok(h) => self.hooks = Some(h),
             Err(e) => {
                 self.fatal = Some(format!("{e:#}"));
@@ -856,6 +884,7 @@ impl Engine {
                 self.context_tokens = None;
                 self.context_window = None;
                 self.info_sent = None;
+                self.clear_pending_hooks();
                 self.reported.clear();
                 self.announced = None;
                 self.tasks_sent = None;
@@ -1055,8 +1084,11 @@ impl Engine {
         if self.answered_until.is_some_and(|t| Instant::now() >= t) {
             self.answered_until = None;
         }
+        self.prune_dead_hooks();
         self.update_state();
-        let idle_since = self.idle_at.filter(|_| self.state == State::Idle);
+        let idle_since = self
+            .idle_at
+            .filter(|_| self.state == State::Idle && !self.has_pending_blocking_hook("Stop"));
         let out = self.turns.poll(Instant::now(), idle_since);
         self.apply_turns(out);
         self.refresh_announcement();
@@ -1326,6 +1358,7 @@ impl Engine {
             return;
         }
         self.exited = true;
+        self.clear_pending_hooks();
         // Every request is over with the Session: no `request_end` for each.
         self.reported.clear();
         self.set_state(State::Exited);
@@ -1515,6 +1548,7 @@ impl Engine {
         !self.settle_armed
             && self.state == State::Idle
             && !self.turns.active()
+            && self.pending_hooks.is_empty()
             && self.queue.is_empty()
             && self.deferred.is_empty()
     }
@@ -1632,13 +1666,43 @@ impl Engine {
                 request_id,
                 decision,
                 message,
+                interrupt,
+                updated_input,
+                updated_permissions,
             } => {
                 // The message is a steer or the next prompt: refused before the answer goes out.
                 if message.is_some() {
                     self.guardrails.check_before_input(self.turns.active())?;
                 }
-                self.answer_permission(request_id, decision, message.as_deref())
+                self.answer_permission(
+                    request_id,
+                    decision,
+                    message.as_deref(),
+                    *interrupt,
+                    updated_input.as_ref(),
+                    updated_permissions.as_deref(),
+                )
             }
+            Command::SubscribeHooks { events } => self.subscribe_hooks(events.as_deref()),
+            Command::AnswerHook {
+                request_id,
+                decision,
+                reason,
+                updated_input,
+                additional_context,
+                r#continue,
+                stop_reason,
+                system_message,
+            } => self.answer_hook(
+                request_id,
+                *decision,
+                reason.as_deref(),
+                updated_input.as_ref(),
+                additional_context.as_deref(),
+                *r#continue,
+                stop_reason.as_deref(),
+                system_message.as_deref(),
+            ),
             Command::AnswerQuestion {
                 request_id,
                 answers,
@@ -1901,6 +1965,7 @@ impl Engine {
         if !self.settle_armed
             || self.state != State::Idle
             || self.turns.active()
+            || !self.pending_hooks.is_empty()
             || !self.queue.is_empty()
             || !self.deferred.is_empty()
             || self.idle_at.is_none_or(|t| t.elapsed() < STOP_SETTLE)
@@ -1962,8 +2027,17 @@ impl Engine {
             }
         };
         for line in fresh {
-            let now = self.deferred.is_empty()
-                && !matches!(rpc::parse_line(&line), Ok(r) if !early(&r.command));
+            let parsed = rpc::parse_line(&line);
+            // `answer_hook` must never deadlock behind deferred commands waiting on the hook.
+            let is_answer_hook = matches!(
+                parsed,
+                Ok(Request {
+                    command: Command::AnswerHook { .. },
+                    ..
+                })
+            );
+            let now = is_answer_hook
+                || (self.deferred.is_empty() && !matches!(parsed, Ok(r) if !early(&r.command)));
             if now {
                 self.handle_line(&line);
             } else {

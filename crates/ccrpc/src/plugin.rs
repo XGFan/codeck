@@ -131,6 +131,62 @@ pub fn generate(root: &Path, exe: &Path) -> Result<PathBuf> {
     Ok(plugin)
 }
 
+/// Hook events that are NOT in the default plugin's [`EVENTS`] and therefore require a companion
+/// opt-in plugin when requested via `--subscribe-hooks`.
+pub fn extra_events(events: &[String]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for ev in events {
+        if let Some(&known) = crate::hook::EXTRA_HOOK_EVENTS
+            .iter()
+            .find(|&&k| k == ev.as_str())
+            && !out.contains(&known)
+        {
+            out.push(known);
+        }
+    }
+    out
+}
+
+/// Companion plugin `hooks/hooks.json` registering ONLY the requested extra opt-in events.
+pub fn extra_hooks_json(exe: &Path, events: &[&str]) -> Value {
+    let cmd = hook_command(exe);
+    let mut hooks = serde_json::Map::new();
+    for &event in events {
+        let h = json!({"type": "command", "command": cmd});
+        let mut entry = json!({"hooks": [h]});
+        if event == "Notification" {
+            entry["matcher"] = json!("*");
+        }
+        hooks.insert(event.to_string(), json!([entry]));
+    }
+    json!({"hooks": hooks})
+}
+
+/// Generates a minimal opt-in companion plugin directory containing ONLY `events` (no default
+/// hooks, no narration module), suitable for passing via `claude --plugin-dir`.
+pub fn generate_extra_hooks(root: &Path, exe: &Path, events: &[&str]) -> Result<PathBuf> {
+    let plugin = root.join("ccrpc-opt-in-hooks");
+    let write = |p: PathBuf, v: Value| -> Result<()> {
+        std::fs::create_dir_all(p.parent().context("没有上级目录")?)?;
+        std::fs::write(&p, serde_json::to_string_pretty(&v)? + "\n")
+            .with_context(|| format!("写不了 {}", p.display()))
+    };
+    write(
+        plugin.join(".claude-plugin/plugin.json"),
+        json!({
+            "name": "ccrpc-opt-in-hooks",
+            "version": plugin_version(),
+            "author": {"name": "ccrpc"},
+            "description": "ccrpc opt-in hook subscriptions",
+        }),
+    )?;
+    write(
+        plugin.join("hooks/hooks.json"),
+        extra_hooks_json(exe, events),
+    )?;
+    Ok(plugin)
+}
+
 fn claude(roots: &Roots, args: &[&str]) -> Result<std::process::Output> {
     let mut c = Command::new("claude");
     c.args(args).env("CLAUDE_CONFIG_DIR", &roots.claude_config);
@@ -358,5 +414,48 @@ mod tests {
         assert!(js.starts_with(&format!(
             r#"const HOOK = ["/x/ccrpc","hook","--protocol","{HOOK_PROTOCOL}"];"#
         )));
+    }
+
+    #[test]
+    fn default_hooks_json_excludes_opt_in_extra_events() {
+        let v = hooks_json(Path::new("/x/ccrpc"));
+        let map = v["hooks"].as_object().unwrap();
+        assert_eq!(map.len(), 13);
+        for extra in [
+            "Notification",
+            "SessionEnd",
+            "TaskCompleted",
+            "TeammateIdle",
+            "ConfigChange",
+            "PostCompact",
+        ] {
+            assert!(
+                !map.contains_key(extra),
+                "default plugin must not register {extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn generates_minimal_companion_plugin_for_extra_events() {
+        let extra = extra_events(&[
+            "PreToolUse".into(),
+            "Notification".into(),
+            "SessionEnd".into(),
+            "Notification".into(),
+        ]);
+        assert_eq!(extra, vec!["Notification", "SessionEnd"]);
+
+        let d = tempfile::tempdir().unwrap();
+        let p = generate_extra_hooks(d.path(), Path::new("/x/ccrpc"), &extra).unwrap();
+        assert_eq!(p, d.path().join("ccrpc-opt-in-hooks"));
+        assert!(p.join(".claude-plugin/plugin.json").is_file());
+        assert!(!p.join("hooks/narration.js").exists());
+        let hooks: Value =
+            serde_json::from_slice(&std::fs::read(p.join("hooks/hooks.json")).unwrap()).unwrap();
+        let map = hooks["hooks"].as_object().unwrap();
+        assert_eq!(map.len(), 2);
+        assert!(map.contains_key("Notification"));
+        assert!(map.contains_key("SessionEnd"));
     }
 }

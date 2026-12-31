@@ -4235,3 +4235,115 @@ fn mock_model_budget_aborts_running_turns() {
     assert_eq!(t["stop_reason"], "max_budget_usd", "{t}");
     assert!(!env.work.join("mock-tool.txt").exists());
 }
+
+/// Opt-in blocking `Stop` hook: delaying the reply must not trigger a premature `turn_end`,
+/// and answering `block` keeps the turn alive until a subsequent `Stop` is allowed.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_stop_hook_delay_and_block() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    let sub = rpc.call(
+        "sub1",
+        json!({"type": "subscribe_hooks", "events": [{"event": "Stop", "blocking": true}]}),
+    );
+    assert_eq!(sub["restart_required"], json!([]), "{sub}");
+
+    rpc.forget();
+    rpc.call("p1", json!({"type": "prompt", "text": "hello"}));
+    let h1 = rpc.until("blocking Stop hook #1", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event" && v["event"] == "Stop" && v["blocking"] == true
+    });
+    let rid1 = h1["request_id"].as_str().unwrap().to_string();
+    // Hold the Stop hook longer than ABORT_GRACE (1500ms) and verify no premature turn_end.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        !rpc.seen.iter().any(|v| v["type"] == "turn_end"),
+        "premature turn_end while Stop hook was pending: {:?}",
+        rpc.seen
+    );
+    // Block the first Stop so the turn continues.
+    rpc.call(
+        "ah1",
+        json!({"type": "answer_hook", "request_id": rid1, "decision": "block", "reason": "continue once"}),
+    );
+    let h2 = rpc.until("blocking Stop hook #2", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event"
+            && v["event"] == "Stop"
+            && v["blocking"] == true
+            && v["request_id"] != rid1
+    });
+    let rid2 = h2["request_id"].as_str().unwrap().to_string();
+    assert!(
+        !rpc.seen.iter().any(|v| v["type"] == "turn_end"),
+        "turn_end emitted despite blocked Stop: {:?}",
+        rpc.seen
+    );
+    rpc.call(
+        "ah2",
+        json!({"type": "answer_hook", "request_id": rid2, "decision": "allow"}),
+    );
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], false, "{t}");
+}
+
+/// `PreToolUse` `updated_input` rewrite + `PermissionRequest` correlation + `answer_permission`
+/// validation (invalid `updated_permissions` keeps the pending request alive) and rewrite.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_pretool_rewrite_and_permission_rewrite() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.call(
+        "sub1",
+        json!({"type": "subscribe_hooks", "events": [{"event": "PreToolUse", "blocking": true}]}),
+    );
+    rpc.forget();
+    rpc.call("p1", json!({"type": "prompt", "text": "MOCK-TOOL please"}));
+    let pre = rpc.until("blocking PreToolUse", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event" && v["event"] == "PreToolUse" && v["blocking"] == true
+    });
+    let pre_id = pre["request_id"].as_str().unwrap().to_string();
+    let rewritten = json!({"command": "printf pretool-rewritten > mock-tool.txt"});
+    rpc.call(
+        "ah1",
+        json!({"type": "answer_hook", "request_id": pre_id, "decision": "ask", "updated_input": rewritten}),
+    );
+
+    // PermissionRequest must still correlate with the PreToolUse call despite input rewrite.
+    let perm = rpc.event("permission_request", Duration::from_secs(30));
+    let perm_id = perm["request_id"].as_str().unwrap().to_string();
+
+    // Invalid updated_permissions (setMode) must return bad_request and keep the request alive.
+    rpc.send(json!({
+        "id": "bad1",
+        "type": "answer_permission",
+        "request_id": perm_id,
+        "decision": "allow",
+        "updated_permissions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]
+    }));
+    let bad = rpc.until("bad1 response", Duration::from_secs(15), |v| {
+        v["id"] == "bad1"
+    });
+    assert_eq!(bad["error"]["code"], "bad_request", "{bad}");
+
+    // Valid answer_permission with updated_input succeeds on the same request_id.
+    rpc.call(
+        "ok1",
+        json!({
+            "type": "answer_permission",
+            "request_id": perm_id,
+            "decision": "allow",
+            "updated_input": {"command": "printf perm-rewritten > mock-tool.txt"}
+        }),
+    );
+    rpc.event("turn_end", Duration::from_secs(30));
+    let content = std::fs::read_to_string(env.work.join("mock-tool.txt")).unwrap();
+    assert_eq!(content, "perm-rewritten");
+}

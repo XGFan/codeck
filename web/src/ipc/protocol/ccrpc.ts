@@ -189,6 +189,49 @@ export interface SetLimitsData {
   unknown_pricing_model: string | null;
 }
 
+export interface PermissionRule {
+  toolName: string;
+  ruleContent?: string;
+}
+
+export type PermissionDestination = "userSettings" | "projectSettings" | "localSettings" | "session" | "cliArg";
+
+export type PermissionUpdate =
+  | {
+      type: "addRules" | "replaceRules" | "removeRules";
+      rules: PermissionRule[];
+      behavior: "allow" | "deny" | "ask";
+      destination: PermissionDestination;
+    }
+  | {
+      type: "addDirectories" | "removeDirectories";
+      directories: string[];
+      destination: PermissionDestination;
+    };
+
+export interface HookSubscription {
+  event: string;
+  blocking?: boolean;
+  matcher?: string | null;
+}
+
+export interface SubscribeHooksData {
+  subscriptions: HookSubscription[];
+  restart_required: string[];
+}
+
+export interface AnswerHookData {
+  state: StateName;
+}
+
+export interface HookEvent {
+  type: "hook_event";
+  event: string;
+  request_id: string | null;
+  blocking: boolean;
+  input: Record<string, unknown>;
+}
+
 export interface TurnEndEvent {
   type: "turn_end";
   prompt_id: string | null;
@@ -365,6 +408,7 @@ export type EventMsg =
   /** ccrpc cannot go on: the last line on stdout, then it exits with 1. */
   | { type: "fatal"; message: string }
   | ForkEvent
+  | HookEvent
   | { type: "session_exit" };
 
 export type StartFailedCode = "untrusted" | "exited" | "no_claude";

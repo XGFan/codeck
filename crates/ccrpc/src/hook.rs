@@ -13,8 +13,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -343,8 +343,259 @@ pub fn run_hook(args: &[String]) {
     }
 }
 
-/// Sends the event to the listening ccrpc; for a PermissionRequest waits for its reply and
-/// returns the hook output to print (none when ccrpc passes or goes away).
+/// Hook events already registered by the default ccrpc plugin (zero extra plugin overhead).
+pub const CORE_HOOK_EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionDenied",
+    "Stop",
+    "StopFailure",
+    "SubagentStart",
+    "SubagentStop",
+    "PreCompact",
+];
+
+/// Extra opt-in hook events registered only when requested via `--subscribe-hooks`.
+pub const EXTRA_HOOK_EVENTS: &[&str] = &[
+    "Notification",
+    "SessionEnd",
+    "PostCompact",
+    "TeammateIdle",
+    "TaskCompleted",
+];
+
+/// Hook events that may block and return a decision / output to Claude Code.
+pub const INTERCEPTABLE_HOOK_EVENTS: &[&str] = &[
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "UserPromptSubmit",
+    "Stop",
+    "SubagentStop",
+];
+
+/// Whether `event` is a known subscribable hook event (excludes `PermissionRequest` and
+/// `MessageDisplay`, which have dedicated ccrpc mechanisms).
+pub fn is_subscribable_hook(event: &str) -> bool {
+    CORE_HOOK_EVENTS.contains(&event) || EXTRA_HOOK_EVENTS.contains(&event)
+}
+
+/// Whether `event` supports blocking interception (`answer_hook`).
+pub fn is_interceptable_hook(event: &str) -> bool {
+    INTERCEPTABLE_HOOK_EVENTS.contains(&event)
+}
+
+/// Whether `event` carries a `tool_name` that `matcher` can filter on.
+pub fn is_tool_hook(event: &str) -> bool {
+    matches!(event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure")
+}
+
+/// One active hook subscription entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookSub {
+    pub event: String,
+    pub blocking: bool,
+    pub matcher: Option<String>,
+}
+
+impl HookSub {
+    /// Whether this subscription matches `event` and `input` (for tool hooks, `matcher` filters
+    /// by `tool_name` when present).
+    pub fn matches(&self, event: &str, input: &Value) -> bool {
+        if self.event != event {
+            return false;
+        }
+        let Some(m) = self.matcher.as_deref() else {
+            return true;
+        };
+        if m == "*" {
+            return true;
+        }
+        input["tool_name"].as_str().is_some_and(|name| name == m)
+    }
+}
+
+/// Active opt-in hook subscriptions shared between `Engine` and `HookServer`.
+#[derive(Debug, Default, Clone)]
+pub struct HookSubscriptions {
+    subs: Vec<HookSub>,
+}
+
+impl HookSubscriptions {
+    pub fn new(subs: Vec<HookSub>) -> Self {
+        Self { subs }
+    }
+
+    pub fn list(&self) -> &[HookSub] {
+        &self.subs
+    }
+
+    pub fn set(&mut self, subs: Vec<HookSub>) {
+        self.subs = subs;
+    }
+
+    /// Whether any subscription matches `(event, input)`.
+    pub fn matches(&self, event: &str, input: &Value) -> bool {
+        self.subs.iter().any(|s| s.matches(event, input))
+    }
+
+    /// Whether `(event, input)` should hold the hook socket waiting for a reply.
+    pub fn is_blocking(&self, event: &str, input: &Value) -> bool {
+        is_interceptable_hook(event)
+            && self
+                .subs
+                .iter()
+                .any(|s| s.blocking && s.matches(event, input))
+    }
+}
+
+const VALID_PERMISSION_BEHAVIORS: &[&str] = &["allow", "deny", "ask"];
+const VALID_PERMISSION_DESTINATIONS: &[&str] = &[
+    "userSettings",
+    "projectSettings",
+    "localSettings",
+    "session",
+    "cliArg",
+];
+
+/// Strictly validates `updated_permissions` entries for `answer_permission`.
+/// Rejects `setMode`, missing/unknown `type`, invalid or missing fields, and unknown keys.
+pub fn validate_permission_updates(entries: &[Value]) -> std::result::Result<(), String> {
+    if entries.is_empty() {
+        return Err("answer_permission 的 updated_permissions 不能为空".into());
+    }
+    for (i, entry) in entries.iter().enumerate() {
+        let Some(obj) = entry.as_object() else {
+            return Err(format!(
+                "answer_permission 的 updated_permissions[{i}] 必须是对象"
+            ));
+        };
+        let Some(ty) = obj.get("type").and_then(Value::as_str) else {
+            return Err(format!(
+                "answer_permission 的 updated_permissions[{i}] 缺少字符串字段 type"
+            ));
+        };
+        if let Some(dest) = obj.get("destination") {
+            let valid_dest = dest
+                .as_str()
+                .is_some_and(|d| VALID_PERMISSION_DESTINATIONS.contains(&d));
+            if !valid_dest {
+                return Err(format!(
+                    "answer_permission 的 updated_permissions[{i}].destination 不合法"
+                ));
+            }
+        }
+        match ty {
+            "setMode" => {
+                return Err(format!(
+                    "answer_permission 的 updated_permissions[{i}] 不支持 setMode，请使用 set_mode 命令"
+                ));
+            }
+            "addRules" | "replaceRules" | "removeRules" => {
+                if obj
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "type" | "rules" | "behavior" | "destination"))
+                {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 含有不支持的字段"
+                    ));
+                }
+                let Some(behavior) = obj.get("behavior").and_then(Value::as_str) else {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 缺少 behavior"
+                    ));
+                };
+                if !VALID_PERMISSION_BEHAVIORS.contains(&behavior) {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}].behavior 只能是 allow / deny / ask"
+                    ));
+                }
+                let Some(rules) = obj.get("rules").and_then(Value::as_array) else {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 缺少 rules 数组"
+                    ));
+                };
+                if rules.is_empty() {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}].rules 不能为空"
+                    ));
+                }
+                for (j, rule) in rules.iter().enumerate() {
+                    let Some(ro) = rule.as_object() else {
+                        return Err(format!(
+                            "answer_permission 的 updated_permissions[{i}].rules[{j}] 必须是对象"
+                        ));
+                    };
+                    if ro
+                        .keys()
+                        .any(|k| !matches!(k.as_str(), "toolName" | "ruleContent"))
+                    {
+                        return Err(format!(
+                            "answer_permission 的 updated_permissions[{i}].rules[{j}] 含有不支持的字段"
+                        ));
+                    }
+                    let valid_tool = ro
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !valid_tool {
+                        return Err(format!(
+                            "answer_permission 的 updated_permissions[{i}].rules[{j}] 缺少非空字符串 toolName"
+                        ));
+                    }
+                    if let Some(rc) = ro.get("ruleContent")
+                        && !rc.is_string()
+                    {
+                        return Err(format!(
+                            "answer_permission 的 updated_permissions[{i}].rules[{j}].ruleContent 必须是字符串"
+                        ));
+                    }
+                }
+            }
+            "addDirectories" | "removeDirectories" => {
+                if obj
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "type" | "directories" | "destination"))
+                {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 含有不支持的字段"
+                    ));
+                }
+                let Some(dirs) = obj.get("directories").and_then(Value::as_array) else {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 缺少 directories 数组"
+                    ));
+                };
+                if dirs.is_empty() {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}].directories 不能为空"
+                    ));
+                }
+                if dirs
+                    .iter()
+                    .any(|d| d.as_str().is_none_or(|s| s.trim().is_empty()))
+                {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}].directories 必须都是非空字符串"
+                    ));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "answer_permission 的 updated_permissions[{i}] 不支持 type: {other}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Sends the event to the listening ccrpc; for a PermissionRequest or interceptable hook waits for
+/// its reply and returns the hook output to print (none when ccrpc passes, is unsubscribed, or
+/// goes away — unsubscribed hooks get immediate EOF from `HookServer`).
 fn forward(sock: &Path, event: &str, input: Value) -> Option<String> {
     // Only a socket in this user's private directory speaks for ccrpc.
     if !dir_is_private(sock.parent()?) {
@@ -354,14 +605,83 @@ fn forward(sock: &Path, event: &str, input: Value) -> Option<String> {
     let line = serde_json::to_string(&json!({"v": HOOK_PROTOCOL, "input": input})).ok()?;
     s.write_all(line.as_bytes()).ok()?;
     s.write_all(b"\n").ok()?;
-    if event != "PermissionRequest" {
+    if event != "PermissionRequest" && !is_interceptable_hook(event) {
         return None;
     }
     let mut reply = String::new();
-    BufReader::new(s).read_line(&mut reply).ok()?;
+    let n = BufReader::new(s).read_line(&mut reply).ok()?;
+    if n == 0 {
+        return None;
+    }
     let v: Value = serde_json::from_str(reply.trim()).ok()?;
     let out = v.get("output").filter(|o| !o.is_null())?;
-    serde_json::to_string(&checked_decision(out)?).ok()
+    let checked = if event == "PermissionRequest" {
+        checked_decision(out)?
+    } else {
+        checked_hook_output(event, out)?
+    };
+    serde_json::to_string(&checked).ok()
+}
+
+/// Validates and rebuilds a non-PermissionRequest hook output from only allowed Claude Code hook
+/// fields for `event`.
+fn checked_hook_output(event: &str, out: &Value) -> Option<Value> {
+    let obj = out.as_object()?;
+    let mut clean = serde_json::Map::new();
+    if let Some(c) = obj.get("continue").and_then(Value::as_bool) {
+        clean.insert("continue".into(), Value::Bool(c));
+    }
+    if let Some(sr) = obj.get("stopReason").and_then(Value::as_str) {
+        clean.insert("stopReason".into(), Value::String(sr.into()));
+    }
+    if let Some(sm) = obj.get("systemMessage").and_then(Value::as_str) {
+        clean.insert("systemMessage".into(), Value::String(sm.into()));
+    }
+    if matches!(
+        event,
+        "Stop" | "SubagentStop" | "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure"
+    ) && let Some(dec) = obj.get("decision").and_then(Value::as_str)
+        && dec == "block"
+    {
+        clean.insert("decision".into(), Value::String("block".into()));
+        if let Some(r) = obj.get("reason").and_then(Value::as_str) {
+            clean.insert("reason".into(), Value::String(r.into()));
+        }
+    }
+    if let Some(hso) = obj.get("hookSpecificOutput").and_then(Value::as_object)
+        && hso.get("hookEventName").and_then(Value::as_str) == Some(event)
+    {
+        let mut h = serde_json::Map::new();
+        h.insert("hookEventName".into(), Value::String(event.into()));
+        match event {
+            "PreToolUse" => {
+                if let Some(pd) = hso.get("permissionDecision").and_then(Value::as_str)
+                    && matches!(pd, "allow" | "deny" | "ask")
+                {
+                    h.insert("permissionDecision".into(), Value::String(pd.into()));
+                }
+                if let Some(r) = hso.get("permissionDecisionReason").and_then(Value::as_str) {
+                    h.insert("permissionDecisionReason".into(), Value::String(r.into()));
+                }
+                if let Some(ui) = hso.get("updatedInput").filter(|v| v.is_object()) {
+                    h.insert("updatedInput".into(), ui.clone());
+                }
+                if let Some(ac) = hso.get("additionalContext").and_then(Value::as_str) {
+                    h.insert("additionalContext".into(), Value::String(ac.into()));
+                }
+            }
+            "PostToolUse" | "PostToolUseFailure" | "UserPromptSubmit" => {
+                if let Some(ac) = hso.get("additionalContext").and_then(Value::as_str) {
+                    h.insert("additionalContext".into(), Value::String(ac.into()));
+                }
+            }
+            _ => {}
+        }
+        if h.len() > 1 {
+            clean.insert("hookSpecificOutput".into(), Value::Object(h));
+        }
+    }
+    (!clean.is_empty()).then_some(Value::Object(clean))
 }
 
 /// The PermissionRequest output rebuilt from only the fields ccrpc ever sends: allow (with an
@@ -386,12 +706,8 @@ fn checked_decision(out: &Value) -> Option<Value> {
         }
         "deny" => {
             let msg = d.get("message").and_then(Value::as_str);
-            let interrupt = d.get("interrupt").and_then(Value::as_bool).unwrap_or(false);
-            let mut o = deny_output(msg);
-            if msg.is_some() && interrupt {
-                o["hookSpecificOutput"]["decision"]["interrupt"] = json!(true);
-            }
-            Some(o)
+            let interrupt = d.get("interrupt").and_then(Value::as_bool);
+            Some(deny_output_with(msg, interrupt))
         }
         _ => None,
     }
@@ -478,11 +794,29 @@ pub fn allow_output(updated_permissions: Option<Value>, updated_input: Option<Va
 /// PermissionRequest output denying the call. Without a message it interrupts the turn, as the
 /// dialog's No does; with one the model gets it as feedback and goes on.
 pub fn deny_output(message: Option<&str>) -> Value {
-    let d = match message {
-        Some(m) => json!({"behavior": "deny", "message": m}),
-        None => json!({"behavior": "deny", "interrupt": true}),
-    };
-    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": d}})
+    deny_output_with(message, None)
+}
+
+/// PermissionRequest output denying the call with optional explicit `interrupt`.
+pub fn deny_output_with(message: Option<&str>, interrupt: Option<bool>) -> Value {
+    let mut d = serde_json::Map::new();
+    d.insert("behavior".into(), json!("deny"));
+    if let Some(m) = message {
+        d.insert("message".into(), json!(m));
+    }
+    match interrupt {
+        Some(true) => {
+            d.insert("interrupt".into(), json!(true));
+        }
+        Some(false) => {
+            d.insert("interrupt".into(), json!(false));
+        }
+        None if message.is_none() => {
+            d.insert("interrupt".into(), json!(true));
+        }
+        None => {}
+    }
+    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": Value::Object(d)}})
 }
 
 /// Another ccrpc holds `claude_pid`'s lock (it is connected to that claude, or followed its
@@ -509,6 +843,22 @@ pub struct HookServer {
 impl HookServer {
     /// Binds `<state>/s/<claude pid>.sock`; fails when another ccrpc already listens there.
     pub fn bind(state: &Path, claude_pid: u32, wake: Arc<Wake>) -> Result<HookServer> {
+        Self::bind_with_subs(
+            state,
+            claude_pid,
+            wake,
+            Arc::new(RwLock::new(HookSubscriptions::default())),
+        )
+    }
+
+    /// Binds `<state>/s/<claude pid>.sock` with shared opt-in hook subscriptions.
+    /// Unsubscribed hooks get immediate EOF (zero waiting / zero polling).
+    pub fn bind_with_subs(
+        state: &Path,
+        claude_pid: u32,
+        wake: Arc<Wake>,
+        subs: Arc<RwLock<HookSubscriptions>>,
+    ) -> Result<HookServer> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
         let path = socket_path(state, claude_pid);
@@ -542,7 +892,7 @@ impl HookServer {
                     break;
                 }
                 let Ok(mut s) = conn else { continue };
-                let (tx, wake) = (tx.clone(), wake.clone());
+                let (tx, wake, subs) = (tx.clone(), wake.clone(), subs.clone());
                 // Each connection on its own: a slow one cannot hold up the others.
                 std::thread::spawn(move || {
                     let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
@@ -553,7 +903,12 @@ impl HookServer {
                         .as_str()
                         .unwrap_or_default()
                         .to_string();
-                    let reply = (event == "PermissionRequest").then(|| {
+                    let hold = event == "PermissionRequest"
+                        || subs
+                            .read()
+                            .ok()
+                            .is_some_and(|sub| sub.is_blocking(&event, &input));
+                    let reply = hold.then(|| {
                         let _ = s.set_read_timeout(None);
                         s
                     });
@@ -934,5 +1289,173 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("no hook message");
+    }
+
+    #[test]
+    fn validate_permission_updates_strictly_checks_entries() {
+        assert!(
+            validate_permission_updates(&[json!({
+                "type": "addRules",
+                "rules": [{"toolName": "Bash", "ruleContent": "echo *"}],
+                "behavior": "allow",
+                "destination": "session"
+            })])
+            .is_ok()
+        );
+        assert!(
+            validate_permission_updates(&[json!({
+                "type": "addDirectories",
+                "directories": ["/tmp/work"],
+                "destination": "localSettings"
+            })])
+            .is_ok()
+        );
+        for bad in [
+            vec![],
+            vec![json!("not-an-object")],
+            vec![json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"})],
+            vec![
+                json!({"rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session"}),
+            ],
+            vec![json!({"type": "unknownOp", "destination": "session"})],
+            vec![
+                json!({"type": "addRules", "rules": [], "behavior": "allow", "destination": "session"}),
+            ],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": ""}], "behavior": "allow", "destination": "session"}),
+            ],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": "Bash", "extra": 1}], "behavior": "allow", "destination": "session"}),
+            ],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "nope", "destination": "session"}),
+            ],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "badDest"}),
+            ],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session", "extra": true}),
+            ],
+            vec![json!({"type": "addDirectories", "directories": [], "destination": "session"})],
+            vec![json!({"type": "addDirectories", "directories": [""], "destination": "session"})],
+        ] {
+            assert!(
+                validate_permission_updates(&bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deny_output_with_preserves_explicit_interrupt() {
+        let def_msg = deny_output_with(Some("no"), None);
+        assert!(
+            def_msg["hookSpecificOutput"]["decision"]
+                .get("interrupt")
+                .is_none()
+        );
+        let def_empty = deny_output_with(None, None);
+        assert_eq!(
+            def_empty["hookSpecificOutput"]["decision"]["interrupt"],
+            json!(true)
+        );
+        let hard = deny_output_with(Some("stop"), Some(true));
+        assert_eq!(
+            hard["hookSpecificOutput"]["decision"]["interrupt"],
+            json!(true)
+        );
+        let soft = deny_output_with(None, Some(false));
+        assert_eq!(
+            soft["hookSpecificOutput"]["decision"]["interrupt"],
+            json!(false)
+        );
+        // checked_decision must preserve explicit interrupt: false
+        let checked = checked_decision(&soft).unwrap();
+        assert_eq!(
+            checked["hookSpecificOutput"]["decision"]["interrupt"],
+            json!(false)
+        );
+    }
+
+    #[test]
+    fn hook_server_respects_blocking_subscriptions_and_unsubscribed_zero_overhead() {
+        let dir = tempfile::tempdir().unwrap();
+        let subs = Arc::new(RwLock::new(HookSubscriptions::default()));
+        let server =
+            HookServer::bind_with_subs(dir.path(), 7777, Wake::new(), subs.clone()).unwrap();
+        let sock = socket_path(dir.path(), 7777);
+
+        // Unsubscribed interceptable hook: immediate EOF (None), server receives reply: None.
+        assert_eq!(
+            forward(
+                &sock,
+                "Stop",
+                json!({"hook_event_name": "Stop", "prompt_id": "p1"})
+            ),
+            None
+        );
+        let m = recv(&server);
+        assert_eq!(m.event, "Stop");
+        assert!(m.reply.is_none());
+
+        // Subscribe to PreToolUse (blocking, matcher="Bash") and Stop (observe).
+        subs.write().unwrap().set(vec![
+            HookSub {
+                event: "PreToolUse".into(),
+                blocking: true,
+                matcher: Some("Bash".into()),
+            },
+            HookSub {
+                event: "Stop".into(),
+                blocking: false,
+                matcher: None,
+            },
+        ]);
+
+        // Observe-only Stop: immediate EOF on client, reply: None on server.
+        assert_eq!(
+            forward(
+                &sock,
+                "Stop",
+                json!({"hook_event_name": "Stop", "prompt_id": "p2"})
+            ),
+            None
+        );
+        let m = recv(&server);
+        assert!(m.reply.is_none());
+
+        // Non-matching PreToolUse ("Read"): immediate EOF, reply: None.
+        assert_eq!(
+            forward(
+                &sock,
+                "PreToolUse",
+                json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {}})
+            ),
+            None
+        );
+        let m = recv(&server);
+        assert!(m.reply.is_none());
+
+        // Matching PreToolUse ("Bash"): held open until reply is written.
+        let sock2 = sock.clone();
+        let h = std::thread::spawn(move || {
+            forward(
+                &sock2,
+                "PreToolUse",
+                json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+            )
+        });
+        let m = recv(&server);
+        assert_eq!(m.event, "PreToolUse");
+        let reply_json = json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {"command": "ls -la"}
+            }
+        });
+        send_reply(m.reply.unwrap(), Some(reply_json.clone())).unwrap();
+        let out = h.join().unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), reply_json);
     }
 }

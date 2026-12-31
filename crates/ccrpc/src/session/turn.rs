@@ -1015,7 +1015,42 @@ impl Engine {
         shows_prompt(&shown, &prompt).then_some(prompt)
     }
 
-    pub(super) fn on_hook(&mut self, m: HookMsg) {
+    /// Applies built-in `UserPromptSubmit` tracking (task notifications, `hook_prompts`, and
+    /// `TurnTracker`). Called immediately when unblocked, or after `answer_hook` allows it.
+    pub(super) fn apply_user_prompt_submit(&mut self, i: &Value, busy: bool) {
+        let s = |k: &str| i[k].as_str().map(str::to_string);
+        let pid = s("prompt_id").unwrap_or_default();
+        let text = transcript::assemble::prompt::unwrap_pasted(&s("prompt").unwrap_or_default());
+        if let Some((id, status)) = tail::task_notification(&text) {
+            self.set_task_status(&id, &status);
+        }
+        self.hook_seq += 1;
+        self.hook_prompts.push_back((self.hook_seq, pid, text));
+        if self.hook_prompts.len() > 64 {
+            self.hook_prompts.pop_front();
+        }
+        let msg = HookMsg {
+            event: "UserPromptSubmit".into(),
+            input: i.clone(),
+            reply: None,
+        };
+        let out = self.turns.on_hook(&msg, Instant::now(), busy);
+        self.apply_turns(out);
+    }
+
+    /// Applies built-in `Stop` / `StopFailure` turn tracking. Called immediately when unblocked,
+    /// or after `answer_hook` allows a blocking `Stop`.
+    pub(super) fn apply_stop(&mut self, event: &str, i: &Value, busy: bool) {
+        let msg = HookMsg {
+            event: event.to_string(),
+            input: i.clone(),
+            reply: None,
+        };
+        let out = self.turns.on_hook(&msg, Instant::now(), busy);
+        self.apply_turns(out);
+    }
+
+    pub(super) fn on_hook(&mut self, mut m: HookMsg) {
         let busy = matches!(self.state, State::Busy | State::Waiting { .. });
         let i = &m.input;
         // MessageDisplay comes for every few lines of text shown: not logged.
@@ -1050,6 +1085,23 @@ impl Engine {
         {
             self.emit(ev);
         }
+        if m.event == "PermissionRequest" {
+            self.on_permission_request(m);
+            return;
+        }
+        // During initial quiet settle, never hold a blocking hook open.
+        if self.quiet
+            && let Some(r) = m.reply.take()
+        {
+            let _ = hook::send_reply(r, None);
+        }
+        let blocking = m.reply.is_some();
+        let subscribed = blocking
+            || self
+                .hook_subs
+                .read()
+                .is_ok_and(|g| g.matches(&m.event, &m.input));
+
         match m.event.as_str() {
             "SessionStart" => {
                 self.note_start_model(i["model"].as_str());
@@ -1062,23 +1114,17 @@ impl Engine {
                 }
             }
             "UserPromptSubmit" => {
-                let pid = s("prompt_id").unwrap_or_default();
-                let text =
-                    transcript::assemble::prompt::unwrap_pasted(&s("prompt").unwrap_or_default());
-                if let Some((id, status)) = tail::task_notification(&text) {
-                    self.set_task_status(&id, &status);
+                if !blocking {
+                    self.apply_user_prompt_submit(&m.input.clone(), busy);
                 }
-                self.hook_seq += 1;
-                self.hook_prompts.push_back((self.hook_seq, pid, text));
-                if self.hook_prompts.len() > 64 {
-                    self.hook_prompts.pop_front();
-                }
-                let out = self.turns.on_hook(&m, Instant::now(), busy);
-                self.apply_turns(out);
             }
-            "Stop" | "StopFailure" => {
-                let out = self.turns.on_hook(&m, Instant::now(), busy);
-                self.apply_turns(out);
+            "Stop" => {
+                if !blocking || !i["agent_id"].is_null() {
+                    self.apply_stop("Stop", &m.input.clone(), busy);
+                }
+            }
+            "StopFailure" => {
+                self.apply_stop("StopFailure", &m.input.clone(), busy);
             }
             "PreToolUse" => {
                 let out = self.turns.on_hook(&m, Instant::now(), busy);
@@ -1088,6 +1134,7 @@ impl Engine {
                         id,
                         name: s("tool_name").unwrap_or_default(),
                         input: i["tool_input"].clone(),
+                        original_input: None,
                         agent_id: s("agent_id"),
                     });
                     if self.pre_tools.len() > 64 {
@@ -1095,7 +1142,6 @@ impl Engine {
                     }
                 }
             }
-            "PermissionRequest" => self.on_permission_request(m),
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
                 if let Some(id) = s("tool_use_id") {
                     if m.event == "PostToolUse" {
@@ -1125,6 +1171,12 @@ impl Engine {
                 }
             }
             _ => {}
+        }
+
+        if subscribed {
+            self.emit_hook_event(m.event, m.input, m.reply, busy);
+        } else if let Some(r) = m.reply {
+            let _ = hook::send_reply(r, None);
         }
     }
 

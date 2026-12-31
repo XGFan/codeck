@@ -455,9 +455,11 @@ impl Engine {
         let found = |e: &Engine| e.marks.typed_after(before, typed).map(str::to_string);
         // Claude Code may have started a turn just before Enter: then the prompt waits in its queue.
         let queued = |e: &Engine| e.marks.typed_enqueued_after(before, typed);
+        let blocked_before = self.blocked_prompt_seq;
         let mut left_since: Option<Instant> = None;
         let ok = self.wait_after_keys(Duration::from_secs(30), |e| {
-            if found(e).is_some()
+            if e.blocked_prompt_seq > blocked_before
+                || found(e).is_some()
                 || queued(e).is_some()
                 || e.marks.blank_enqueues_after(before).next().is_some()
             {
@@ -470,6 +472,9 @@ impl Engine {
         });
         if !ok {
             return err("timeout", "30 秒内没在 transcript 里看到这条提示词");
+        }
+        if self.blocked_prompt_seq > blocked_before {
+            return err("hook_blocked", "UserPromptSubmit hook 拦截了这条提示词");
         }
         if slash
             && found(self).is_none()

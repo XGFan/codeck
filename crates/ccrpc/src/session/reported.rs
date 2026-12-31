@@ -18,6 +18,8 @@ pub(super) const REQUEST_AWAY: Duration = Duration::from_secs(1);
 pub(super) struct Facts {
     /// Permission requests and questions the plugin reported (or ccrpc adopted) not over yet.
     pub(super) open: HashSet<String>,
+    /// Blocking hook events held open for `answer_hook`.
+    pub(super) open_hooks: HashSet<String>,
     /// The main line's question asked on the screen with no hook (its tool still pending).
     pub(super) screen_question: Option<String>,
     /// The main line's question still pending in the transcript, answered or not.
@@ -174,6 +176,7 @@ impl Reported {
                     }
                     "rewind" => f.rewind.as_deref() == Some(&e.id),
                     "btw" => f.btw,
+                    "hook_event" => f.open_hooks.contains(&e.id),
                     // Ended by [`Reported::end_type`] or a newer screen ([`Reported::upsert`]).
                     _ => true,
                 };
@@ -183,8 +186,9 @@ impl Reported {
             live
         });
         // An answered request is not reported again until it is no longer open.
-        self.answered
-            .retain(|id| f.open.contains(id) || f.asked.as_deref() == Some(id));
+        self.answered.retain(|id| {
+            f.open.contains(id) || f.open_hooks.contains(id) || f.asked.as_deref() == Some(id)
+        });
         out
     }
 
@@ -440,6 +444,23 @@ mod tests {
         // Cleared (the Session ended): forgotten without events.
         r.clear();
         assert!(r.events().is_empty());
+        assert!(r.sync(&Facts::default(), now).is_empty());
+    }
+
+    #[test]
+    fn a_blocking_hook_event_ends_when_answered_or_closed() {
+        let now = Instant::now();
+        let mut r = Reported::default();
+        let ev = json!({"type": "hook_event", "event": "Stop", "request_id": "hook:1", "blocking": true, "input": {}});
+        assert!(r.upsert(ev.clone()).is_empty());
+        let open = Facts {
+            open_hooks: ["hook:1".to_string()].into_iter().collect(),
+            ..Facts::default()
+        };
+        assert!(r.sync(&open, now).is_empty());
+        assert_eq!(r.events(), [ev]);
+        r.answered("hook:1");
+        assert_eq!(ends(&r.sync(&open, now)), ["hook:1"]);
         assert!(r.sync(&Facts::default(), now).is_empty());
     }
 }

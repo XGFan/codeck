@@ -189,6 +189,21 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
         None => None,
     };
     let mut claude_args = opts.build_claude_args()?;
+    let sub_names: Vec<String> = opts
+        .subscribe_hooks
+        .iter()
+        .map(|s| s.event.clone())
+        .collect();
+    let extra_events: Vec<&str> = crate::plugin::extra_events(&sub_names);
+    let extra_registered: Vec<String> = extra_events.iter().map(|s| (*s).to_string()).collect();
+    if !extra_events.is_empty() {
+        let dir = hook::state_dir()
+            .join("opt-in-plugins")
+            .join(extra_events.join("-"));
+        let exe = std::env::current_exe().context("找不到当前 ccrpc 可执行文件路径")?;
+        crate::plugin::generate_extra_hooks(&dir, &exe, &extra_events)?;
+        claude_args.extend(["--plugin-dir".to_string(), dir.display().to_string()]);
+    }
     if let Some(f) = &fork {
         claude_args.extend([
             "--resume".to_string(),
@@ -235,6 +250,7 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     let pane = toh::new_pane(roots, &toh_args)?;
     let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
     e.set_initial_limits(opts.max_turns, opts.max_budget_usd);
+    e.set_initial_hooks(opts.subscribe_hooks, extra_registered);
     e.made_pane = fork.is_none();
     e.fork = fork;
     run_engine(e)
