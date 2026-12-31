@@ -1,6 +1,5 @@
-//! First-class launch options for `ccrpc new` (and `ccrpc run`): maps Claude Agent SDK-style
-//! configuration flags cleanly to interactive `claude` CLI arguments (never `-p`) plus
-//! ccrpc-enforced guardrails (`--max-turns`, `--max-budget-usd`).
+//! First-class launch options for `ccrpc new`: maps Claude Agent SDK-style configuration flags
+//! cleanly to interactive `claude` CLI arguments (never `-p` / `--print`).
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +8,10 @@ use anyhow::{Context, Result, bail};
 use crate::rpc::RewindOption;
 use crate::session::WORK_SIZE;
 
-/// Parsed launch configuration shared by `ccrpc new` and `ccrpc run`.
+/// Effort levels accepted by `claude --effort` (`claude --help`).
+pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Parsed launch configuration for `ccrpc new`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaunchOptions {
     pub cwd: Option<String>,
@@ -42,16 +44,6 @@ pub struct LaunchOptions {
     pub setting_sources: Option<String>,
     // Custom subagents (`--agents`)
     pub agents: Option<String>,
-    // Execution guardrails enforced by ccrpc (ADR-0004)
-    pub max_turns: Option<u64>,
-    pub max_budget_usd: Option<f64>,
-    // Opt-in hook forwarding (ADR-0005)
-    pub subscribe_hooks: Vec<String>,
-    // JSONL-bridged custom tool MCP server (ADR-0006)
-    pub mcp_bridge: bool,
-    pub tool_defs: Vec<crate::mcp::ToolDef>,
-    // Structured output JSON Schema (ADR-0007)
-    pub json_schema: Option<serde_json::Value>,
     // Extra passthrough arguments after `--`
     pub extra_claude_args: Vec<String>,
 }
@@ -83,12 +75,6 @@ impl Default for LaunchOptions {
             strict_mcp_config: false,
             setting_sources: None,
             agents: None,
-            max_turns: None,
-            max_budget_usd: None,
-            subscribe_hooks: Vec::new(),
-            mcp_bridge: false,
-            tool_defs: Vec::new(),
-            json_schema: None,
             extra_claude_args: Vec::new(),
         }
     }
@@ -124,6 +110,15 @@ pub fn normalize_permission_mode(raw: &str) -> Result<String> {
     }
 }
 
+/// Validates `--effort` against the levels listed by `claude --help`.
+pub fn validate_effort(raw: &str) -> Result<String> {
+    if EFFORT_LEVELS.contains(&raw) {
+        Ok(raw.to_string())
+    } else {
+        bail!("--effort 不支持 {raw}（可选 {}）", EFFORT_LEVELS.join("、"))
+    }
+}
+
 /// Parses an inline JSON object or `@path/to/file.json` into a compact JSON string.
 pub fn resolve_json_object_arg(flag: &str, raw: &str) -> Result<String> {
     let text = if let Some(path) = raw.strip_prefix('@') {
@@ -154,8 +149,8 @@ fn push_tool_list(dst: &mut Vec<String>, raw: &str) {
     }
 }
 
-/// Parses a single shared launch option from `it`. Returns `Ok(true)` if `flag` was consumed,
-/// `Ok(false)` if `flag` is not a shared launch option.
+/// Parses a single launch option from `it`. Returns `Ok(true)` if `flag` was consumed,
+/// `Ok(false)` if `flag` is not recognized.
 pub fn parse_shared_flag<'a>(
     opts: &mut LaunchOptions,
     flag: &str,
@@ -223,11 +218,8 @@ pub fn parse_shared_flag<'a>(
             opts.permission_mode = Some(normalize_permission_mode(v)?);
         }
         "--effort" => {
-            let v = it.next().context("--effort 需要等级")?.clone();
-            if v.is_empty() || !v.chars().all(|c| c.is_ascii_alphanumeric()) {
-                bail!("--effort 的值只能是字母或数字：{v:?}");
-            }
-            opts.effort = Some(v);
+            let v = it.next().context("--effort 需要等级")?;
+            opts.effort = Some(validate_effort(v)?);
         }
         "--add-dir" => {
             opts.add_dirs
@@ -245,63 +237,6 @@ pub fn parse_shared_flag<'a>(
         "--agents" => {
             let raw = it.next().context("--agents 需要 JSON 或 @文件")?;
             opts.agents = Some(resolve_json_object_arg("--agents", raw)?);
-        }
-        "--max-turns" => {
-            let raw = it.next().context("--max-turns 需要正整数")?;
-            let n: u64 = raw.parse().context("--max-turns 必须是正整数")?;
-            if n == 0 {
-                bail!("--max-turns 必须大于 0");
-            }
-            opts.max_turns = Some(n);
-        }
-        "--max-budget-usd" => {
-            let raw = it.next().context("--max-budget-usd 需要非负数字")?;
-            let v: f64 = raw.parse().context("--max-budget-usd 必须是数字")?;
-            if !v.is_finite() || v < 0.0 {
-                bail!("--max-budget-usd 必须是非负有限数字");
-            }
-            opts.max_budget_usd = Some(v);
-        }
-        "--subscribe-hooks" => {
-            let raw = it.next().context("--subscribe-hooks 需要 hook 事件名")?;
-            for ev in raw.split(',') {
-                let ev = ev.trim();
-                if ev.is_empty() {
-                    continue;
-                }
-                if !crate::hook::is_subscribable_event(ev) {
-                    bail!(
-                        "--subscribe-hooks 不支持事件 {ev}（可选：{}）",
-                        crate::hook::SUBSCRIBABLE_EVENTS.join(" / ")
-                    );
-                }
-                if !opts.subscribe_hooks.iter().any(|x| x == ev) {
-                    opts.subscribe_hooks.push(ev.to_string());
-                }
-            }
-        }
-        "--mcp-bridge" => opts.mcp_bridge = true,
-        "--tool" => {
-            let raw = it.next().context("--tool 需要 JSON 或 @文件")?;
-            let def = crate::mcp::ToolDef::parse_spec(raw)?;
-            if let Some(existing) = opts.tool_defs.iter_mut().find(|t| t.name == def.name) {
-                *existing = def;
-            } else {
-                opts.tool_defs.push(def);
-            }
-            opts.mcp_bridge = true;
-        }
-        "--json-schema" => {
-            let raw = it.next().context("--json-schema 需要 JSON 或 @文件")?;
-            let schema = crate::schema::parse_schema_arg(raw)?;
-            let def = crate::schema::structured_output_tool_def(schema.clone());
-            if let Some(existing) = opts.tool_defs.iter_mut().find(|t| t.name == def.name) {
-                *existing = def;
-            } else {
-                opts.tool_defs.push(def);
-            }
-            opts.json_schema = Some(schema);
-            opts.mcp_bridge = true;
         }
         _ => return Ok(false),
     }
@@ -342,7 +277,7 @@ impl LaunchOptions {
     }
 
     /// Builds the interactive `claude` CLI argument list (never includes `-p`).
-    pub fn build_claude_args(&self, extra_mcp_configs: &[String]) -> Result<Vec<String>> {
+    pub fn build_claude_args(&self) -> Result<Vec<String>> {
         self.validate_no_print_mode()?;
         let mut out = Vec::new();
         if let Some(m) = &self.model {
@@ -360,26 +295,8 @@ impl LaunchOptions {
         if let Some(sp) = &self.system_prompt {
             out.extend(["--system-prompt".into(), sp.clone()]);
         }
-        match (&self.append_system_prompt, &self.json_schema) {
-            (Some(asp), Some(schema)) => {
-                out.extend([
-                    "--append-system-prompt".into(),
-                    format!(
-                        "{asp}\n\n{}",
-                        crate::schema::structured_output_instruction(schema)
-                    ),
-                ]);
-            }
-            (Some(asp), None) => {
-                out.extend(["--append-system-prompt".into(), asp.clone()]);
-            }
-            (None, Some(schema)) => {
-                out.extend([
-                    "--append-system-prompt".into(),
-                    crate::schema::structured_output_instruction(schema),
-                ]);
-            }
-            (None, None) => {}
+        if let Some(asp) = &self.append_system_prompt {
+            out.extend(["--append-system-prompt".into(), asp.clone()]);
         }
         if let Some(spf) = &self.system_prompt_file {
             out.extend(["--system-prompt-file".into(), spf.clone()]);
@@ -413,7 +330,7 @@ impl LaunchOptions {
         for d in &self.add_dirs {
             out.extend(["--add-dir".into(), d.clone()]);
         }
-        for cfg in self.mcp_configs.iter().chain(extra_mcp_configs.iter()) {
+        for cfg in &self.mcp_configs {
             out.extend(["--mcp-config".into(), cfg.clone()]);
         }
         if self.strict_mcp_config {
@@ -439,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_agent_sdk_launch_options_and_builds_claude_args() {
+    fn parses_launch_options_and_builds_claude_args() {
         let opts = LaunchOptions::parse_new(&s(&[
             "--cwd",
             "/tmp/proj",
@@ -450,6 +367,10 @@ mod tests {
             "You are concise.",
             "--append-system-prompt",
             "Always cite paths.",
+            "--system-prompt-file",
+            "/tmp/sys.txt",
+            "--append-system-prompt-file",
+            "/tmp/append.txt",
             "--allowed-tools",
             "Read,Grep",
             "--allowed-tools",
@@ -477,10 +398,6 @@ mod tests {
             "project,local",
             "--agents",
             r#"{"reviewer":{"description":"Reviews code","prompt":"Check bugs"}}"#,
-            "--max-turns",
-            "5",
-            "--max-budget-usd",
-            "1.25",
             "--",
             "--verbose",
         ]))
@@ -489,10 +406,8 @@ mod tests {
         assert_eq!(opts.cwd.as_deref(), Some("/tmp/proj"));
         assert!(opts.hidden);
         assert_eq!(opts.size, (140, 45));
-        assert_eq!(opts.max_turns, Some(5));
-        assert_eq!(opts.max_budget_usd, Some(1.25));
 
-        let claude = opts.build_claude_args(&[]).unwrap();
+        let claude = opts.build_claude_args().unwrap();
         assert!(
             claude
                 .windows(2)
@@ -518,6 +433,16 @@ mod tests {
             claude
                 .windows(2)
                 .any(|w| w == ["--append-system-prompt", "Always cite paths."])
+        );
+        assert!(
+            claude
+                .windows(2)
+                .any(|w| w == ["--system-prompt-file", "/tmp/sys.txt"])
+        );
+        assert!(
+            claude
+                .windows(2)
+                .any(|w| w == ["--append-system-prompt-file", "/tmp/append.txt"])
         );
         assert!(
             claude
@@ -553,14 +478,33 @@ mod tests {
     }
 
     #[test]
-    fn rejects_print_mode_and_invalid_guardrails() {
+    fn validates_effort_against_claude_help_levels() {
+        for level in ["low", "medium", "high", "xhigh", "max"] {
+            let opts = LaunchOptions::parse_new(&s(&["--effort", level])).unwrap();
+            assert_eq!(opts.effort.as_deref(), Some(level));
+        }
+        for bad in ["", "auto", "bogus", "HIGH", "123", "ultra"] {
+            assert!(
+                LaunchOptions::parse_new(&s(&["--effort", bad])).is_err(),
+                "expected --effort {bad:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_print_mode_and_invalid_options() {
         assert!(LaunchOptions::parse_new(&s(&["--", "-p", "hi"])).is_err());
         assert!(LaunchOptions::parse_new(&s(&["--", "--print"])).is_err());
-        assert!(LaunchOptions::parse_new(&s(&["--max-turns", "0"])).is_err());
-        assert!(LaunchOptions::parse_new(&s(&["--max-budget-usd", "-1"])).is_err());
-        assert!(LaunchOptions::parse_new(&s(&["--max-budget-usd", "NaN"])).is_err());
         assert!(LaunchOptions::parse_new(&s(&["--permission-mode", "bogus"])).is_err());
         assert!(LaunchOptions::parse_new(&s(&["--agents", "[1,2]"])).is_err());
+        assert!(LaunchOptions::parse_new(&s(&["--unknown-flag"])).is_err());
+    }
+
+    #[test]
+    fn disables_builtin_tools_with_empty_tools_flag() {
+        let opts = LaunchOptions::parse_new(&s(&["--tools", ""])).unwrap();
+        let claude = opts.build_claude_args().unwrap();
+        assert_eq!(claude, vec!["--tools", ""]);
     }
 
     #[test]
@@ -573,21 +517,5 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(opts.agents.as_deref().unwrap()).unwrap();
         assert_eq!(parsed["helper"]["description"], "d");
-    }
-
-    #[test]
-    fn parses_mcp_bridge_and_tool_flags() {
-        let opts = LaunchOptions::parse_new(&s(&[
-            "--tool",
-            r#"{"name":"lookup","description":"Find","input_schema":{"type":"object"}}"#,
-        ]))
-        .unwrap();
-        assert!(opts.mcp_bridge);
-        assert_eq!(opts.tool_defs.len(), 1);
-        assert_eq!(opts.tool_defs[0].name, "lookup");
-
-        let opts2 = LaunchOptions::parse_new(&s(&["--mcp-bridge"])).unwrap();
-        assert!(opts2.mcp_bridge);
-        assert!(opts2.tool_defs.is_empty());
     }
 }

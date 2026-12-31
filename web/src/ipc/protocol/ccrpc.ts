@@ -193,12 +193,6 @@ export interface TurnEndEvent {
   duration_ms: number | null;
   usage: Usage;
   api_cost: number | null;
-  /** Why the turn ended (ADR-0004); omitted by older ccrpc. */
-  stop_reason?: "end_turn" | "max_turns" | "max_budget_usd" | "aborted" | "error";
-  /** Validated structured JSON output when `--json-schema` or `prompt.output_schema` is set (ADR-0007). */
-  structured_output?: unknown;
-  /** Validation error when structured output was requested but not produced or invalid (ADR-0007). */
-  structured_output_error?: string;
 }
 
 /** `id`: the last main-line assistant message's model id (null right after `/model`); `name`: what to show. */

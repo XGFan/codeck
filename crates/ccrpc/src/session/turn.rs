@@ -438,15 +438,6 @@ impl TurnTracker {
         self.active
     }
 
-    /// Estimated USD cost accrued so far in the currently active turn.
-    pub(super) fn current_cost(&self) -> f64 {
-        if self.active {
-            self.stats.cost.unwrap_or(0.0)
-        } else {
-            0.0
-        }
-    }
-
     /// A turn already running at connect: its Stop (whatever its prompt id) ends it.
     pub(super) fn adopt_running(&mut self) {
         // Its Stop was already read in the first look: it ends as any stopped turn.
@@ -953,16 +944,6 @@ impl Engine {
                 if main {
                     self.note_main_usage(model.as_deref(), effort.as_deref(), &usage);
                 }
-                if self.turns.active()
-                    && !self.guardrails.mid_turn_budget_tripped()
-                    && self.guardrails.budget_exceeded(self.turns.current_cost())
-                {
-                    crate::clog!(
-                        "guardrail: max_budget_usd reached mid-turn, sending Esc to abort"
-                    );
-                    self.guardrails.note_mid_turn_budget_trip();
-                    let _ = self.conn.input(key::ESC);
-                }
             }
             TxEvent::UserPrompt { uuid, text, images } => {
                 // A person's prompt after a rewind (a resend of the same one forks no Branch):
@@ -1007,35 +988,6 @@ impl Engine {
                         json!(restored.as_deref().and_then(|t| self.marks.prompt_uuid(t)));
                     v["restored_text"] = json!(restored);
                     v["background_tasks"] = json!(self.running_tasks());
-                    let stop_reason = self.guardrails.on_turn_end(
-                        v["aborted"] == true,
-                        !v["error"].is_null(),
-                        v["api_cost"].as_f64(),
-                    );
-                    v["stop_reason"] = json!(stop_reason.as_str());
-                    let turn_schema = self
-                        .active_output_schema
-                        .take()
-                        .or_else(|| self.default_output_schema.clone());
-                    let captured = self.structured_output.take();
-                    if let Some(schema) = turn_schema {
-                        if let Some(val) = captured {
-                            v["structured_output"] = val;
-                        } else if let Some(txt) = v["last_text"].as_str() {
-                            match crate::schema::extract_json_from_text(txt) {
-                                Some(val) => match crate::schema::validate(&schema, &val) {
-                                    Ok(()) => v["structured_output"] = val,
-                                    Err(e) => v["structured_output_error"] = json!(e),
-                                },
-                                None => {
-                                    v["structured_output_error"] =
-                                        json!("未收到符合 schema 的结构化输出");
-                                }
-                            }
-                        } else {
-                            v["structured_output_error"] = json!("未收到符合 schema 的结构化输出");
-                        }
-                    }
                     self.settle_armed = true;
                     self.emit(v)
                 }
@@ -1052,7 +1004,7 @@ impl Engine {
         shows_prompt(&shown, &prompt).then_some(prompt)
     }
 
-    pub(super) fn on_hook(&mut self, mut m: HookMsg) {
+    pub(super) fn on_hook(&mut self, m: HookMsg) {
         let busy = matches!(self.state, State::Busy | State::Waiting { .. });
         let i = &m.input;
         // MessageDisplay comes for every few lines of text shown: not logged.
@@ -1087,19 +1039,6 @@ impl Engine {
         {
             self.emit(ev);
         }
-        // Opt-in hook forwarding (ADR-0005): forward subscribed non-PermissionRequest events.
-        let forward_reply =
-            if m.event != "PermissionRequest" && self.subscribed_hooks.contains(&m.event) {
-                m.reply.take()
-            } else {
-                None
-            };
-        let forward_payload =
-            if m.event != "PermissionRequest" && self.subscribed_hooks.contains(&m.event) {
-                Some((m.event.clone(), m.input.clone()))
-            } else {
-                None
-            };
         match m.event.as_str() {
             "SessionStart" => {
                 self.note_start_model(i["model"].as_str());
@@ -1175,27 +1114,6 @@ impl Engine {
                 }
             }
             _ => {}
-        }
-        if let Some((event, input)) = forward_payload {
-            self.hook_req_seq += 1;
-            let rid = format!("hook:{}", self.hook_req_seq);
-            let blocking = forward_reply.is_some();
-            if let Some(stream) = forward_reply {
-                self.pending_hooks
-                    .insert(rid.clone(), (event.clone(), stream));
-            }
-            self.emit(json!({
-                "type": "hook_event",
-                "request_id": rid,
-                "event": event,
-                "session_id": input["session_id"].as_str(),
-                "tool_name": input["tool_name"].as_str(),
-                "tool_use_id": input["tool_use_id"].as_str(),
-                "tool_input": input.get("tool_input").cloned().unwrap_or(Value::Null),
-                "agent_id": input["agent_id"].as_str(),
-                "input": input,
-                "blocking": blocking,
-            }));
         }
     }
 

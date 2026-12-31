@@ -33,7 +33,6 @@ const EVENTS: &[(&str, Option<&str>)] = &[
     ("SubagentStart", None),
     ("SubagentStop", None),
     ("PreCompact", None),
-    ("Notification", None),
     ("MessageDisplay", None),
 ];
 
@@ -42,8 +41,8 @@ const MODULE: &str = "narration.js";
 
 /// Bumped when [`EVENTS`] or the module changes: `claude plugin update` keeps a version it already
 /// has, so only a new version brings new hooks to an installed plugin (1: PreCompact, MessageDisplay;
-/// 2: the module; 3: Notification).
-const HOOKS_REVISION: u32 = 3;
+/// 2: the module).
+const HOOKS_REVISION: u32 = 2;
 
 /// `$XDG_DATA_HOME/ccrpc/plugin`, else `~/.local/share/ccrpc/plugin`: the marketplace root.
 pub fn marketplace_dir() -> PathBuf {

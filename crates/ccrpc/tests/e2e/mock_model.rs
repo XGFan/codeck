@@ -4020,3 +4020,48 @@ fn mock_model_clear_changes_the_session() {
         );
     }
 }
+
+/// First-class `ccrpc new` launch options: invalid `--effort` and `-p`/`--print` fail immediately
+/// with `fatal` (no Pane started); valid `--model`, `--permission-mode`, `--effort`,
+/// `--append-system-prompt`, and `--disallowed-tools` reach Claude Code and take effect.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_launch_options() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+
+    for bad_args in [
+        &["new", "--effort", "bogus"][..],
+        &["new", "--", "-p", "hi"][..],
+    ] {
+        let mut cmd = ccrpc_cmd(&env);
+        cmd.args(bad_args);
+        let mut rpc = Rpc::spawn(cmd);
+        let f = rpc.event("fatal", Duration::from_secs(20));
+        assert!(f["message"].as_str().is_some_and(|m| !m.is_empty()), "{f}");
+        assert_eq!(rpc.wait_exit(Duration::from_secs(20)), Some(1));
+    }
+
+    let mut rpc = Rpc::start_in(
+        &env,
+        &env.work,
+        &[
+            "--model",
+            "claude-opus-4-7",
+            "--permission-mode",
+            "plan",
+            "--effort",
+            "low",
+            "--append-system-prompt",
+            "LAUNCH-OPT-TEST",
+            "--disallowed-tools",
+            "WebFetch",
+        ],
+    );
+    start_session(&mut rpc, &env);
+    rpc.call("p1", json!({"type": "prompt", "text": "hello"}));
+    rpc.event("turn_end", Duration::from_secs(30));
+    let st = rpc.call("g0", json!({"type": "get_state"}));
+    assert_eq!(st["mode"], "plan", "{st}");
+    assert_eq!(st["effort"], "low", "{st}");
+    assert_eq!(st["model"]["id"], "claude-opus-4-7", "{st}");
+}

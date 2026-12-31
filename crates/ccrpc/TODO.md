@@ -1,11 +1,5 @@
 # TODO
 
-## Agent SDK 超集能力（已落地，后续）
-
-已落地：一等启动参数（`--model`/`--fallback-model`/`--permission-mode`/`--effort`/`--system-prompt*`/`--allowed-tools`/`--disallowed-tools`/`--tools`/`--add-dir`/`--mcp-config`/`--strict-mcp-config`/`--setting-sources`/`--agents`）、执行护栏（`--max-turns`/`--max-budget-usd`/`set_limits`/`turn_end.stop_reason`）、`answer_permission` 的 `updated_input`/`updated_permissions`、按需 Hook 转发（`--subscribe-hooks`/`subscribe_hooks`/`hook_event`/`answer_hook`）、JSONL 桥接自定义 MCP 工具（`ccrpc mcp-bridge`/`--mcp-bridge`/`--tool`/`register_tools`/`tool_call`/`answer_tool_call`）、结构化输出 JSON Schema 校验（`--json-schema`/`prompt.output_schema`/`turn_end.structured_output`）以及一次性命令 `ccrpc run` / `ccrpc query`（全部基于 ToH clay Pane，绝不使用 `claude -p`）。
-
-- 后续：为 `ccrpc run`、MCP 桥接工具调用、结构化输出重试与 `subscribe_hooks` 补齐实机 / mock 模型端到端用例。
-
 ## 兼容升级与协议补全（已落地，后续）
 
 - ccrpc 插件：PostToolUseFailure / PermissionDenied 结束请求、hook 已超时后回落按键，都没有端到端用例；Claude Code 升级后先重跑 probes.md 的 hooks 一节（hook 输入字段、阻塞时界面是否照常显示）

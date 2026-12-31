@@ -34,9 +34,7 @@ mod btw;
 mod code_calls;
 mod drive;
 mod fork;
-pub(crate) mod guardrails;
 mod model;
-pub mod oneshot;
 mod pending_texts;
 mod reported;
 mod requests;
@@ -44,8 +42,6 @@ mod rewind;
 mod startup;
 mod tasks;
 mod turn;
-
-pub use oneshot::cmd_run;
 
 use self::announce::Announced;
 pub use self::fork::ForkJob;
@@ -101,8 +97,8 @@ const ANSWER_SETTLE: Duration = Duration::from_millis(1500);
 const CHECKIN_GRACE: Duration = Duration::from_secs(5);
 /// The layout ids of the startup trust dialogs, for the folder claude starts in and for an
 /// `--add-dir` one (built into the recognizer, not the library).
-pub(super) const TRUST_LAYOUT: &str = "trust_folder";
-pub(super) const TRUST_ADD_DIR_LAYOUT: &str = "trust_add_dir";
+const TRUST_LAYOUT: &str = "trust_folder";
+const TRUST_ADD_DIR_LAYOUT: &str = "trust_add_dir";
 /// A dialog ignores keys for a moment after it appears (against accidental answers): keys that
 /// answer one wait until it has been up this long.
 const DIALOG_SETTLE: Duration = Duration::from_millis(500);
@@ -214,24 +210,6 @@ pub struct Engine {
     state_dir: PathBuf,
     /// The Session's hook socket, bound once claude is found.
     hooks: Option<HookServer>,
-    /// Opt-in hook events forwarded over JSONL (ADR-0005).
-    pub(super) subscribed_hooks: HashSet<String>,
-    /// Blocking forwarded hooks awaiting `answer_hook` (`hook:N` -> `(event, stream)`).
-    pending_hooks: HashMap<String, (String, UnixStream)>,
-    /// Monotonic sequence for `hook:N` request ids.
-    hook_req_seq: u64,
-    /// Optional JSONL-bridged custom tool MCP server (ADR-0006).
-    pub(super) mcp: Option<crate::mcp::McpBridgeServer>,
-    /// Blocking MCP `tools/call` requests awaiting `answer_tool_call` (`tool:N` -> `(name, stream)`).
-    pending_tool_calls: HashMap<String, (String, UnixStream)>,
-    /// Monotonic sequence for `tool:N` request ids.
-    tool_req_seq: u64,
-    /// Session-wide JSON Schema from `--json-schema` (ADR-0007).
-    pub(super) default_output_schema: Option<Value>,
-    /// Per-turn JSON Schema from `prompt.output_schema` (overrides default for the current turn).
-    pub(super) active_output_schema: Option<Value>,
-    /// Validated structured output captured via the internal `StructuredOutput` MCP tool.
-    pub(super) structured_output: Option<Value>,
     pre_tools: VecDeque<PreTool>,
     /// Code Mode: the code running and the calls it makes, from the plugin's hooks.
     code_calls: code_calls::CodeCalls,
@@ -347,8 +325,6 @@ pub struct Engine {
     recorded_read_at: Option<Instant>,
     /// Turns: opened and ended by the plugin's hooks, with what each did.
     turns: TurnTracker,
-    /// Turn & budget guardrails (`--max-turns`, `--max-budget-usd`, ADR-0004).
-    pub(super) guardrails: guardrails::Guardrails,
     library: Library,
     analyzer: Option<Analyzer>,
     /// The analysis in flight: dialog signature and where its result arrives.
@@ -450,11 +426,6 @@ fn serves_in_wait(c: &Command) -> bool {
             | Command::GetTasks
             | Command::GetToolResult { .. }
             | Command::GetImage { .. }
-            | Command::SetLimits { .. }
-            | Command::SubscribeHooks { .. }
-            | Command::AnswerHook { .. }
-            | Command::RegisterTools { .. }
-            | Command::AnswerToolCall { .. }
     )
 }
 
@@ -469,32 +440,15 @@ impl Engine {
     /// Connects to `pane`'s Holder. The PTY keeps the size people's Clients set: shown in the
     /// caller's UI and on ToH at once, either side may type (ADR-0001).
     pub fn open(roots: Roots, pane: &Pane, out: Out) -> Result<Engine> {
-        Self::open_with_wake(roots, pane, out, Wake::new())
-    }
-
-    pub(super) fn open_with_wake(
-        roots: Roots,
-        pane: &Pane,
-        out: Out,
-        wake: Arc<Wake>,
-    ) -> Result<Engine> {
         let conn = HolderConn::connect(&pane.socket)?;
         let size = conn.size();
+        let wake = Wake::new();
         conn.set_wake(wake.clone());
         let fs = FsWatch::new(wake.clone());
         Ok(Engine {
             roots,
             state_dir: hook::state_dir(),
             hooks: None,
-            subscribed_hooks: HashSet::new(),
-            pending_hooks: HashMap::new(),
-            hook_req_seq: 0,
-            mcp: None,
-            pending_tool_calls: HashMap::new(),
-            tool_req_seq: 0,
-            default_output_schema: None,
-            active_output_schema: None,
-            structured_output: None,
             pre_tools: VecDeque::new(),
             code_calls: code_calls::CodeCalls::default(),
             pending_texts: pending_texts::PendingTexts::default(),
@@ -558,7 +512,6 @@ impl Engine {
             recorded_asks: Vec::new(),
             recorded_read_at: None,
             turns: TurnTracker::new(),
-            guardrails: guardrails::Guardrails::default(),
             library: Library::load(layout::library_dir()),
             analyzer: Analyzer::from_env(),
             analysis: None,
@@ -689,12 +642,7 @@ impl Engine {
             self.claude_seen_at = Some(Instant::now());
             // Listen before reading the check-in: a SessionStart in between still reaches us.
             match HookServer::bind(&self.state_dir, p.pid, self.wake.clone()) {
-                Ok(h) => {
-                    if !self.subscribed_hooks.is_empty() {
-                        h.set_subscribed(&self.subscribed_hooks);
-                    }
-                    self.hooks = Some(h);
-                }
+                Ok(h) => self.hooks = Some(h),
                 Err(e) => self.fatal = Some(format!("{e:#}")),
             }
         }
@@ -837,12 +785,7 @@ impl Engine {
             }
         }
         match HookServer::bind(&self.state_dir, pid.unwrap_or(pane_pid), self.wake.clone()) {
-            Ok(h) => {
-                if !self.subscribed_hooks.is_empty() {
-                    h.set_subscribed(&self.subscribed_hooks);
-                }
-                self.hooks = Some(h);
-            }
+            Ok(h) => self.hooks = Some(h),
             Err(e) => {
                 self.fatal = Some(format!("{e:#}"));
                 return;
@@ -1050,68 +993,6 @@ impl Engine {
         self.read_title();
         while let Some(m) = self.hooks.as_ref().and_then(HookServer::try_recv) {
             self.on_hook(m);
-        }
-        // Clean up any forwarded blocking hooks whose peer exited (timeout, Esc, etc.).
-        let gone_hooks: Vec<String> = self
-            .pending_hooks
-            .iter()
-            .filter(|(_, (_, s))| hook::peer_gone(s))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in gone_hooks {
-            self.pending_hooks.remove(&id);
-            self.emit(json!({"type": "request_end", "request_id": id}));
-        }
-        while let Some(call) = self.mcp.as_ref().and_then(|m| m.try_recv()) {
-            // Internal StructuredOutput tool interception (ADR-0007): validate and reply
-            // directly without emitting a user-facing `tool_call` event.
-            if call.tool_name == crate::schema::STRUCTURED_OUTPUT_TOOL
-                && let Some(schema) = self
-                    .active_output_schema
-                    .as_ref()
-                    .or(self.default_output_schema.as_ref())
-            {
-                match crate::schema::validate(schema, &call.arguments) {
-                    Ok(()) => {
-                        self.structured_output = Some(call.arguments);
-                        let _ = crate::mcp::send_tool_result(
-                            call.reply,
-                            Value::String("Structured output validated and recorded.".into()),
-                            false,
-                        );
-                    }
-                    Err(e) => {
-                        let _ = crate::mcp::send_tool_result(
-                            call.reply,
-                            Value::String(format!(
-                                "Schema validation failed: {e}. Please fix the arguments and call StructuredOutput again."
-                            )),
-                            true,
-                        );
-                    }
-                }
-                continue;
-            }
-            self.tool_req_seq += 1;
-            let request_id = format!("tool:{}", self.tool_req_seq);
-            self.emit(json!({
-                "type": "tool_call",
-                "request_id": request_id,
-                "tool_name": call.tool_name,
-                "arguments": call.arguments,
-            }));
-            self.pending_tool_calls
-                .insert(request_id, (call.tool_name, call.reply));
-        }
-        let gone_tools: Vec<String> = self
-            .pending_tool_calls
-            .iter()
-            .filter(|(_, (_, s))| hook::peer_gone(s))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in gone_tools {
-            self.pending_tool_calls.remove(&id);
-            self.emit(json!({"type": "request_end", "request_id": id}));
         }
         // A held hook Claude Code killed (answered in the dialog, timed out): the request, if
         // still on screen, is answered with keys from now on.
@@ -1565,15 +1446,6 @@ impl Engine {
         }
     }
 
-    /// Whether Claude Code's input box is currently visible and ready to accept input.
-    pub(super) fn input_ready(&self) -> bool {
-        self.state != State::Exited
-            && self
-                .screen()
-                .ok()
-                .is_some_and(|s| recognize::input_text(&s).is_some())
-    }
-
     /// What `get_state` and `ready` say about the Session now.
     fn snapshot(&self) -> Snapshot<'_> {
         Snapshot {
@@ -1589,7 +1461,11 @@ impl Engine {
             code_calls: self.code_calls.open(),
             pending_texts: self.pending_texts.open(),
             feedback_draft: self.feedback.as_ref().map_or(Value::Null, public_draft),
-            input_ready: self.input_ready(),
+            input_ready: self.state != State::Exited
+                && self
+                    .screen()
+                    .ok()
+                    .is_some_and(|s| recognize::input_text(&s).is_some()),
             settled: self.settled_now(),
         }
     }
@@ -1690,8 +1566,7 @@ impl Engine {
                 input,
                 if_busy,
                 keep_draft,
-                output_schema,
-            } => self.prompt_cmd(input, *if_busy, *keep_draft, output_schema.as_ref()),
+            } => self.prompt_cmd(input, *if_busy, *keep_draft),
             Command::SetMode { mode } => self.set_mode(*mode),
             Command::GetTasks => Ok(json!({"tasks": self.tasks()})),
             Command::StopTask { task_id } => self.stop_task(task_id),
@@ -1714,92 +1589,7 @@ impl Engine {
                 request_id,
                 decision,
                 message,
-                updated_input,
-                updated_permissions,
-            } => self.answer_permission(
-                request_id,
-                decision,
-                message.as_deref(),
-                updated_input.as_ref(),
-                updated_permissions.as_ref(),
-            ),
-            Command::SubscribeHooks { events } => {
-                self.subscribed_hooks = events.iter().cloned().collect();
-                if let Some(h) = &self.hooks {
-                    h.set_subscribed(&self.subscribed_hooks);
-                }
-                let mut sorted: Vec<String> = self.subscribed_hooks.iter().cloned().collect();
-                sorted.sort();
-                Ok(json!({"events": sorted}))
-            }
-            Command::AnswerHook {
-                request_id,
-                action,
-                reason,
-                updated_input,
-                additional_context,
-                system_message,
-                continue_session,
-            } => {
-                let Some((event, stream)) = self.pending_hooks.remove(request_id) else {
-                    return err(
-                        "unknown_request",
-                        format!("没有等待作答的 hook 请求：{request_id}"),
-                    );
-                };
-                let output = hook::build_hook_output(
-                    &event,
-                    action.as_str(),
-                    reason.as_deref(),
-                    updated_input.as_ref(),
-                    additional_context.as_deref(),
-                    system_message.as_deref(),
-                    *continue_session,
-                );
-                let replied = hook::send_reply(stream, output).is_ok();
-                self.emit(json!({"type": "request_end", "request_id": request_id}));
-                if replied {
-                    Ok(json!({"event": event, "action": action.as_str()}))
-                } else {
-                    err("timeout", "hook 进程在回复前已经退出")
-                }
-            }
-            Command::RegisterTools { tools } => {
-                let Some(mcp) = &self.mcp else {
-                    return err(
-                        "unsupported",
-                        "MCP 工具桥接未启用（启动时需传 --mcp-bridge 或 --tool）",
-                    );
-                };
-                let active_schema = self
-                    .active_output_schema
-                    .as_ref()
-                    .or(self.default_output_schema.as_ref());
-                let effective = merge_tools_with_structured_output(tools, active_schema);
-                mcp.set_tools(effective.clone());
-                let names: Vec<&str> = effective.iter().map(|t| t.name.as_str()).collect();
-                Ok(json!({"tools": names}))
-            }
-            Command::AnswerToolCall {
-                request_id,
-                content,
-                is_error,
-            } => {
-                let Some((tool_name, stream)) = self.pending_tool_calls.remove(request_id) else {
-                    return err(
-                        "unknown_request",
-                        format!("没有等待作答的工具调用：{request_id}"),
-                    );
-                };
-                let replied =
-                    crate::mcp::send_tool_result(stream, content.clone(), *is_error).is_ok();
-                self.emit(json!({"type": "request_end", "request_id": request_id}));
-                if replied {
-                    Ok(json!({"tool_name": tool_name, "is_error": is_error}))
-                } else {
-                    err("timeout", "mcp-bridge 进程在回复前已经退出")
-                }
-            }
+            } => self.answer_permission(request_id, decision, message.as_deref()),
             Command::AnswerQuestion {
                 request_id,
                 answers,
@@ -1812,13 +1602,6 @@ impl Engine {
             Command::Rename { title } => self.rename(title),
             Command::SetModel { model } => self.slash(&format!("model {model}")),
             Command::SetEffort { level } => self.slash(&format!("effort {level}")),
-            Command::SetLimits {
-                max_turns,
-                max_budget_usd,
-            } => {
-                self.guardrails.update(*max_turns, *max_budget_usd);
-                Ok(self.guardrails.to_json())
-            }
             Command::Compact { instructions } => self.compact(instructions.as_deref()),
             Command::Clear => self.slash("clear"),
             Command::SendKeys { keys } => self.send_keys(keys),
@@ -1865,7 +1648,7 @@ impl Engine {
         res
     }
 
-    pub(super) fn ready(&mut self) {
+    fn ready(&mut self) {
         self.ready_sent = true;
         self.ready_at = Some(Instant::now());
         let version = self.pf.as_ref().and_then(|p| p.version.clone());
@@ -2006,7 +1789,7 @@ impl Engine {
     /// `start_failed` for a `new` whose claude never got a Session (gone, or not there after
     /// [`LAUNCH_TIMEOUT`]): says why from the Pane's screen, answers what was read with `exited`,
     /// ends the Pane's shell and returns the error that ends ccrpc.
-    pub(super) fn fail_launch(&mut self) -> anyhow::Error {
+    fn fail_launch(&mut self) -> anyhow::Error {
         let mut last = (self.conn.generation(), Instant::now());
         let deadline = Instant::now() + Duration::from_secs(3);
         while last.1.elapsed() < LAUNCH_SCREEN_SETTLE && Instant::now() < deadline {
@@ -2071,7 +1854,7 @@ impl Engine {
 
     /// First observation without events (they would describe the past); a turn already running
     /// stays open so its end is still reported.
-    pub(super) fn settle(&mut self) {
+    fn settle(&mut self) {
         self.quiet = true;
         self.last_locate = None;
         self.tick();
@@ -2326,23 +2109,6 @@ fn in_queue(item: &str) -> bool {
     !t.starts_with("<task-notification>") && !t.contains("<teammate-message") && !harness_event
 }
 
-/// Preserves/re-upserts the internal `StructuredOutput` MCP tool when an output schema is active
-/// and the caller's `register_tools` list did not explicitly provide one.
-fn merge_tools_with_structured_output(
-    tools: &[crate::mcp::ToolDef],
-    active_schema: Option<&Value>,
-) -> Vec<crate::mcp::ToolDef> {
-    let mut out = tools.to_vec();
-    if let Some(schema) = active_schema
-        && !out
-            .iter()
-            .any(|t| t.name == crate::schema::STRUCTURED_OUTPUT_TOOL)
-    {
-        out.push(crate::schema::structured_output_tool_def(schema.clone()));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2498,38 +2264,5 @@ mod tests {
             ]
         );
         assert_eq!(view[1].images, Some(vec!["/tmp/a.png".to_owned()]));
-    }
-
-    #[test]
-    fn register_tools_preserves_structured_output_when_schema_active() {
-        let custom = crate::mcp::ToolDef {
-            name: "lookup".into(),
-            description: "look up a key".into(),
-            input_schema: json!({"type": "object"}),
-        };
-        let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
-
-        // No active schema: caller tools are kept as-is.
-        let without = merge_tools_with_structured_output(std::slice::from_ref(&custom), None);
-        assert_eq!(without.len(), 1);
-        assert_eq!(without[0].name, "lookup");
-
-        // Active schema and caller didn't include StructuredOutput: internal tool is preserved.
-        let with = merge_tools_with_structured_output(std::slice::from_ref(&custom), Some(&schema));
-        assert_eq!(with.len(), 2);
-        assert_eq!(with[0].name, "lookup");
-        assert_eq!(with[1].name, crate::schema::STRUCTURED_OUTPUT_TOOL);
-        assert_eq!(with[1].input_schema, schema);
-
-        // Caller explicitly included StructuredOutput: caller's definition is kept without duplicates.
-        let caller_so = crate::mcp::ToolDef {
-            name: crate::schema::STRUCTURED_OUTPUT_TOOL.into(),
-            description: "custom".into(),
-            input_schema: json!({"type": "object", "properties": {"x": {"type": "number"}}}),
-        };
-        let explicit =
-            merge_tools_with_structured_output(&[custom, caller_so.clone()], Some(&schema));
-        assert_eq!(explicit.len(), 2);
-        assert_eq!(explicit[1], caller_so);
     }
 }

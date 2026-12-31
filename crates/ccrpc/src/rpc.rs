@@ -17,28 +17,6 @@ pub enum Decision {
     Deny,
 }
 
-/// Action taken by the caller in `answer_hook` (ADR-0005).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HookAction {
-    Pass,
-    Allow,
-    Deny,
-    Ask,
-    Block,
-}
-
-impl HookAction {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            HookAction::Pass => "pass",
-            HookAction::Allow => "allow",
-            HookAction::Deny => "deny",
-            HookAction::Ask => "ask",
-            HookAction::Block => "block",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     Options(Vec<String>),
@@ -121,7 +99,6 @@ pub enum Command {
         input: Input,
         if_busy: Option<IfBusy>,
         keep_draft: bool,
-        output_schema: Option<Value>,
     },
     Steer {
         input: Input,
@@ -142,22 +119,6 @@ pub enum Command {
         request_id: String,
         decision: Decision,
         message: Option<String>,
-        updated_input: Option<Value>,
-        updated_permissions: Option<Value>,
-    },
-    /// Replaces the opt-in set of forwarded Claude Code hook events (ADR-0005).
-    SubscribeHooks {
-        events: Vec<String>,
-    },
-    /// Answers a forwarded `hook_event` (ADR-0005).
-    AnswerHook {
-        request_id: String,
-        action: HookAction,
-        reason: Option<String>,
-        updated_input: Option<Value>,
-        additional_context: Option<String>,
-        system_message: Option<String>,
-        continue_session: Option<bool>,
     },
     /// `answer_question`: one answer per question (`None`: not answered; at least one is).
     AnswerQuestion {
@@ -182,13 +143,6 @@ pub enum Command {
     /// `/effort <level>`.
     SetEffort {
         level: String,
-    },
-    /// Updates ccrpc-enforced execution guardrails (`max_turns`, `max_budget_usd`).
-    SetLimits {
-        /// `Some(Some(n))` sets limit, `Some(None)` clears limit, `None` leaves unchanged.
-        max_turns: Option<Option<u64>>,
-        /// `Some(Some(v))` sets limit, `Some(None)` clears limit, `None` leaves unchanged.
-        max_budget_usd: Option<Option<f64>>,
     },
     Compact {
         instructions: Option<String>,
@@ -241,16 +195,6 @@ pub enum Command {
     AnswerRewind {
         request_id: String,
         option: Option<RewindOption>,
-    },
-    /// Replaces the custom tools advertised by the MCP bridge (ADR-0006).
-    RegisterTools {
-        tools: Vec<crate::mcp::ToolDef>,
-    },
-    /// Answers an incoming `tool_call` event from the MCP bridge (ADR-0006).
-    AnswerToolCall {
-        request_id: String,
-        content: Value,
-        is_error: bool,
     },
 }
 
@@ -653,25 +597,17 @@ fn parse_key(item: &Value, index: usize) -> Result<Key, String> {
 
 fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String> {
     match kind {
-        "prompt" => {
-            let output_schema = match obj.get("output_schema") {
+        "prompt" => Ok(Command::Prompt {
+            input: parse_input(obj, kind)?,
+            if_busy: match obj.get("if_busy") {
                 None | Some(Value::Null) => None,
-                Some(v) if v.is_object() => Some(v.clone()),
-                Some(_) => return Err("prompt 的 output_schema 必须是 JSON 对象".into()),
-            };
-            Ok(Command::Prompt {
-                input: parse_input(obj, kind)?,
-                if_busy: match obj.get("if_busy") {
-                    None | Some(Value::Null) => None,
-                    Some(v) => Some(match v.as_str() {
-                        Some("steer") => IfBusy::Steer,
-                        _ => return Err("prompt 的 if_busy 只能是 steer".into()),
-                    }),
-                },
-                keep_draft: opt_bool(obj, kind, "keep_draft")?,
-                output_schema,
-            })
-        }
+                Some(v) => Some(match v.as_str() {
+                    Some("steer") => IfBusy::Steer,
+                    _ => return Err("prompt 的 if_busy 只能是 steer".into()),
+                }),
+            },
+            keep_draft: opt_bool(obj, kind, "keep_draft")?,
+        }),
         "set_mode" => {
             let m = req_text(obj, kind, "mode")?;
             let mode = PermissionMode::CYCLE
@@ -732,101 +668,10 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
             if message.is_some() && decision != Decision::Deny {
                 return Err("answer_permission 的 message 只能和 deny 一起用".into());
             }
-            let updated_input = match obj.get("updated_input") {
-                None | Some(Value::Null) => None,
-                Some(v) if v.is_object() => {
-                    if decision == Decision::Deny {
-                        return Err(
-                            "answer_permission 的 updated_input 只能和 allow / allow_always 一起用"
-                                .into(),
-                        );
-                    }
-                    Some(v.clone())
-                }
-                Some(_) => return Err("answer_permission 的 updated_input 必须是对象".into()),
-            };
-            let updated_permissions = match obj.get("updated_permissions") {
-                None | Some(Value::Null) => None,
-                Some(v) if v.is_array() => {
-                    if decision == Decision::Deny {
-                        return Err(
-                            "answer_permission 的 updated_permissions 只能和 allow / allow_always 一起用"
-                                .into(),
-                        );
-                    }
-                    Some(v.clone())
-                }
-                Some(_) => return Err("answer_permission 的 updated_permissions 必须是数组".into()),
-            };
             Ok(Command::AnswerPermission {
                 request_id,
                 decision,
                 message,
-                updated_input,
-                updated_permissions,
-            })
-        }
-        "subscribe_hooks" => {
-            let items = match obj.get("events") {
-                None | Some(Value::Null) => return Err("subscribe_hooks 缺少 events".into()),
-                Some(Value::Array(a)) => a,
-                Some(_) => return Err("subscribe_hooks 的 events 必须是数组".into()),
-            };
-            let mut events = Vec::with_capacity(items.len());
-            for (i, item) in items.iter().enumerate() {
-                let Some(s) = item.as_str() else {
-                    return Err(format!("subscribe_hooks 的 events[{i}] 必须是字符串"));
-                };
-                if !crate::hook::is_subscribable_event(s) {
-                    return Err(format!(
-                        "subscribe_hooks 不支持事件 {s}（可选：{}）",
-                        crate::hook::SUBSCRIBABLE_EVENTS.join(" / ")
-                    ));
-                }
-                if !events.iter().any(|x| x == s) {
-                    events.push(s.to_string());
-                }
-            }
-            Ok(Command::SubscribeHooks { events })
-        }
-        "answer_hook" => {
-            let request_id = req_text(obj, kind, "request_id")?;
-            let action = match opt_text(obj, kind, "action")? {
-                None => HookAction::Pass,
-                Some(a) => match a.as_str() {
-                    "pass" => HookAction::Pass,
-                    "allow" => HookAction::Allow,
-                    "deny" => HookAction::Deny,
-                    "ask" => HookAction::Ask,
-                    "block" => HookAction::Block,
-                    other => {
-                        return Err(format!(
-                            "answer_hook 的 action 只能是 pass / allow / deny / ask / block，收到 {other}"
-                        ));
-                    }
-                },
-            };
-            let reason = opt_text(obj, kind, "reason")?;
-            let updated_input = match obj.get("updated_input") {
-                None | Some(Value::Null) => None,
-                Some(v) if v.is_object() => Some(v.clone()),
-                Some(_) => return Err("answer_hook 的 updated_input 必须是对象".into()),
-            };
-            let additional_context = opt_text(obj, kind, "additional_context")?;
-            let system_message = opt_text(obj, kind, "system_message")?;
-            let continue_session = match obj.get("continue") {
-                None | Some(Value::Null) => None,
-                Some(Value::Bool(b)) => Some(*b),
-                Some(_) => return Err("answer_hook 的 continue 必须是布尔值".into()),
-            };
-            Ok(Command::AnswerHook {
-                request_id,
-                action,
-                reason,
-                updated_input,
-                additional_context,
-                system_message,
-                continue_session,
             })
         }
         "answer_question" if obj.get("chat").is_some_and(|c| c != &Value::Null) => {
@@ -899,36 +744,6 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
             }
             Ok(Command::SetEffort { level })
         }
-        "set_limits" => {
-            let max_turns = match obj.get("max_turns") {
-                None => None,
-                Some(Value::Null) => Some(None),
-                Some(Value::Number(n)) => {
-                    let v = n
-                        .as_u64()
-                        .filter(|&v| v > 0)
-                        .ok_or("set_limits 的 max_turns 必须是正整数")?;
-                    Some(Some(v))
-                }
-                Some(_) => return Err("set_limits 的 max_turns 必须是正整数或 null".into()),
-            };
-            let max_budget_usd = match obj.get("max_budget_usd") {
-                None => None,
-                Some(Value::Null) => Some(None),
-                Some(Value::Number(n)) => {
-                    let v = n
-                        .as_f64()
-                        .filter(|v| v.is_finite() && *v >= 0.0)
-                        .ok_or("set_limits 的 max_budget_usd 必须是非负有限数字")?;
-                    Some(Some(v))
-                }
-                Some(_) => return Err("set_limits 的 max_budget_usd 必须是非负数字或 null".into()),
-            };
-            Ok(Command::SetLimits {
-                max_turns,
-                max_budget_usd,
-            })
-        }
         "compact" => Ok(Command::Compact {
             instructions: opt_text(obj, kind, "instructions")?,
         }),
@@ -982,36 +797,6 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                 Some(v) => v.as_u64().ok_or("get_image 的 index 必须是非负整数")? as usize,
             },
         }),
-        "register_tools" => {
-            let items = match obj.get("tools") {
-                Some(Value::Array(a)) => a,
-                _ => return Err("register_tools 需要 tools 数组".into()),
-            };
-            let mut tools = Vec::with_capacity(items.len());
-            for item in items {
-                let def: crate::mcp::ToolDef = serde_json::from_value(item.clone())
-                    .map_err(|e| format!("register_tools 的工具定义不对：{e}"))?;
-                def.validate().map_err(|e| e.to_string())?;
-                tools.push(def);
-            }
-            Ok(Command::RegisterTools { tools })
-        }
-        "answer_tool_call" => {
-            let request_id = req_text(obj, kind, "request_id")?;
-            let content = obj
-                .get("content")
-                .cloned()
-                .ok_or_else(|| "answer_tool_call 需要 content".to_string())?;
-            if !matches!(content, Value::String(_) | Value::Array(_)) {
-                return Err("answer_tool_call 的 content 必须是字符串或内容块数组".into());
-            }
-            let is_error = opt_bool(obj, kind, "is_error")?;
-            Ok(Command::AnswerToolCall {
-                request_id,
-                content,
-                is_error,
-            })
-        }
         other => Err(format!("unknown::{other}")),
     }
 }
@@ -1059,14 +844,11 @@ pub fn command_name(c: &Command) -> &'static str {
         Command::EditQueue => "edit_queue",
         Command::CancelQueue { .. } => "cancel_queue",
         Command::AnswerPermission { .. } => "answer_permission",
-        Command::SubscribeHooks { .. } => "subscribe_hooks",
-        Command::AnswerHook { .. } => "answer_hook",
         Command::AnswerQuestion { .. } | Command::ChatAboutQuestion { .. } => "answer_question",
         Command::Slash { .. } => "slash",
         Command::Rename { .. } => "rename",
         Command::SetModel { .. } => "set_model",
         Command::SetEffort { .. } => "set_effort",
-        Command::SetLimits { .. } => "set_limits",
         Command::Compact { .. } => "compact",
         Command::Clear => "clear",
         Command::SendKeys { .. } => "send_keys",
@@ -1082,8 +864,6 @@ pub fn command_name(c: &Command) -> &'static str {
         Command::AnswerChoice { .. } => "answer_choice",
         Command::Rewind { .. } => "rewind",
         Command::AnswerRewind { .. } => "answer_rewind",
-        Command::RegisterTools { .. } => "register_tools",
-        Command::AnswerToolCall { .. } => "answer_tool_call",
         Command::Exit { .. } => "exit",
     }
 }
@@ -1240,7 +1020,6 @@ mod tests {
                 input: want.clone(),
                 if_busy: None,
                 keep_draft: false,
-                output_schema: None,
             }
         );
         assert_eq!(want.typed_text(), "AAA ");
@@ -1268,7 +1047,6 @@ mod tests {
                 },
                 if_busy: None,
                 keep_draft: false,
-                output_schema: None,
             }
         );
         // Not both forms, at least one item, each item exactly one of text / image.
@@ -1299,17 +1077,7 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: None,
                     keep_draft: false,
-                    output_schema: None,
                 },
-            }
-        );
-        assert_eq!(
-            parse(r#"{"type":"prompt","text":"hi","output_schema":{"type":"object"}}"#).command,
-            Command::Prompt {
-                input: Input::text("hi"),
-                if_busy: None,
-                keep_draft: false,
-                output_schema: Some(json!({"type": "object"})),
             }
         );
         for (v, want) in [("\"steer\"", Some(IfBusy::Steer)), ("null", None)] {
@@ -1319,7 +1087,6 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: want,
                     keep_draft: false,
-                    output_schema: None,
                 }
             );
         }
@@ -1337,7 +1104,6 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: None,
                     keep_draft: want,
-                    output_schema: None,
                 }
             );
         }
@@ -1386,8 +1152,6 @@ mod tests {
                     request_id: "t1".into(),
                     decision: Decision::Allow,
                     message: None,
-                    updated_input: None,
-                    updated_permissions: None,
                 },
             }
         );
@@ -1401,77 +1165,6 @@ mod tests {
                     request_id: "t1".into(),
                     decision: Decision::Deny,
                     message: Some("no".into()),
-                    updated_input: None,
-                    updated_permissions: None,
-                },
-            }
-        );
-        assert_eq!(
-            parse(
-                r#"{"type":"answer_permission","request_id":"t2","decision":"allow","updated_input":{"command":"ls"},"updated_permissions":[{"type":"addRules"}]}"#
-            ),
-            Request {
-                id: None,
-                command: Command::AnswerPermission {
-                    request_id: "t2".into(),
-                    decision: Decision::Allow,
-                    message: None,
-                    updated_input: Some(json!({"command": "ls"})),
-                    updated_permissions: Some(json!([{"type": "addRules"}])),
-                },
-            }
-        );
-        assert_eq!(
-            parse(r#"{"type":"subscribe_hooks","events":["PreToolUse","Stop"]}"#),
-            Request {
-                id: None,
-                command: Command::SubscribeHooks {
-                    events: vec!["PreToolUse".into(), "Stop".into()],
-                },
-            }
-        );
-        assert_eq!(
-            parse(
-                r#"{"type":"answer_hook","request_id":"hook-1","action":"deny","reason":"blocked","updated_input":{"a":1},"system_message":"warn","additional_context":"ctx"}"#
-            ),
-            Request {
-                id: None,
-                command: Command::AnswerHook {
-                    request_id: "hook-1".into(),
-                    action: HookAction::Deny,
-                    reason: Some("blocked".into()),
-                    updated_input: Some(json!({"a": 1})),
-                    system_message: Some("warn".into()),
-                    additional_context: Some("ctx".into()),
-                    continue_session: None,
-                },
-            }
-        );
-        assert_eq!(
-            parse(
-                r#"{"type":"register_tools","tools":[{"name":"sum","description":"Add","input_schema":{"type":"object"}}]}"#
-            ),
-            Request {
-                id: None,
-                command: Command::RegisterTools {
-                    tools: vec![crate::mcp::ToolDef {
-                        name: "sum".into(),
-                        description: "Add".into(),
-                        input_schema: json!({"type": "object"}),
-                    }],
-                },
-            }
-        );
-        assert_eq!(
-            parse(
-                r#"{"type":"answer_tool_call","request_id":"tool:1","content":"42","is_error":false}"#
-            ),
-            Request {
-                id: None,
-                command: Command::AnswerToolCall {
-                    request_id: "tool:1".into(),
-                    content: json!("42"),
-                    is_error: false,
                 },
             }
         );
@@ -1896,14 +1589,11 @@ mod tests {
             "edit_queue",
             "cancel_queue",
             "answer_permission",
-            "subscribe_hooks",
-            "answer_hook",
             "answer_question",
             "slash",
             "rename",
             "set_model",
             "set_effort",
-            "set_limits",
             "compact",
             "clear",
             "send_keys",
@@ -1918,38 +1608,11 @@ mod tests {
             "answer_choice",
             "rewind",
             "answer_rewind",
-            "register_tools",
-            "answer_tool_call",
             "exit",
         ] {
             assert!(
                 declared.contains(&name),
                 "protocol.schema.json 缺少命令 {name}"
-            );
-        }
-        let cmd_one_of: Vec<&str> = schema["$defs"]["command"]["oneOf"]
-            .as_array()
-            .expect("缺少 command.oneOf")
-            .iter()
-            .filter_map(|v| v["$ref"].as_str())
-            .collect();
-        for key in commands.keys() {
-            let expected_ref = format!("#/$defs/commands/{key}");
-            assert!(
-                cmd_one_of.contains(&expected_ref.as_str()),
-                "protocol.schema.json command.oneOf 缺少 {expected_ref}"
-            );
-        }
-        let resp_one_of: Vec<&str> = schema["$defs"]["response_success"]["oneOf"]
-            .as_array()
-            .expect("缺少 response_success.oneOf")
-            .iter()
-            .filter_map(|v| v["properties"]["command"]["const"].as_str())
-            .collect();
-        for key in commands.keys() {
-            assert!(
-                resp_one_of.contains(&key.as_str()),
-                "protocol.schema.json response_success.oneOf 缺少 {key}"
             );
         }
     }
@@ -2059,18 +1722,5 @@ mod tests {
             stale.is_empty(),
             "protocol.schema.json 里的事件源码没有发出 {stale:?}"
         );
-        let ev_one_of: Vec<&str> = defs["event"]["oneOf"]
-            .as_array()
-            .expect("缺少 event.oneOf")
-            .iter()
-            .filter_map(|v| v["$ref"].as_str())
-            .collect();
-        for key in defs["events"].as_object().unwrap().keys() {
-            let expected_ref = format!("#/$defs/events/{key}");
-            assert!(
-                ev_one_of.contains(&expected_ref.as_str()),
-                "protocol.schema.json event.oneOf 缺少 {expected_ref}"
-            );
-        }
     }
 }

@@ -665,22 +665,11 @@ impl Engine {
         input: &rpc::Input,
         if_busy: Option<rpc::IfBusy>,
         keep_draft: bool,
-        output_schema: Option<&Value>,
     ) -> CmdResult {
         match (if_busy, &self.state) {
             (Some(rpc::IfBusy::Steer), State::Busy) => self.steer_input(input),
             (Some(rpc::IfBusy::Steer), State::Waiting { .. }) => err("not_idle", "有请求在等作答"),
-            _ => {
-                self.guardrails.check_before_prompt()?;
-                self.structured_output = None;
-                self.active_output_schema = output_schema.cloned();
-                if let Some(schema) = output_schema
-                    && let Some(mcp) = &self.mcp
-                {
-                    mcp.upsert_tool(crate::schema::structured_output_tool_def(schema.clone()));
-                }
-                self.send_input(input, keep_draft)
-            }
+            _ => self.send_input(input, keep_draft),
         }
     }
 
@@ -1401,7 +1390,7 @@ mod tests {
         let mut h = fake_holder(box_screen("half typed draft"), false);
         let err = h
             .engine
-            .prompt_cmd(&Input::text("continue"), None, true, None)
+            .prompt_cmd(&Input::text("continue"), None, true)
             .unwrap_err();
         assert_eq!(err, ("has_draft", "输入框里有未发送的内容".into()));
         assert!(h.inputs.lock().unwrap().is_empty());
@@ -1413,7 +1402,7 @@ mod tests {
             Part::Image(img.display().to_string()),
             Part::Text(" look".into()),
         ]);
-        let err = h.engine.prompt_cmd(&parts, None, true, None).unwrap_err();
+        let err = h.engine.prompt_cmd(&parts, None, true).unwrap_err();
         assert_eq!(err, ("has_draft", "输入框里有未发送的内容".into()));
         assert!(h.inputs.lock().unwrap().is_empty());
         h.engine.conn.detach();
@@ -1424,7 +1413,7 @@ mod tests {
         let mut h = fake_holder(btw.into(), false);
         let err = h
             .engine
-            .prompt_cmd(&Input::text("continue"), None, true, None)
+            .prompt_cmd(&Input::text("continue"), None, true)
             .unwrap_err();
         assert_eq!(err.0, "btw_open");
         assert!(h.inputs.lock().unwrap().is_empty());
@@ -1434,7 +1423,7 @@ mod tests {
         let mut h = fake_holder("\x1b[2J\x1b[Hjust some text\r\n".into(), false);
         let err = h
             .engine
-            .prompt_cmd(&Input::text("continue"), None, true, None)
+            .prompt_cmd(&Input::text("continue"), None, true)
             .unwrap_err();
         assert_eq!(err.0, "unrecognized_screen");
         assert!(h.inputs.lock().unwrap().is_empty());
@@ -1447,7 +1436,7 @@ mod tests {
         let mut h = fake_holder(box_screen("\x1b[0;2mTry \"edit\"\x1b[0m"), true);
         let res = h
             .engine
-            .prompt_cmd(&Input::text("continue"), None, true, None)
+            .prompt_cmd(&Input::text("continue"), None, true)
             .unwrap();
         assert_eq!(res["delivered_as"], "prompt");
         assert_eq!(res["uuid"], "u-sent");
@@ -1463,12 +1452,7 @@ mod tests {
         h.engine.state = State::Busy;
         let res = h
             .engine
-            .prompt_cmd(
-                &Input::text("steer now"),
-                Some(rpc::IfBusy::Steer),
-                true,
-                None,
-            )
+            .prompt_cmd(&Input::text("steer now"), Some(rpc::IfBusy::Steer), true)
             .unwrap();
         assert_eq!(res["delivered_as"], "prompt");
         let sent = h.inputs.lock().unwrap().clone();

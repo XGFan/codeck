@@ -868,18 +868,6 @@
           "$ref": "#/$defs/commands/answer_permission"
         },
         {
-          "$ref": "#/$defs/commands/subscribe_hooks"
-        },
-        {
-          "$ref": "#/$defs/commands/answer_hook"
-        },
-        {
-          "$ref": "#/$defs/commands/register_tools"
-        },
-        {
-          "$ref": "#/$defs/commands/answer_tool_call"
-        },
-        {
           "$ref": "#/$defs/commands/answer_question"
         },
         {
@@ -893,9 +881,6 @@
         },
         {
           "$ref": "#/$defs/commands/set_effort"
-        },
-        {
-          "$ref": "#/$defs/commands/set_limits"
         },
         {
           "$ref": "#/$defs/commands/compact"
@@ -992,10 +977,6 @@
             "type": "boolean",
             "default": false,
             "description": "为 true 时，发送前输入框里有未发送的内容就不按任何键，报 has_draft；读不出输入框（/btw 面板开着、屏幕认不出）时照常报错，同样不按任何键。if_busy 为 steer 走插话路径时不受影响。"
-          },
-          "output_schema": {
-            "type": "object",
-            "description": "本轮结构化输出 JSON Schema（ADR-0007）；结束时在 turn_end 上附带 structured_output 或 structured_output_error。"
           }
         },
         "required": [
@@ -1223,189 +1204,12 @@
           "message": {
             "type": "string",
             "description": "只能配 deny。经插件作答时作为反馈交给模型、本轮继续；按屏幕作答时（后台 Subagent 等）在拒绝、回到 idle 后作为 prompt 发出。"
-          },
-          "updated_input": {
-            "type": "object",
-            "description": "只能配 allow / allow_always。经插件 PermissionRequest hook 回传修改后的工具输入。"
-          },
-          "updated_permissions": {
-            "type": "array",
-            "description": "只能配 allow / allow_always。经插件 PermissionRequest hook 回传权限规则更新。"
           }
         },
         "required": [
           "type",
           "request_id",
           "decision"
-        ],
-        "additionalProperties": false
-      },
-      "subscribe_hooks": {
-        "title": "subscribe_hooks",
-        "description": "替换当前按需转发的 Claude Code hook 事件集合（空数组取消订阅，ADR-0005）。",
-        "type": "object",
-        "properties": {
-          "type": {
-            "const": "subscribe_hooks"
-          },
-          "id": {
-            "$ref": "#/$defs/id"
-          },
-          "events": {
-            "type": "array",
-            "items": {
-              "enum": [
-                "SessionStart",
-                "UserPromptSubmit",
-                "PreToolUse",
-                "PostToolUse",
-                "PostToolUseFailure",
-                "PermissionDenied",
-                "Stop",
-                "StopFailure",
-                "SubagentStart",
-                "SubagentStop",
-                "PreCompact",
-                "Notification"
-              ]
-            },
-            "description": "要订阅的 hook 事件列表。"
-          }
-        },
-        "required": [
-          "type",
-          "events"
-        ],
-        "additionalProperties": false
-      },
-      "answer_hook": {
-        "title": "answer_hook",
-        "description": "回答阻塞中的 hook_event（ADR-0005）；可在其他命令等待期间立即作答。",
-        "type": "object",
-        "properties": {
-          "type": {
-            "const": "answer_hook"
-          },
-          "id": {
-            "$ref": "#/$defs/id"
-          },
-          "request_id": {
-            "type": "string",
-            "minLength": 1,
-            "description": "hook_event 的 request_id。"
-          },
-          "action": {
-            "enum": [
-              "pass",
-              "allow",
-              "deny",
-              "ask",
-              "block"
-            ],
-            "description": "处理动作，缺省 pass。"
-          },
-          "reason": {
-            "type": "string",
-            "description": "拒绝、阻断或停止的原因。"
-          },
-          "updated_input": {
-            "type": "object",
-            "description": "PreToolUse 时改写后的工具输入。"
-          },
-          "additional_context": {
-            "type": "string",
-            "description": "经 hookSpecificOutput.additionalContext 注入模型的上下文。"
-          },
-          "system_message": {
-            "type": "string",
-            "description": "经 systemMessage 展示给用户的提示。"
-          },
-          "continue": {
-            "type": "boolean",
-            "description": "是否继续执行（false 指示 Claude Code 停止）。"
-          }
-        },
-        "required": [
-          "type",
-          "request_id"
-        ],
-        "additionalProperties": false
-      },
-      "register_tools": {
-        "title": "register_tools",
-        "description": "替换当前 MCP 工具桥接暴露的自定义工具列表（ADR-0006）。",
-        "type": "object",
-        "properties": {
-          "type": {
-            "const": "register_tools"
-          },
-          "id": {
-            "$ref": "#/$defs/id"
-          },
-          "tools": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "name": {
-                  "type": "string",
-                  "minLength": 1
-                },
-                "description": {
-                  "type": "string"
-                },
-                "input_schema": {
-                  "type": "object"
-                },
-                "inputSchema": {
-                  "type": "object"
-                }
-              },
-              "required": [
-                "name"
-              ]
-            }
-          }
-        },
-        "required": [
-          "type",
-          "tools"
-        ],
-        "additionalProperties": false
-      },
-      "answer_tool_call": {
-        "title": "answer_tool_call",
-        "description": "回答阻塞中的 tool_call 事件（ADR-0006）；可在其他命令等待期间立即作答。",
-        "type": "object",
-        "properties": {
-          "type": {
-            "const": "answer_tool_call"
-          },
-          "id": {
-            "$ref": "#/$defs/id"
-          },
-          "request_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "content": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array"
-              }
-            ]
-          },
-          "is_error": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "type",
-          "request_id",
-          "content"
         ],
         "additionalProperties": false
       },
@@ -1560,39 +1364,6 @@
         "required": [
           "type",
           "level"
-        ],
-        "additionalProperties": false
-      },
-      "set_limits": {
-        "title": "set_limits",
-        "description": "更新 ccrpc 护栏上限（max_turns、max_budget_usd）；省略字段保持不变，null 清除上限。",
-        "type": "object",
-        "properties": {
-          "type": {
-            "const": "set_limits"
-          },
-          "id": {
-            "$ref": "#/$defs/id"
-          },
-          "max_turns": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "minimum": 1,
-            "description": "最大完成轮次数；null 表示不限制。"
-          },
-          "max_budget_usd": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "minimum": 0,
-            "description": "累计估算费用上限（美元）；null 表示不限制。"
-          }
-        },
-        "required": [
-          "type"
         ],
         "additionalProperties": false
       },
@@ -2152,74 +1923,6 @@
           "state"
         ]
       },
-      "subscribe_hooks": {
-        "title": "subscribe_hooks",
-        "description": "当前已订阅的 Hook 事件列表。",
-        "type": "object",
-        "properties": {
-          "events": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "events"
-        ]
-      },
-      "answer_hook": {
-        "title": "answer_hook",
-        "description": "Hook 作答结果。",
-        "type": "object",
-        "properties": {
-          "event": {
-            "type": "string",
-            "description": "被作答的 Hook 事件名。"
-          },
-          "action": {
-            "type": "string",
-            "description": "发回给 Claude Code 的动作。"
-          }
-        },
-        "required": [
-          "event",
-          "action"
-        ]
-      },
-      "register_tools": {
-        "title": "register_tools",
-        "description": "当前已注册的自定义工具名列表。",
-        "type": "object",
-        "properties": {
-          "tools": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "tools"
-        ]
-      },
-      "answer_tool_call": {
-        "title": "answer_tool_call",
-        "description": "工具调用作答结果。",
-        "type": "object",
-        "properties": {
-          "tool_name": {
-            "type": "string"
-          },
-          "is_error": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "tool_name",
-          "is_error"
-        ]
-      },
       "slash": {
         "title": "slash",
         "description": "空对象。",
@@ -2254,39 +1957,6 @@
         "type": "object",
         "properties": {},
         "required": []
-      },
-      "set_limits": {
-        "title": "set_limits",
-        "description": "当前护栏配置与累计用量。",
-        "type": "object",
-        "properties": {
-          "max_turns": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "max_budget_usd": {
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "turns_completed": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "total_cost_usd": {
-            "type": "number",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "max_turns",
-          "max_budget_usd",
-          "turns_completed",
-          "total_cost_usd"
-        ]
       },
       "compact": {
         "title": "compact",
@@ -2682,46 +2352,6 @@
         {
           "properties": {
             "command": {
-              "const": "subscribe_hooks"
-            },
-            "data": {
-              "$ref": "#/$defs/response_data/subscribe_hooks"
-            }
-          }
-        },
-        {
-          "properties": {
-            "command": {
-              "const": "answer_hook"
-            },
-            "data": {
-              "$ref": "#/$defs/response_data/answer_hook"
-            }
-          }
-        },
-        {
-          "properties": {
-            "command": {
-              "const": "register_tools"
-            },
-            "data": {
-              "$ref": "#/$defs/response_data/register_tools"
-            }
-          }
-        },
-        {
-          "properties": {
-            "command": {
-              "const": "answer_tool_call"
-            },
-            "data": {
-              "$ref": "#/$defs/response_data/answer_tool_call"
-            }
-          }
-        },
-        {
-          "properties": {
-            "command": {
               "const": "answer_question"
             },
             "data": {
@@ -2766,16 +2396,6 @@
             },
             "data": {
               "$ref": "#/$defs/response_data/set_effort"
-            }
-          }
-        },
-        {
-          "properties": {
-            "command": {
-              "const": "set_limits"
-            },
-            "data": {
-              "$ref": "#/$defs/response_data/set_limits"
             }
           }
         },
@@ -3254,92 +2874,6 @@
           "trigger"
         ]
       },
-      "hook_event": {
-        "title": "hook_event",
-        "description": "按需订阅的 Claude Code hook 事件（ADR-0005）；blocking 为 true 时等待 answer_hook，结束时发 request_end。",
-        "type": "object",
-        "properties": {
-          "type": {
-            "const": "hook_event"
-          },
-          "request_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "event": {
-            "type": "string"
-          },
-          "session_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "tool_name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "tool_use_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "tool_input": {},
-          "agent_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "input": {
-            "type": "object"
-          },
-          "blocking": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "type",
-          "request_id",
-          "event",
-          "session_id",
-          "tool_name",
-          "tool_use_id",
-          "tool_input",
-          "agent_id",
-          "input",
-          "blocking"
-        ],
-        "additionalProperties": false
-      },
-      "tool_call": {
-        "title": "tool_call",
-        "description": "Claude Code 通过 MCP 桥接发起的自定义工具调用（ADR-0006）；等待 answer_tool_call，结束时发 request_end。",
-        "type": "object",
-        "properties": {
-          "type": {
-            "const": "tool_call"
-          },
-          "request_id": {
-            "type": "string",
-            "minLength": 1
-          },
-          "tool_name": {
-            "type": "string"
-          },
-          "arguments": {}
-        },
-        "required": [
-          "type",
-          "request_id",
-          "tool_name",
-          "arguments"
-        ],
-        "additionalProperties": false
-      },
       "turn_end": {
         "title": "turn_end",
         "description": "一轮结束。",
@@ -3417,23 +2951,6 @@
               "null"
             ],
             "description": "按价格表估算的美元，有模型没有价格时为 null。"
-          },
-          "stop_reason": {
-            "enum": [
-              "end_turn",
-              "max_turns",
-              "max_budget_usd",
-              "aborted",
-              "error"
-            ],
-            "description": "本轮结束原因（ADR-0004）；旧版录音没有此字段。"
-          },
-          "structured_output": {
-            "description": "启用 --json-schema 或 prompt.output_schema 且校验通过时的结构化 JSON 结果（ADR-0007）。"
-          },
-          "structured_output_error": {
-            "type": "string",
-            "description": "启用结构化输出但未生成或校验失败时的错误说明（ADR-0007）。"
           },
           "background_tasks": {
             "type": "array",
@@ -4484,12 +4001,6 @@
         },
         {
           "$ref": "#/$defs/events/turn_start"
-        },
-        {
-          "$ref": "#/$defs/events/hook_event"
-        },
-        {
-          "$ref": "#/$defs/events/tool_call"
         },
         {
           "$ref": "#/$defs/events/turn_end"
