@@ -135,20 +135,6 @@ pub fn resolve_json_object_arg(flag: &str, raw: &str) -> Result<String> {
     Ok(val.to_string())
 }
 
-fn push_tool_list(dst: &mut Vec<String>, raw: &str) {
-    if raw.is_empty() {
-        // Explicit empty string (e.g. `--tools ""`) disables all built-in tools.
-        dst.push(String::new());
-        return;
-    }
-    for item in raw.split(',') {
-        let trimmed = item.trim();
-        if !trimmed.is_empty() {
-            dst.push(trimmed.to_string());
-        }
-    }
-}
-
 /// Parses a single launch option from `it`. Returns `Ok(true)` if `flag` was consumed,
 /// `Ok(false)` if `flag` is not recognized.
 pub fn parse_shared_flag<'a>(
@@ -199,15 +185,15 @@ pub fn parse_shared_flag<'a>(
         }
         "--allowed-tools" | "--allowedTools" => {
             let v = it.next().context("--allowed-tools 需要工具列表")?;
-            push_tool_list(&mut opts.allowed_tools, v);
+            opts.allowed_tools.push(v.clone());
         }
         "--disallowed-tools" | "--disallowedTools" => {
             let v = it.next().context("--disallowed-tools 需要工具列表")?;
-            push_tool_list(&mut opts.disallowed_tools, v);
+            opts.disallowed_tools.push(v.clone());
         }
         "--tools" => {
             let v = it.next().context("--tools 需要工具列表")?;
-            push_tool_list(&mut opts.tools, v);
+            opts.tools.push(v.clone());
         }
         "--model" => opts.model = Some(it.next().context("--model 需要模型名")?.clone()),
         "--fallback-model" => {
@@ -279,7 +265,9 @@ impl LaunchOptions {
     /// Builds the interactive `claude` CLI argument list (never includes `-p`).
     pub fn build_claude_args(&self) -> Result<Vec<String>> {
         self.validate_no_print_mode()?;
-        let mut out = Vec::new();
+        // First: after `--add-dir`, `--tools` and the like, which take any number of values, a prompt among
+        // these would be read as one more value.
+        let mut out = self.extra_claude_args.clone();
         if let Some(m) = &self.model {
             out.extend(["--model".into(), m.clone()]);
         }
@@ -314,18 +302,7 @@ impl LaunchOptions {
         }
         if !self.tools.is_empty() {
             out.push("--tools".into());
-            if self.tools.iter().all(String::is_empty) {
-                out.push(String::new());
-            } else {
-                out.push(
-                    self.tools
-                        .iter()
-                        .filter(|s| !s.is_empty())
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(","),
-                );
-            }
+            out.push(self.tools.join(","));
         }
         for d in &self.add_dirs {
             out.extend(["--add-dir".into(), d.clone()]);
@@ -342,7 +319,6 @@ impl LaunchOptions {
         if let Some(agents) = &self.agents {
             out.extend(["--agents".into(), agents.clone()]);
         }
-        out.extend(self.extra_claude_args.iter().cloned());
         Ok(out)
     }
 }
@@ -399,7 +375,7 @@ mod tests {
             "--agents",
             r#"{"reviewer":{"description":"Reviews code","prompt":"Check bugs"}}"#,
             "--",
-            "--verbose",
+            "修一下测试",
         ]))
         .unwrap();
 
@@ -473,7 +449,7 @@ mod tests {
                 .any(|w| w == ["--setting-sources", "project,local"])
         );
         assert!(claude.contains(&"--agents".to_string()));
-        assert_eq!(claude.last().map(String::as_str), Some("--verbose"));
+        assert_eq!(claude.first().map(String::as_str), Some("修一下测试"));
         assert!(!claude.iter().any(|a| a == "-p" || a == "--print"));
     }
 
