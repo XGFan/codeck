@@ -108,3 +108,60 @@ describe("按轮折叠", () => {
     expect(locate(foldTurns(built, {}), "a1", "t1")?.expand).toContain("fold:u1");
   });
 });
+
+describe("后台任务的通知", () => {
+  const notice = (id: string, ts: number) => {
+    const n = userNode(id, ts, "<task-notification>");
+    const origin = {
+      kind: "taskNotification",
+      taskId: "b1",
+      toolUseId: "t1",
+      status: "completed",
+      summary: "完成",
+    } as const;
+    return { ...n, body: { ...n.body, origin } } as typeof n;
+  };
+  const shown = (g: ReturnType<typeof buildRows>) =>
+    foldTurns(g, {}).rows.map((r) =>
+      r.kind === "fold" ? [r.key, r.ms] : r.kind === "text" ? [r.text, r.answer?.text ?? r.layer] : r.kind,
+    );
+
+  it("答完之后才到：另起一轮，之前的回答照常显示，用时和复制各算各的", () => {
+    const g = buildRows(
+      input([
+        userNode("u1", 1_000, "go"),
+        asstNode("a1", 2_000, [call("t1", "Bash", { command: "make" }, ok)]),
+        asstNode("a2", 3_000, [text("在后台编译")]),
+        notice("n1", 60_000),
+        notice("n2", 60_500),
+        asstNode("a3", 61_000, [call("t2", "Read", { file_path: "/r/log" }, ok)]),
+        asstNode("a4", 63_000, [text("编译好了")]),
+        notice("n3", 90_000),
+        asstNode("a5", 91_000, [text("测试也过了")]),
+      ]),
+    );
+    expect(shown(g)).toEqual([
+      "prompt",
+      ["fold:u1", 2_000],
+      ["在后台编译", "在后台编译"],
+      "notification",
+      ["fold:n1", 3_000],
+      ["编译好了", "编译好了"],
+      "notification",
+      ["测试也过了", "测试也过了"],
+    ]);
+    expect(g.rows.filter((r) => r.kind === "notification").map((r) => !!r.starts)).toEqual([true, false, true]);
+  });
+
+  it("干活途中到的：还是同一轮", () => {
+    const g = buildRows(
+      input([
+        userNode("u1", 1_000, "go"),
+        asstNode("a1", 2_000, [text("先编译"), call("t1", "Bash", { command: "make" }, ok)]),
+        notice("n1", 3_000),
+        asstNode("a2", 4_000, [text("好了")]),
+      ]),
+    );
+    expect(shown(g)).toEqual(["prompt", ["fold:u1", 3_000], ["好了", "好了"]]);
+  });
+});

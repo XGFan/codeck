@@ -64,7 +64,8 @@ export type Row = RowBase &
   (
     | { kind: "prompt"; node: Node; body: Body<"userPrompt">; branch: BranchPoint | null }
     | { kind: "taskPrompt"; node: Node; text: string }
-    | { kind: "notification"; node: Node; body: Body<"userPrompt"> }
+    /** `starts`: it came after the answer, so what follows is a round of its own (`markAnswers`). */
+    | { kind: "notification"; node: Node; body: Body<"userPrompt">; starts?: boolean }
     | {
         kind: "text";
         node: Node;
@@ -518,19 +519,34 @@ const WORK = new Set<Row["kind"]>([
  * Text rows get their `layer`. The rows before the answer, when they hold any work, are the turn's process and
  * get its `fold` key (folded into one line, `fold.ts`). Returns the fold key of a last turn with no answer yet;
  * one still `running` has none, whatever it ends in.
+ *
+ * A background task's notification that comes once the turn has its answer wakes Claude for another round: that round
+ * gets an answer and a process of its own, from the notification on. One that comes amid the work is part of it.
  */
 function markAnswers(rows: Row[], running: boolean): string | null {
   let live: string | null = null;
   let i = 0;
   while (i < rows.length) {
-    if (rows[i]!.kind !== "prompt") {
+    const head = rows[i]!;
+    if (head.kind !== "prompt" && !(head.kind === "notification" && head.starts)) {
       i++;
       continue;
     }
     let end = i + 1;
-    while (end < rows.length && rows[end]!.kind !== "prompt" && rows[end]!.kind !== "orphanHeader") end++;
     let lastWork = i;
-    for (let j = i + 1; j < end; j++) if (WORK.has(rows[j]!.kind)) lastWork = j;
+    let answered = false;
+    for (; end < rows.length; end++) {
+      const r = rows[end]!;
+      if (r.kind === "prompt" || r.kind === "orphanHeader") break;
+      if (r.kind === "notification" && answered) {
+        rows[end] = { ...r, starts: true };
+        break;
+      }
+      if (WORK.has(r.kind)) {
+        lastWork = end;
+        answered = false;
+      } else if (r.kind === "text" && r.text.trim()) answered = true;
+    }
     const answer: number[] = [];
     const going = running && end === rows.length;
     for (let j = lastWork + 1; j < end && !going; j++) {
@@ -545,7 +561,7 @@ function markAnswers(rows: Row[], running: boolean): string | null {
     }
     for (const j of answer) rows[j] = { ...(rows[j] as Extract<Row, { kind: "text" }>), layer: "answer" };
     const procEnd = answer[0] ?? end;
-    const key = lastWork > i ? foldKey((rows[i] as Extract<Row, { kind: "prompt" }>).node.id) : undefined;
+    const key = lastWork > i ? foldKey(head.node.id) : undefined;
     for (let j = i + 1; j < procEnd; j++) {
       const r = rows[j]!;
       rows[j] = { ...r, ...(r.kind === "text" ? { layer: "process" as const } : {}), ...(key ? { fold: key } : {}) };

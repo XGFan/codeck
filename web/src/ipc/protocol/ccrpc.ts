@@ -261,6 +261,8 @@ export interface Task {
   status: string;
   /** A Teammate between rounds: `status` stays `running`, it is not working. */
   idle: boolean;
+  /** A Teammate's agentId, when ccrpc saw it start; `id` changes once the lead's turn is over, this does not. */
+  agent_id?: string;
 }
 
 /** The draft behind Claude Code's 「Product feedback drafted」 card: the model's `SendFeedback` call. */

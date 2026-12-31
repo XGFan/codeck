@@ -158,35 +158,21 @@ final class HostModel {
     /// Pairs with `link` at a previously resolved `address`. Calls while pairing is in progress are ignored.
     @discardableResult
     func pair(with link: PairingLink, at address: HostAddress, dependencies: PairingDependencies? = nil) async throws -> Bool {
-        guard !isPairing else { return false }
-        isPairing = true
-        isRedeeming = false
-        defer {
-            isRedeeming = false
-            isPairing = false
-        }
-        let previousDeviceId = host?.deviceId ?? store.savedDeviceId
-        let deps = dependencies ?? .live(store: store)
-        let paired = try await Self.executePairing(
-            link: link,
-            at: address,
-            existing: host,
-            deviceName: UIDevice.current.name,
-            dependencies: deps,
-            onRedeemStart: { self.isRedeeming = true }
-        )
-        try Task.checkCancellation()
-        use(paired)
-        if let oldId = previousDeviceId, oldId != paired.deviceId {
-            store.deleteToken(forDeviceId: oldId)
-        }
-        return true
+        try await performPairing(with: link, resolvedAddress: address, dependencies: dependencies)
     }
 
     /// Pairs with a Host from a `codeck://pair` link (in-app QR scan path: resolves then pairs directly).
     /// Calls while pairing is in progress are ignored.
     @discardableResult
     func pair(with link: PairingLink, dependencies: PairingDependencies? = nil) async throws -> Bool {
+        try await performPairing(with: link, resolvedAddress: nil, dependencies: dependencies)
+    }
+
+    private func performPairing(
+        with link: PairingLink,
+        resolvedAddress: HostAddress?,
+        dependencies: PairingDependencies?
+    ) async throws -> Bool {
         guard !isPairing else { return false }
         isPairing = true
         isRedeeming = false
@@ -196,8 +182,13 @@ final class HostModel {
         }
         let previousDeviceId = host?.deviceId ?? store.savedDeviceId
         let deps = dependencies ?? .live(store: store)
-        let address = try await Self.resolveAddress(for: link, dependencies: deps)
-        try Task.checkCancellation()
+        let address: HostAddress
+        if let resolvedAddress {
+            address = resolvedAddress
+        } else {
+            address = try await Self.resolveAddress(for: link, dependencies: deps)
+            try Task.checkCancellation()
+        }
         let paired = try await Self.executePairing(
             link: link,
             at: address,

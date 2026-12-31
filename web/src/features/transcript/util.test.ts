@@ -7,7 +7,7 @@ describe("turnAt", () => {
     asstNode("a0", 1, [text("开头没有提示词")]),
     userNode("p1", 10, "第一问"),
     asstNode("a1", 20, [text("先看看")]),
-    // A notification is a user entry too, but no prompt: the turn goes on.
+    // A notification amid the work is a user entry too, but starts no turn: the turn goes on.
     userNode("n1", 25, "后台任务结束"),
     otherNode("s1", 26, { kind: "system", subtype: "x", level: null, text: "" }),
     asstNode("a2", 30, [text("好了")]),

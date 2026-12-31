@@ -654,6 +654,35 @@ test("进行中的一轮：连续的工具调用合成一组，组头写汇总�
   await expect(transcript.getByTestId("group-current")).toHaveCount(0);
 });
 
+test("后台通知引起的回答单独算一轮：之前的回答照常显示，悬停只算这一轮", async ({ page }) => {
+  const sid = await openSession(page, "排查 Redis 连接池泄漏", { folded: true });
+  const t = page.getByTestId("transcript");
+  await expect.poll(() => t.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight)).toBeLessThan(60);
+  await page.evaluate((sid) => {
+    const now = Date.now();
+    const add = (id: string, ago: number, body: unknown) =>
+      window.__cvMock!.appendNode(sid, { id, timestampMs: now - ago, hidden: false, inherited: false, body } as never);
+    const say = (id: string, ago: number, blocks: unknown[]) =>
+      add(id, ago, { kind: "assistant", messageId: `m-${id}`, model: null, usage: null, isApiError: false, blocks });
+    say("n-said", 120_000, [{ kind: "text", text: "压测放到后台跑了。" }]);
+    const origin = {
+      kind: "taskNotification",
+      taskId: "b9",
+      toolUseId: null,
+      status: "completed",
+      summary: "压测完成",
+    };
+    add("n-woke", 30_000, { kind: "userPrompt", text: "<task-notification>", images: [], origin, relayed: [] });
+    say("n-think", 20_000, [{ kind: "thinking", text: "看看结果" }]);
+    say("n-done", 12_000, [{ kind: "text", text: "压测通过。" }]);
+    window.__cvMock!.emit("sessionsChanged", { changed: [sid], removed: [], projectsChanged: false });
+  }, sid);
+  await expect(t.getByText("压测通过。")).toBeVisible();
+  await expect(t.getByText("压测放到后台跑了。")).toBeVisible();
+  await t.getByTestId("answer-time").last().hover();
+  await expect(t.getByTestId("turn-card")).toContainText("用时18");
+});
+
 test("搜索命中折叠里的内容：自动展开那一轮并定位", async ({ page }) => {
   await openSession(page, RICH_TITLE, { folded: true });
   await page.keyboard.press("Meta+f");

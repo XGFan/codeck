@@ -572,6 +572,8 @@ mod tests {
             now(&tasks),
             [is("t1", "running"), is("arev-2", "completed")]
         );
+        // The client tells which Teammate it is by the agentId, which stays.
+        assert_eq!(json!(tasks[0])["agent_id"], "arev-1");
         // Spawned again with the same description: a task of its own.
         tasks.extend(spawned_teammate(&spawn(Value::Null, "arev-3", "review b")));
         let bg = json!([

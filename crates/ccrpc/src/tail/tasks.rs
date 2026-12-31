@@ -50,8 +50,8 @@ pub struct BgTask {
     /// A running Teammate between rounds, waiting for a message. Claude Code keeps it `running` and
     /// leaves it out of its own count of what is working.
     pub idle: bool,
-    /// The agentId of a teammate ccrpc saw spawn; `id` is the same until a Stop lists it.
-    #[serde(skip)]
+    /// The agentId of a teammate ccrpc saw spawn (only theirs goes out); `id` is the same until a Stop lists it.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
 }
 

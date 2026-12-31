@@ -125,6 +125,22 @@ describe("activeRuns", () => {
       ["fg", null],
     ]);
   });
+
+  it("tells Teammates with the same description apart by agent_id once the lead's turn gave their tasks new ids", () => {
+    const mate = (id: string, startedMs: number) =>
+      run(id, { teammate: true, description: "审查", status: "running", startedMs });
+    const t = transcript([mate("a", 1), mate("b", 2), mate("c", 3)], []);
+    const tasks = [
+      task("t-a", { description: "审查", agent_id: "a", idle: true }),
+      task("t-b", { description: "审查", agent_id: "b" }),
+      task("t-c", { description: "审查", agent_id: "c", idle: true }),
+    ];
+    expect(activeRuns(t, true, tasks).map((a) => [a.run.agentId, a.state, a.task?.id])).toEqual([
+      ["b", "running", "t-b"],
+      ["c", "idle", "t-c"],
+      ["a", "idle", "t-a"],
+    ]);
+  });
 });
 
 describe("liveRunState", () => {
