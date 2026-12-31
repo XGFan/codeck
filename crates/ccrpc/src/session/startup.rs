@@ -197,12 +197,9 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     let extra_events: Vec<&str> = crate::plugin::extra_events(&sub_names);
     let extra_registered: Vec<String> = extra_events.iter().map(|s| (*s).to_string()).collect();
     if !extra_events.is_empty() {
-        let dir = hook::state_dir()
-            .join("opt-in-plugins")
-            .join(extra_events.join("-"));
         let exe = std::env::current_exe().context("找不到当前 ccrpc 可执行文件路径")?;
-        crate::plugin::generate_extra_hooks(&dir, &exe, &extra_events)?;
-        claude_args.extend(["--plugin-dir".to_string(), dir.display().to_string()]);
+        let plugin_dir = prepare_extra_plugin_dir(&hook::state_dir(), &exe, &extra_events)?;
+        claude_args.extend(["--plugin-dir".to_string(), plugin_dir.display().to_string()]);
     }
     if let Some(f) = &fork {
         claude_args.extend([
@@ -305,4 +302,43 @@ fn fork_job(
         restore.unwrap_or(RewindOption::Conversation),
         title,
     ))
+}
+
+/// Generates the companion opt-in plugin for `extra_events` under `state_dir` and returns the
+/// plugin directory path to pass to `claude --plugin-dir`.
+fn prepare_extra_plugin_dir(
+    state_dir: &Path,
+    exe: &Path,
+    extra_events: &[&str],
+) -> Result<PathBuf> {
+    let dir = state_dir
+        .join("opt-in-plugins")
+        .join(extra_events.join("-"));
+    crate::plugin::generate_extra_hooks(&dir, exe, extra_events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_extra_plugin_dir_returns_direct_plugin_root() {
+        let state = tempfile::tempdir().unwrap();
+        let plugin_dir = prepare_extra_plugin_dir(
+            state.path(),
+            Path::new("/x/ccrpc"),
+            &["Notification", "SessionEnd"],
+        )
+        .unwrap();
+        assert!(plugin_dir.join(".claude-plugin/plugin.json").is_file());
+        assert!(plugin_dir.join("hooks/hooks.json").is_file());
+        assert!(
+            !plugin_dir
+                .parent()
+                .unwrap()
+                .join(".claude-plugin/plugin.json")
+                .exists(),
+            "--plugin-dir must point at the returned plugin directory, not its parent"
+        );
+    }
 }

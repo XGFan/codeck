@@ -50,7 +50,7 @@ pub(super) fn build_hook_output(
                 return err("bad_request", "PreToolUse 不支持 decision=block，请用 deny");
             }
         }
-        "UserPromptSubmit" | "Stop" | "SubagentStop" | "PostToolUse" => {
+        "UserPromptSubmit" | "Stop" | "SubagentStop" | "PostToolUse" | "PostToolUseFailure" => {
             if matches!(decision, HookDecision::Deny | HookDecision::Ask) {
                 return err(
                     "bad_request",
@@ -69,7 +69,10 @@ pub(super) fn build_hook_output(
     }
 
     if additional_context.is_some()
-        && !matches!(event, "PreToolUse" | "UserPromptSubmit" | "PostToolUse")
+        && !matches!(
+            event,
+            "PreToolUse" | "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure"
+        )
     {
         return err("bad_request", format!("{event} 不支持 additional_context"));
     }
@@ -116,7 +119,7 @@ pub(super) fn build_hook_output(
                 obj.insert("hookSpecificOutput".into(), Value::Object(hso));
             }
         }
-        "UserPromptSubmit" | "Stop" | "SubagentStop" | "PostToolUse" => {
+        "UserPromptSubmit" | "Stop" | "SubagentStop" | "PostToolUse" | "PostToolUseFailure" => {
             if decision == HookDecision::Block {
                 obj.insert("decision".into(), json!("block"));
                 obj.insert("reason".into(), json!(reason.unwrap_or("Blocked by hook")));
@@ -242,7 +245,8 @@ impl Engine {
             );
         }
 
-        let blocked = decision == HookDecision::Block || cont == Some(false);
+        let prompt_blocked = decision == HookDecision::Block || cont == Some(false);
+        let stop_blocked = stop_hook_keeps_turn_alive(decision, cont);
         match pending.event.as_str() {
             "PreToolUse" => {
                 if let Some(upd) = updated_input
@@ -260,14 +264,14 @@ impl Engine {
                 }
             }
             "UserPromptSubmit" => {
-                if blocked {
+                if prompt_blocked {
                     self.blocked_prompt_seq += 1;
                 } else {
                     self.apply_user_prompt_submit(&pending.input, pending.busy);
                 }
             }
             "Stop" if pending.input["agent_id"].is_null() => {
-                if blocked {
+                if stop_blocked {
                     // The turn continues because Stop was blocked; reset idle timer so ABORT_GRACE
                     // does not fire while Claude Code resumes.
                     self.idle_at = None;
@@ -355,6 +359,12 @@ impl Engine {
     pub(super) fn has_pending_blocking_hook(&self, event: &str) -> bool {
         self.pending_hooks.iter().any(|h| h.event == event)
     }
+}
+
+/// In Claude Code's hook protocol, `decision: "block"` on `Stop` prevents stopping (keeps the turn
+/// running), whereas `continue: false` without `decision: "block"` halts execution (turn ends).
+fn stop_hook_keeps_turn_alive(decision: HookDecision, _cont: Option<bool>) -> bool {
+    decision == HookDecision::Block
 }
 
 #[cfg(test)]
@@ -515,5 +525,84 @@ mod tests {
             )
             .is_err()
         );
+        // deny/ask on PostToolUseFailure
+        assert!(
+            build_hook_output(
+                "PostToolUseFailure",
+                HookDecision::Deny,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            build_hook_output(
+                "PostToolUseFailure",
+                HookDecision::Ask,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn build_hook_output_post_tool_use_failure() {
+        let allow = build_hook_output(
+            "PostToolUseFailure",
+            HookDecision::Allow,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(allow, None);
+
+        let block_with_ctx = build_hook_output(
+            "PostToolUseFailure",
+            HookDecision::Block,
+            Some("retry with fallback"),
+            None,
+            Some("stderr hint"),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            block_with_ctx,
+            json!({
+                "decision": "block",
+                "reason": "retry with fallback",
+                "hookSpecificOutput": {
+                    "hookEventName": "PostToolUseFailure",
+                    "additionalContext": "stderr hint"
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn stop_hook_continue_false_ends_turn_while_block_keeps_it_alive() {
+        assert!(stop_hook_keeps_turn_alive(HookDecision::Block, None));
+        assert!(stop_hook_keeps_turn_alive(HookDecision::Block, Some(false)));
+        assert!(!stop_hook_keeps_turn_alive(HookDecision::Pass, Some(false)));
+        assert!(!stop_hook_keeps_turn_alive(
+            HookDecision::Allow,
+            Some(false)
+        ));
+        assert!(!stop_hook_keeps_turn_alive(HookDecision::Pass, None));
     }
 }

@@ -478,15 +478,15 @@ pub fn validate_permission_updates(entries: &[Value]) -> std::result::Result<(),
                 "answer_permission 的 updated_permissions[{i}] 缺少字符串字段 type"
             ));
         };
-        if let Some(dest) = obj.get("destination") {
-            let valid_dest = dest
-                .as_str()
-                .is_some_and(|d| VALID_PERMISSION_DESTINATIONS.contains(&d));
-            if !valid_dest {
-                return Err(format!(
-                    "answer_permission 的 updated_permissions[{i}].destination 不合法"
-                ));
-            }
+        let Some(dest) = obj.get("destination").and_then(Value::as_str) else {
+            return Err(format!(
+                "answer_permission 的 updated_permissions[{i}] 缺少字符串字段 destination"
+            ));
+        };
+        if !VALID_PERMISSION_DESTINATIONS.contains(&dest) {
+            return Err(format!(
+                "answer_permission 的 updated_permissions[{i}].destination 不合法"
+            ));
         }
         match ty {
             "setMode" => {
@@ -1333,6 +1333,8 @@ mod tests {
             vec![
                 json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "badDest"}),
             ],
+            vec![json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow"})],
+            vec![json!({"type": "addDirectories", "directories": ["/tmp/work"]})],
             vec![
                 json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session", "extra": true}),
             ],
