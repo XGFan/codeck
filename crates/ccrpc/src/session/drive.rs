@@ -396,6 +396,7 @@ impl Engine {
         keep_draft: bool,
     ) -> CmdResult {
         self.require_prompt_ready()?;
+        self.guardrails.check_before_input(false)?;
         let clean = Self::clean_text(text)?;
         // A `!` command (`!` first, as in the TUI): run in its shell mode, the output going to
         // the model.
@@ -428,6 +429,7 @@ impl Engine {
     /// Checked `parts` with images, pasted one by one, then Enter.
     fn send_parts(&mut self, parts: &[rpc::Part], keep_draft: bool) -> CmdResult {
         self.require_prompt_ready()?;
+        self.guardrails.check_before_input(false)?;
         self.prepare_input(keep_draft)?;
         self.pending_images = Some(Self::part_images(parts));
         let before = self.marks.seq;
@@ -679,6 +681,7 @@ impl Engine {
             rpc::Input::Text { text, images } => self.steer(text, images),
             rpc::Input::Parts(_) => {
                 self.require(matches!(self.state, State::Busy), "not_busy")?;
+                self.guardrails.check_before_input(self.turns.active())?;
                 match Self::checked_input(input)? {
                     rpc::Input::Parts(parts) => {
                         self.pending_images = Some(Self::part_images(&parts));
@@ -697,6 +700,7 @@ impl Engine {
 
     pub(super) fn steer(&mut self, text: &str, images: &[String]) -> CmdResult {
         self.require(matches!(self.state, State::Busy), "not_busy")?;
+        self.guardrails.check_before_input(self.turns.active())?;
         let clean = Self::clean_text(text)?;
         Self::no_bang(&clean)?;
         if btw::is_btw(&clean) {
@@ -739,6 +743,10 @@ impl Engine {
     }
 
     pub(super) fn abort(&mut self) -> CmdResult {
+        self.abort_within(Duration::from_secs(10))
+    }
+
+    fn abort_within(&mut self, timeout: Duration) -> CmdResult {
         // Esc goes to the panel while it is open, as in the terminal: the turn keeps running.
         if self.btw_open() {
             return self.close_btw();
@@ -759,13 +767,34 @@ impl Engine {
             let out = self.turns.abort_into_queue();
             self.apply_turns(out);
         }
-        if self.wait_until(Duration::from_secs(10), |e| {
+        if self.wait_until(timeout, |e| {
             !matches!(e.state, State::Busy | State::Waiting { .. })
                 || (queued && e.queue.is_empty())
         }) {
             Ok(json!({"state": self.state.name()}))
         } else {
-            err("timeout", "10 秒内没有停下")
+            err("timeout", format!("{} 秒内没有停下", timeout.as_secs()))
+        }
+    }
+
+    /// Aborts the running turn once the budget is reached. Called between commands until it stopped:
+    /// the first Esc may close a panel, or start what was queued as the next turn.
+    pub(super) fn enforce_budget(&mut self) {
+        let working = match &self.state {
+            State::Busy => true,
+            // A panel over an idle Session (over a turn it stays busy): the Esc would close it.
+            State::Waiting { waiting_for, .. } => waiting_for != "dialog open",
+            _ => false,
+        };
+        if self.exited || self.launch_failed || !working || !self.turns.running() {
+            return;
+        }
+        let Some(reason) = self.guardrails.budget_reached() else {
+            return;
+        };
+        crate::clog!("abort: {}", reason.as_str());
+        if let Err((code, msg)) = self.abort_within(Duration::from_secs(3)) {
+            crate::clog!("abort failed ({code}): {msg}");
         }
     }
 
@@ -871,6 +900,9 @@ impl Engine {
                 );
             };
             again.push((q.id.clone(), input));
+        }
+        if !again.is_empty() {
+            self.guardrails.check_before_input(self.turns.active())?;
         }
         let taken = self.take_back_queue()?;
         // `↑` may take back more than `queue` lets edit (one enqueued without its text): all it

@@ -17,3 +17,11 @@ PTY 尺寸归人的 ToH 客户端。只有屏幕认不出时才调成 120×40，
 只靠屏幕和 transcript 推断审批与轮次太脆弱。人在终端里看到的、能做的，要和没有插件时一样，所以只扣住阻塞时界面照常显示的 hook；后台 Subagent 的审批和 ExitPlanMode 仍按屏幕作答。hook 不向 stdout 写会进上下文的内容，也不用 `-p` 或 MCP。
 
 - 没选没有插件时退回读屏：两套并存，都要测。
+
+## ADR-0004 轮次与 Cost 上限由 ccrpc 自己记账执行
+
+`claude` 的 `--max-turns`、`--max-budget-usd` 只在 `-p` 下有效（见 ADR-0003）。
+
+- 一个 `turn_end` 算一轮，后台任务通知引起的、中止的也算。轮次到上限只拒绝新输入，不中止已排队或通知引起的轮；Cost 到上限则一律中止。
+- Cost 按 transcript 里主线与 Subagent 的用量估算，不含压缩、起标题等不写进去的请求，比 Claude Code 自己的总数低（实测多在 10% 以内）。价格未知当作已到上限，不当作 0。
+- 上限只在这个 ccrpc 进程里，重连后要重设。同一进程里 `/clear` 不清零，`new --fork` 从 0 起；重连与 `--resume` 只按当前 transcript 重算：`/clear`、转入后台之前的不算，Fork 复制来的会算进去。

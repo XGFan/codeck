@@ -613,7 +613,8 @@
         "not_found",
         "ambiguous",
         "tasks_running",
-        "not_in_picker"
+        "not_in_picker",
+        "guardrail_reached"
       ]
     },
     "choice_option": {
@@ -933,6 +934,9 @@
         },
         {
           "$ref": "#/$defs/commands/dismiss_feedback_draft"
+        },
+        {
+          "$ref": "#/$defs/commands/set_limits"
         }
       ]
     },
@@ -1762,6 +1766,39 @@
           "type"
         ],
         "additionalProperties": false
+      },
+      "set_limits": {
+        "title": "set_limits",
+        "description": "设置、修改、清除或查询当前 Session 的轮次与美元 Cost 上限。字段省略保持不变，null 表示清除该上限。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "set_limits"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "max_turns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "主线最大轮次（正整数）；null 清除上限；省略保持不变。"
+          },
+          "max_budget_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0,
+            "description": "累计 Cost 上限（美元，正数，含主线与 Subagent）；null 清除上限；省略保持不变。"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
       }
     },
     "response_data": {
@@ -2234,6 +2271,74 @@
         "description": "卡片已消失。",
         "type": "object",
         "properties": {}
+      },
+      "set_limits": {
+        "title": "set_limits",
+        "description": "当前的轮次与 Cost 上限，以及独立账本的累计用量。",
+        "type": "object",
+        "properties": {
+          "max_turns": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "当前轮次上限，未设为 null。"
+          },
+          "max_budget_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "exclusiveMinimum": 0,
+            "description": "当前美元 Cost 上限，未设为 null。"
+          },
+          "turns_used": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "累计已完成的主线轮次数。"
+          },
+          "cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "累计美元 Cost（主线 + Subagent）；出现未知价格的模型时为 null。"
+          },
+          "main_cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "累计主线美元 Cost；出现未知价格的模型时为 null。"
+          },
+          "subagent_cost_usd": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "累计 Subagent 美元 Cost；出现未知价格的模型时为 null。"
+          },
+          "unknown_pricing_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "首个无法查到价格的模型名，没有则为 null。"
+          }
+        },
+        "required": [
+          "max_turns",
+          "max_budget_usd",
+          "turns_used",
+          "cost_usd",
+          "main_cost_usd",
+          "subagent_cost_usd",
+          "unknown_pricing_model"
+        ]
       }
     },
     "response_success": {
@@ -2560,6 +2665,16 @@
             },
             "data": {
               "$ref": "#/$defs/response_data/exit"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "set_limits"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/set_limits"
             }
           }
         }
@@ -2955,6 +3070,14 @@
               "null"
             ],
             "description": "按价格表估算的美元，有模型没有价格时为 null。"
+          },
+          "stop_reason": {
+            "enum": [
+              "max_turns",
+              "max_budget_usd",
+              "budget_unknown_pricing"
+            ],
+            "description": "触发轮次或 Cost 上限而结束或中止本轮时的原因；未触发上限时不出现。"
           },
           "background_tasks": {
             "type": "array",

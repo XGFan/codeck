@@ -4065,3 +4065,173 @@ fn mock_model_launch_options() {
     assert_eq!(st["effort"], "low", "{st}");
     assert_eq!(st["model"]["id"], "claude-opus-4-7", "{st}");
 }
+
+/// Cost and turn guardrails: invalid `--max-turns` / `--max-budget-usd` fail immediately with
+/// `fatal`; `--max-turns 1` caps turn 1 with `stop_reason: "max_turns"` and rejects the next
+/// `prompt` with `guardrail_reached`; `set_limits` updates/clears limits and returns ledger totals;
+/// `--max-budget-usd` triggers `guardrail_reached` / `stop_reason: "max_budget_usd"`.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_guardrails() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+
+    for bad_args in [
+        &["new", "--max-turns", "0"][..],
+        &["new", "--max-budget-usd", "-1"][..],
+    ] {
+        let mut cmd = ccrpc_cmd(&env);
+        cmd.args(bad_args);
+        let mut rpc = Rpc::spawn(cmd);
+        let f = rpc.event("fatal", Duration::from_secs(20));
+        assert!(f["message"].as_str().is_some_and(|m| !m.is_empty()), "{f}");
+        assert_eq!(rpc.wait_exit(Duration::from_secs(20)), Some(1));
+    }
+
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--max-turns", "1"]);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    // Turn 1 succeeds and emits stop_reason = max_turns.
+    rpc.call("p1", json!({"type": "prompt", "text": "hello"}));
+    let end1 = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(end1["stop_reason"], "max_turns", "{end1}");
+    until_idle(&mut rpc);
+
+    // Prompt 2 is blocked by max_turns.
+    rpc.send(json!({"id": "p2", "type": "prompt", "text": "second"}));
+    let err2 = rpc.until("响应 p2", Duration::from_secs(15), |v| {
+        v["type"] == "response" && v["id"] == "p2"
+    });
+    assert_eq!(err2["success"], false, "{err2}");
+    assert_eq!(err2["error"]["code"], "guardrail_reached", "{err2}");
+
+    // Query and raise max_turns via set_limits.
+    let lim = rpc.call("l1", json!({"type": "set_limits", "max_turns": 3}));
+    assert_eq!(lim["max_turns"], 3, "{lim}");
+    assert_eq!(lim["turns_used"], 1, "{lim}");
+    assert!(lim["cost_usd"].is_number(), "{lim}");
+
+    // Now prompt 2 succeeds, and setting a tiny max_budget_usd blocks prompt 3.
+    rpc.call(
+        "p3",
+        json!({"type": "prompt", "text": "second after raise"}),
+    );
+    let end2 = rpc.event("turn_end", Duration::from_secs(30));
+    assert!(end2.get("stop_reason").is_none(), "{end2}");
+    until_idle(&mut rpc);
+
+    let lim2 = rpc.call(
+        "l2",
+        json!({"type": "set_limits", "max_budget_usd": 0.000001}),
+    );
+    assert_eq!(lim2["max_budget_usd"], 0.000001, "{lim2}");
+    assert_eq!(lim2["turns_used"], 2, "{lim2}");
+
+    rpc.send(json!({"id": "p4", "type": "prompt", "text": "over budget"}));
+    let err3 = rpc.until("响应 p4", Duration::from_secs(15), |v| {
+        v["type"] == "response" && v["id"] == "p4"
+    });
+    assert_eq!(err3["success"], false, "{err3}");
+    assert_eq!(err3["error"]["code"], "guardrail_reached", "{err3}");
+
+    // Clearing limits via null restores normal operation.
+    let lim3 = rpc.call(
+        "l3",
+        json!({"type": "set_limits", "max_turns": null, "max_budget_usd": null}),
+    );
+    assert!(lim3["max_turns"].is_null(), "{lim3}");
+    assert!(lim3["max_budget_usd"].is_null(), "{lim3}");
+}
+
+/// The limits hold for every way to start a turn (`slash`, `compact`), and turns that were
+/// aborted are still counted after reattaching.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_turn_limit_covers_commands_and_reattach() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--max-turns", "2"]);
+    let ready = start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+    rpc.call("p1", json!({"type": "prompt", "text": "hello"}));
+    rpc.event("turn_end", Duration::from_secs(30));
+    until_idle(&mut rpc);
+    rpc.forget();
+    rpc.call("p2", json!({"type": "prompt", "text": "MOCK-SLOW please"}));
+    rpc.until("streaming", Duration::from_secs(20), |v| {
+        v["type"] == "progress" && v["tokens"].as_u64().is_some_and(|n| n > 0)
+    });
+    rpc.call("a1", json!({"type": "abort"}));
+    let t = rpc.event("turn_end", Duration::from_secs(20));
+    assert_eq!(t["aborted"], true, "{t}");
+    assert_eq!(t["stop_reason"], "max_turns", "{t}");
+    until_idle(&mut rpc);
+    for (id, c) in [
+        ("s1", json!({"type": "slash", "command": "init"})),
+        ("c1", json!({"type": "compact"})),
+    ] {
+        let mut c = c;
+        c["id"] = json!(id);
+        rpc.send(c);
+        let r = rpc.until(id, Duration::from_secs(20), |v| v["id"] == id);
+        assert_eq!(r["error"]["code"], "guardrail_reached", "{r}");
+    }
+
+    // SAFETY: plain kill(2) on this test's own ccrpc child, not reaped yet.
+    unsafe { libc::kill(rpc.child.id() as i32, libc::SIGTERM) };
+    assert_eq!(rpc.wait_exit(Duration::from_secs(15)), Some(0));
+    let shell_pid = rpc.shell_pid.take();
+    drop(rpc);
+    let mut next = Rpc::attach(&env, &[ready["holder_id"].as_str().unwrap()]);
+    next.shell_pid = shell_pid;
+    next.event("ready", Duration::from_secs(20));
+    until_idle(&mut next);
+    let l = next.call("l1", json!({"type": "set_limits", "max_turns": 2}));
+    assert_eq!(l["turns_used"], 2, "{l}");
+}
+
+/// A budget reached mid-turn aborts the turn, a tool waiting for approval included. When a panel
+/// takes the Esc and the turn ends by itself, the one that queued input starts is aborted.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_budget_aborts_running_turns() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+    rpc.call("p1", json!({"type": "prompt", "text": "hello"}));
+    rpc.event("turn_end", Duration::from_secs(30));
+    until_idle(&mut rpc);
+    rpc.forget();
+    let p = rpc.call("p2", json!({"type": "prompt", "text": "MOCK-SLOW please"}));
+    rpc.until("streaming", Duration::from_secs(20), |v| {
+        v["type"] == "progress" && v["tokens"].as_u64().is_some_and(|n| n > 0)
+    });
+    rpc.call("s1", json!({"type": "steer", "text": "MOCK-SLOW again"}));
+    rpc.call("s2", json!({"type": "steer", "text": "/status"}));
+    let tiny = json!({"type": "set_limits", "max_budget_usd": 0.000001});
+    rpc.call("l0", tiny.clone());
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["prompt_id"], p["prompt_id"], "{t}");
+    assert_eq!(t["stop_reason"], "max_budget_usd", "{t}");
+    rpc.event("settled", Duration::from_secs(30));
+    assert!(
+        !rpc.seen
+            .iter()
+            .any(|v| v["type"] == "turn_end" && v["aborted"] == false),
+        "排队的一轮跑完了：{:?}",
+        rpc.seen
+    );
+
+    rpc.call("l1", json!({"type": "set_limits", "max_budget_usd": null}));
+    // An aborted turn may leave its prompt in the input box.
+    rpc.call(
+        "p3",
+        json!({"type": "prompt", "text": "MOCK-TOOL please", "keep_draft": false}),
+    );
+    rpc.event("permission_request", Duration::from_secs(30));
+    rpc.call("l2", tiny);
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], true, "{t}");
+    assert_eq!(t["stop_reason"], "max_budget_usd", "{t}");
+    assert!(!env.work.join("mock-tool.txt").exists());
+}

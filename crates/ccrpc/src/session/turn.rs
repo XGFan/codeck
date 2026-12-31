@@ -438,6 +438,11 @@ impl TurnTracker {
         self.active
     }
 
+    /// [`Self::active`], and its Stop has not come.
+    pub(super) fn running(&self) -> bool {
+        self.active && self.stop_pending.is_none()
+    }
+
     /// A turn already running at connect: its Stop (whatever its prompt id) ends it.
     pub(super) fn adopt_running(&mut self) {
         // Its Stop was already read in the first look: it ends as any stopped turn.
@@ -939,8 +944,11 @@ impl Engine {
                 model,
                 effort,
                 usage,
+                logged_cost,
                 ..
             } => {
+                self.guardrails
+                    .record_usage(main, model.as_deref(), &usage, logged_cost);
                 if main {
                     self.note_main_usage(model.as_deref(), effort.as_deref(), &usage);
                 }
@@ -988,6 +996,9 @@ impl Engine {
                         json!(restored.as_deref().and_then(|t| self.marks.prompt_uuid(t)));
                     v["restored_text"] = json!(restored);
                     v["background_tasks"] = json!(self.running_tasks());
+                    if let Some(reason) = self.guardrails.record_turn_end() {
+                        v["stop_reason"] = json!(reason.as_str());
+                    }
                     self.settle_armed = true;
                     self.emit(v)
                 }

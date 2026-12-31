@@ -34,6 +34,7 @@ mod btw;
 mod code_calls;
 mod drive;
 mod fork;
+mod guardrails;
 mod model;
 mod pending_texts;
 mod reported;
@@ -45,6 +46,7 @@ mod turn;
 
 use self::announce::Announced;
 pub use self::fork::ForkJob;
+use self::guardrails::GuardrailLedger;
 use self::model::Model;
 use self::requests::{HookPrompt, HookRequest, PreTool};
 use self::rewind::RewindReq;
@@ -325,6 +327,7 @@ pub struct Engine {
     recorded_read_at: Option<Instant>,
     /// Turns: opened and ended by the plugin's hooks, with what each did.
     turns: TurnTracker,
+    guardrails: GuardrailLedger,
     library: Library,
     analyzer: Option<Analyzer>,
     /// The analysis in flight: dialog signature and where its result arrives.
@@ -426,6 +429,7 @@ fn serves_in_wait(c: &Command) -> bool {
             | Command::GetTasks
             | Command::GetToolResult { .. }
             | Command::GetImage { .. }
+            | Command::SetLimits { .. }
     )
 }
 
@@ -512,6 +516,7 @@ impl Engine {
             recorded_asks: Vec::new(),
             recorded_read_at: None,
             turns: TurnTracker::new(),
+            guardrails: GuardrailLedger::new(),
             library: Library::load(layout::library_dir()),
             analyzer: Analyzer::from_env(),
             analysis: None,
@@ -545,6 +550,12 @@ impl Engine {
             settle_armed: false,
             commanded_at: None,
         })
+    }
+
+    /// `new`'s `--max-turns` / `--max-budget-usd`.
+    pub fn set_initial_limits(&mut self, max_turns: Option<u64>, max_budget_usd: Option<f64>) {
+        self.guardrails
+            .set_initial_limits(max_turns, max_budget_usd);
     }
 
     fn emit(&self, v: Value) {
@@ -866,24 +877,52 @@ impl Engine {
         let mut t = Tailer::new(path);
         t.copied_from(copied);
         if history {
+            // The first Session's history counts toward the limits (`attach`, `--resume`; not what
+            // a Fork copied). One switched to later continues the ledger as it is.
+            let seed_ledger = prev.is_none();
             loop {
                 for ev in t.poll() {
                     match ev {
                         TxEvent::UserPrompt { uuid, text, images } => {
+                            self.guardrails.seed_prompt();
                             self.marks.prompt(uuid, text, images)
+                        }
+                        TxEvent::Block(b)
+                            if seed_ledger
+                                && b.agent_id.is_none()
+                                && b.kind == BlockKind::User
+                                && b.text
+                                    .as_deref()
+                                    .is_some_and(transcript::assemble::prompt::is_interruption) =>
+                        {
+                            self.guardrails.seed_interruption();
                         }
                         TxEvent::Enqueued { id, content } => self.marks.enqueue(id, content),
                         TxEvent::Block(b) if b.agent_id.is_none() && b.kind == BlockKind::Text => {
                             self.turns.note_history_text(b.text.clone());
                         }
+                        TxEvent::TurnEnd { .. } if seed_ledger => {
+                            self.guardrails.seed_turn_end();
+                        }
                         TxEvent::Usage {
-                            main: true,
+                            main,
                             model,
                             effort,
                             usage,
+                            logged_cost,
                             ..
                         } => {
-                            self.note_main_usage(model.as_deref(), effort.as_deref(), &usage);
+                            if seed_ledger {
+                                self.guardrails.record_usage(
+                                    main,
+                                    model.as_deref(),
+                                    &usage,
+                                    logged_cost,
+                                );
+                            }
+                            if main {
+                                self.note_main_usage(model.as_deref(), effort.as_deref(), &usage);
+                            }
                         }
                         TxEvent::Setting { model, effort } => self.note_setting(model, effort),
                         _ => {}
@@ -1579,6 +1618,10 @@ impl Engine {
             Command::AnswerRewind { request_id, option } => {
                 self.answer_rewind_cmd(request_id, *option)
             }
+            Command::SetLimits {
+                max_turns,
+                max_budget_usd,
+            } => Ok(self.guardrails.set_limits(*max_turns, *max_budget_usd)),
             Command::Steer { input } => self.steer_input(input),
             Command::Abort => self.abort(),
             Command::CloseBtw => self.close_btw(),
@@ -1589,7 +1632,13 @@ impl Engine {
                 request_id,
                 decision,
                 message,
-            } => self.answer_permission(request_id, decision, message.as_deref()),
+            } => {
+                // The message is a steer or the next prompt: refused before the answer goes out.
+                if message.is_some() {
+                    self.guardrails.check_before_input(self.turns.active())?;
+                }
+                self.answer_permission(request_id, decision, message.as_deref())
+            }
             Command::AnswerQuestion {
                 request_id,
                 answers,
@@ -1598,11 +1647,18 @@ impl Engine {
                 request_id,
                 answers,
             } => self.chat_about_question(request_id, answers),
-            Command::Slash { command } => self.slash(command),
+            // Any command may start a turn (`/init`), as `compact` costs a request.
+            Command::Slash { command } => self
+                .guardrails
+                .check_before_input(self.turns.active())
+                .and_then(|()| self.slash(command)),
             Command::Rename { title } => self.rename(title),
             Command::SetModel { model } => self.slash(&format!("model {model}")),
             Command::SetEffort { level } => self.slash(&format!("effort {level}")),
-            Command::Compact { instructions } => self.compact(instructions.as_deref()),
+            Command::Compact { instructions } => self
+                .guardrails
+                .check_before_input(self.turns.active())
+                .and_then(|()| self.compact(instructions.as_deref())),
             Command::Clear => self.slash("clear"),
             Command::SendKeys { keys } => self.send_keys(keys),
             Command::GetState => Ok(self.get_state()),
@@ -1727,6 +1783,7 @@ impl Engine {
             // Lines read while the last command ran come first, in order.
             if let Some(line) = self.deferred.pop_front() {
                 self.handle_line(&line);
+                self.enforce_budget();
                 continue;
             }
             // Taken before looking at stdin: a line arriving now still wakes the wait below.
@@ -1736,9 +1793,13 @@ impl Engine {
                 .as_ref()
                 .map_or(Err(TryRecvError::Disconnected), Receiver::try_recv);
             match next {
-                Ok(line) => self.handle_line(&line),
+                Ok(line) => {
+                    self.handle_line(&line);
+                    self.enforce_budget();
+                }
                 Err(TryRecvError::Empty) => {
                     self.tick();
+                    self.enforce_budget();
                     // The Session ended and what was read has been answered.
                     if self.exited {
                         break;
