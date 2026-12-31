@@ -273,11 +273,11 @@ final class RewindTests: XCTestCase {
         let shown = PageConnect.of(c, rewinding: nil, rewound: nil, fork: .hidden, forking: false)
         XCTAssertEqual(shown.pendingTexts.first?["text"], .string("Plan:\n"))
         // And ccrpc's tasks, by its names.
-        let task = Data(#"{"id":"t1","kind":"agent","tool_use_id":"toolu_1","status":"running","idle":true}"#.utf8)
+        let task = Data(#"{"id":"t1","kind":"agent","tool_use_id":"toolu_1","status":"running","idle":true,"agent_id":"a1"}"#.utf8)
         c.tasks = [try! JSONDecoder().decode(ConnTask.self, from: task)]
         let listed = PageConnect.of(c, rewinding: nil, rewound: nil, fork: .hidden, forking: false)
         XCTAssertTrue(String(decoding: try! encoder.encode(listed), as: UTF8.self)
-            .contains(#""tasks":[{"id":"t1","idle":true,"kind":"agent","status":"running","tool_use_id":"toolu_1"}]"#))
+            .contains(#""tasks":[{"agent_id":"a1","id":"t1","idle":true,"kind":"agent","status":"running","tool_use_id":"toolu_1"}]"#))
     }
 
     func testAutoConnectOnlyWhatCanBeConnectedAndIsNot() {

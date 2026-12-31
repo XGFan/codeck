@@ -210,8 +210,12 @@ struct ConnTask: Codable, Equatable, Identifiable, Sendable {
     var status: String
     /// A Teammate between rounds: `status` stays `running`, it is not working.
     var idle = false
+    /// A Teammate's agentId, when ccrpc saw it start; `id` changes once the lead's turn is over, this does not.
+    var agentId: String?
 
-    enum CodingKeys: String, CodingKey { case id, kind, toolUseId = "tool_use_id", description, command, status, idle }
+    enum CodingKeys: String, CodingKey {
+        case id, kind, toolUseId = "tool_use_id", description, command, status, idle, agentId = "agent_id"
+    }
 
     init(id: String, kind: String, description: String? = nil, command: String? = nil, status: String) {
         self.id = id
@@ -230,6 +234,7 @@ struct ConnTask: Codable, Equatable, Identifiable, Sendable {
         command = c.lenient(String.self, .command)
         status = c.lenient(String.self, .status) ?? "running"
         idle = c.lenient(Bool.self, .idle) ?? false
+        agentId = c.lenient(String.self, .agentId)
     }
 
     /// What the list shows as its name.

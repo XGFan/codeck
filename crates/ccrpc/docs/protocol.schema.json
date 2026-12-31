@@ -238,6 +238,10 @@
         "idle": {
           "type": "boolean",
           "description": "Teammate 一轮结束、等消息；status 仍是 running。"
+        },
+        "agent_id": {
+          "type": "string",
+          "description": "Teammate 的 agentId：主线一轮结束后 id 会换成 Claude Code 给的任务 id，它不变。只有 ccrpc 看到启动的 Teammate 才有。"
         }
       },
       "required": [

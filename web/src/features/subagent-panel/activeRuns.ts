@@ -11,15 +11,17 @@ export interface ActiveRun {
 }
 
 /**
- * The Runs' background tasks in ccrpc's list, each task to one Run: by the Run's id or call; a Teammate (listed under
- * a task id of its own) by its description, a running task to the latest Run first.
+ * The Runs' background tasks in ccrpc's list, each task to one Run: by the Run's id or call; a Teammate ccrpc did not
+ * see start (listed under a task id of its own) by its description, a running task to the latest Run first.
  */
 function tasksOf(runs: readonly SubagentRun[], tasks: readonly Task[]): Map<string, Task> {
   const agents = tasks.filter((t) => t.kind === "agent");
   const out = new Map<string, Task>();
   const used = new Set<Task>();
   for (const r of runs) {
-    const t = agents.find((t) => t.id === r.agentId || (t.tool_use_id != null && t.tool_use_id === r.toolUseId));
+    const t = agents.find(
+      (t) => (t.agent_id ?? t.id) === r.agentId || (t.tool_use_id != null && t.tool_use_id === r.toolUseId),
+    );
     if (t) {
       out.set(r.agentId, t);
       used.add(t);
