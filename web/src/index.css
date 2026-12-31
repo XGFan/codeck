@@ -262,7 +262,8 @@
   .typing-dot,
   .prompt-arrive,
   .prompt-arrive-meta,
-  .fade-in {
+  .fade-in,
+  .animate-spin {
     animation: none;
   }
   .shimmer-text {
