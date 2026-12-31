@@ -234,6 +234,7 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     toh_args.extend(claude_args.iter().cloned());
     let pane = toh::new_pane(roots, &toh_args)?;
     let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
+    e.set_initial_limits(opts.max_turns, opts.max_budget_usd);
     e.made_pane = fork.is_none();
     e.fork = fork;
     run_engine(e)

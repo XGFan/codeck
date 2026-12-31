@@ -93,6 +93,15 @@ pub enum IfBusy {
     Steer,
 }
 
+/// Partial update for a guardrail limit in `set_limits`: omitted keeps the current value, `null`
+/// clears it, and a value sets it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LimitUpdate<T> {
+    Keep,
+    Clear,
+    Set(T),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Prompt {
@@ -195,6 +204,11 @@ pub enum Command {
     AnswerRewind {
         request_id: String,
         option: Option<RewindOption>,
+    },
+    /// Sets, updates, clears, or queries turn and USD budget guardrails.
+    SetLimits {
+        max_turns: LimitUpdate<u64>,
+        max_budget_usd: LimitUpdate<f64>,
     },
 }
 
@@ -797,6 +811,30 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                 Some(v) => v.as_u64().ok_or("get_image 的 index 必须是非负整数")? as usize,
             },
         }),
+        "set_limits" => {
+            let max_turns = match obj.get("max_turns") {
+                None => LimitUpdate::Keep,
+                Some(Value::Null) => LimitUpdate::Clear,
+                Some(Value::Number(n)) => match n.as_u64() {
+                    Some(v) if v >= 1 => LimitUpdate::Set(v),
+                    _ => return Err("set_limits 的 max_turns 必须是正整数或 null".into()),
+                },
+                Some(_) => return Err("set_limits 的 max_turns 必须是正整数或 null".into()),
+            };
+            let max_budget_usd = match obj.get("max_budget_usd") {
+                None => LimitUpdate::Keep,
+                Some(Value::Null) => LimitUpdate::Clear,
+                Some(Value::Number(n)) => match n.as_f64() {
+                    Some(v) if v.is_finite() && v > 0.0 => LimitUpdate::Set(v),
+                    _ => return Err("set_limits 的 max_budget_usd 必须是正数或 null".into()),
+                },
+                Some(_) => return Err("set_limits 的 max_budget_usd 必须是正数或 null".into()),
+            };
+            Ok(Command::SetLimits {
+                max_turns,
+                max_budget_usd,
+            })
+        }
         other => Err(format!("unknown::{other}")),
     }
 }
@@ -864,6 +902,7 @@ pub fn command_name(c: &Command) -> &'static str {
         Command::AnswerChoice { .. } => "answer_choice",
         Command::Rewind { .. } => "rewind",
         Command::AnswerRewind { .. } => "answer_rewind",
+        Command::SetLimits { .. } => "set_limits",
         Command::Exit { .. } => "exit",
     }
 }
@@ -1722,5 +1761,45 @@ mod tests {
             stale.is_empty(),
             "protocol.schema.json 里的事件源码没有发出 {stale:?}"
         );
+    }
+
+    #[test]
+    fn parses_set_limits_command() {
+        assert_eq!(
+            parse_line(r#"{"id":"1","type":"set_limits","max_turns":5,"max_budget_usd":1.25}"#)
+                .unwrap()
+                .command,
+            Command::SetLimits {
+                max_turns: LimitUpdate::Set(5),
+                max_budget_usd: LimitUpdate::Set(1.25),
+            }
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"set_limits","max_turns":null}"#)
+                .unwrap()
+                .command,
+            Command::SetLimits {
+                max_turns: LimitUpdate::Clear,
+                max_budget_usd: LimitUpdate::Keep,
+            }
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"set_limits"}"#).unwrap().command,
+            Command::SetLimits {
+                max_turns: LimitUpdate::Keep,
+                max_budget_usd: LimitUpdate::Keep,
+            }
+        );
+        for bad in [
+            r#"{"type":"set_limits","max_turns":0}"#,
+            r#"{"type":"set_limits","max_turns":-1}"#,
+            r#"{"type":"set_limits","max_turns":"5"}"#,
+            r#"{"type":"set_limits","max_budget_usd":0}"#,
+            r#"{"type":"set_limits","max_budget_usd":-0.5}"#,
+            r#"{"type":"set_limits","max_budget_usd":"1.0"}"#,
+        ] {
+            let err = parse_line(bad).unwrap_err();
+            assert_eq!(err.code, "bad_request", "{bad}");
+        }
     }
 }

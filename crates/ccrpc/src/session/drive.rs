@@ -396,6 +396,7 @@ impl Engine {
         keep_draft: bool,
     ) -> CmdResult {
         self.require_prompt_ready()?;
+        self.guardrails.check_before_input(false)?;
         let clean = Self::clean_text(text)?;
         // A `!` command (`!` first, as in the TUI): run in its shell mode, the output going to
         // the model.
@@ -428,6 +429,7 @@ impl Engine {
     /// Checked `parts` with images, pasted one by one, then Enter.
     fn send_parts(&mut self, parts: &[rpc::Part], keep_draft: bool) -> CmdResult {
         self.require_prompt_ready()?;
+        self.guardrails.check_before_input(false)?;
         self.prepare_input(keep_draft)?;
         self.pending_images = Some(Self::part_images(parts));
         let before = self.marks.seq;
@@ -679,6 +681,7 @@ impl Engine {
             rpc::Input::Text { text, images } => self.steer(text, images),
             rpc::Input::Parts(_) => {
                 self.require(matches!(self.state, State::Busy), "not_busy")?;
+                self.guardrails.check_before_input(self.turns.active())?;
                 match Self::checked_input(input)? {
                     rpc::Input::Parts(parts) => {
                         self.pending_images = Some(Self::part_images(&parts));
@@ -697,6 +700,7 @@ impl Engine {
 
     pub(super) fn steer(&mut self, text: &str, images: &[String]) -> CmdResult {
         self.require(matches!(self.state, State::Busy), "not_busy")?;
+        self.guardrails.check_before_input(self.turns.active())?;
         let clean = Self::clean_text(text)?;
         Self::no_bang(&clean)?;
         if btw::is_btw(&clean) {
@@ -767,6 +771,68 @@ impl Engine {
         } else {
             err("timeout", "10 秒内没有停下")
         }
+    }
+
+    /// When `max_budget_usd` is exceeded or pricing is unknown mid-turn, reuses [`Self::abort`]
+    /// (closing `/btw` first if open, retrying if an overlay absorbed Esc) and confirms the Session
+    /// actually stopped before marking the guardrail abort as finalized.
+    pub(super) fn enforce_mid_turn_guardrail(&mut self) {
+        if self.guardrail_aborting || self.exited || self.launch_failed {
+            return;
+        }
+        if !matches!(self.state, State::Busy | State::Waiting { .. }) {
+            return;
+        }
+        let Some(reason) = self.guardrails.pending_abort_now(Instant::now()) else {
+            return;
+        };
+        self.guardrail_aborting = true;
+        crate::clog!("guardrail mid-turn abort: {}", reason.as_str());
+        let mut stopped = false;
+        for attempt in 0..3 {
+            if !matches!(self.state, State::Busy | State::Waiting { .. }) {
+                stopped = true;
+                break;
+            }
+            if self.btw_open() {
+                let _ = self.close_btw();
+                if !matches!(self.state, State::Busy | State::Waiting { .. }) {
+                    stopped = true;
+                    break;
+                }
+            }
+            match self.abort() {
+                Ok(_) if !matches!(self.state, State::Busy | State::Waiting { .. }) => {
+                    stopped = true;
+                    break;
+                }
+                Ok(_) => {
+                    crate::clog!(
+                        "guardrail abort attempt {} returned ok while still {:?}",
+                        attempt + 1,
+                        self.state
+                    );
+                }
+                Err((code, msg)) => {
+                    crate::clog!(
+                        "guardrail abort attempt {} failed ({code}): {msg}",
+                        attempt + 1
+                    );
+                    if !matches!(self.state, State::Busy | State::Waiting { .. }) {
+                        stopped = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if stopped {
+            if self.guardrails.has_pending_abort() {
+                self.guardrails.confirm_abort(reason);
+            }
+        } else {
+            self.guardrails.note_abort_failed(Instant::now());
+        }
+        self.guardrail_aborting = false;
     }
 
     /// Sends what waits in Claude Code's queue now, as `ctrl+enter` in the TUI: the running turn is

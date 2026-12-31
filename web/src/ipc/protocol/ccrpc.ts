@@ -177,6 +177,18 @@ export interface Usage {
   cache_read_input_tokens: number;
   cache_creation_input_tokens: number;
 }
+export type TurnStopReason = "max_turns" | "max_budget_usd" | "budget_unknown_pricing";
+
+export interface SetLimitsData {
+  max_turns: number | null;
+  max_budget_usd: number | null;
+  turns_used: number;
+  cost_usd: number | null;
+  main_cost_usd: number | null;
+  subagent_cost_usd: number | null;
+  unknown_pricing_model: string | null;
+}
+
 export interface TurnEndEvent {
   type: "turn_end";
   prompt_id: string | null;
@@ -193,6 +205,8 @@ export interface TurnEndEvent {
   duration_ms: number | null;
   usage: Usage;
   api_cost: number | null;
+  /** Present only when a turn or budget guardrail stopped or capped this turn. */
+  stop_reason?: TurnStopReason;
 }
 
 /** `id`: the last main-line assistant message's model id (null right after `/model`); `name`: what to show. */

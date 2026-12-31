@@ -34,6 +34,7 @@ mod btw;
 mod code_calls;
 mod drive;
 mod fork;
+mod guardrails;
 mod model;
 mod pending_texts;
 mod reported;
@@ -45,6 +46,7 @@ mod turn;
 
 use self::announce::Announced;
 pub use self::fork::ForkJob;
+use self::guardrails::GuardrailLedger;
 use self::model::Model;
 use self::requests::{HookPrompt, HookRequest, PreTool};
 use self::rewind::RewindReq;
@@ -325,6 +327,10 @@ pub struct Engine {
     recorded_read_at: Option<Instant>,
     /// Turns: opened and ended by the plugin's hooks, with what each did.
     turns: TurnTracker,
+    /// Independent cost & turn guardrail ledger (ADR-0004).
+    guardrails: GuardrailLedger,
+    /// Re-entrancy guard while a mid-turn budget abort is running `self.abort()`.
+    guardrail_aborting: bool,
     library: Library,
     analyzer: Option<Analyzer>,
     /// The analysis in flight: dialog signature and where its result arrives.
@@ -426,6 +432,7 @@ fn serves_in_wait(c: &Command) -> bool {
             | Command::GetTasks
             | Command::GetToolResult { .. }
             | Command::GetImage { .. }
+            | Command::SetLimits { .. }
     )
 }
 
@@ -512,6 +519,8 @@ impl Engine {
             recorded_asks: Vec::new(),
             recorded_read_at: None,
             turns: TurnTracker::new(),
+            guardrails: GuardrailLedger::new(),
+            guardrail_aborting: false,
             library: Library::load(layout::library_dir()),
             analyzer: Analyzer::from_env(),
             analysis: None,
@@ -545,6 +554,12 @@ impl Engine {
             settle_armed: false,
             commanded_at: None,
         })
+    }
+
+    /// Sets initial `--max-turns` / `--max-budget-usd` guardrails (used by `ccrpc new`).
+    pub fn set_initial_limits(&mut self, max_turns: Option<u64>, max_budget_usd: Option<f64>) {
+        self.guardrails
+            .set_initial_limits(max_turns, max_budget_usd);
     }
 
     fn emit(&self, v: Value) {
@@ -866,6 +881,10 @@ impl Engine {
         let mut t = Tailer::new(path);
         t.copied_from(copied);
         if history {
+            // Seed the independent ledger from existing transcript history on initial connect
+            // (`attach`, `--resume`); `--fork` suppresses copied origin entries via `copied`, and
+            // `session_changed` (`/clear`, background move) keeps cumulative ledger totals.
+            let seed_ledger = prev.is_none();
             loop {
                 for ev in t.poll() {
                     match ev {
@@ -876,14 +895,28 @@ impl Engine {
                         TxEvent::Block(b) if b.agent_id.is_none() && b.kind == BlockKind::Text => {
                             self.turns.note_history_text(b.text.clone());
                         }
+                        TxEvent::TurnEnd { .. } if seed_ledger => {
+                            self.guardrails.seed_turn();
+                        }
                         TxEvent::Usage {
-                            main: true,
+                            main,
                             model,
                             effort,
                             usage,
+                            logged_cost,
                             ..
                         } => {
-                            self.note_main_usage(model.as_deref(), effort.as_deref(), &usage);
+                            if seed_ledger {
+                                self.guardrails.seed_usage(
+                                    main,
+                                    model.as_deref(),
+                                    &usage,
+                                    logged_cost,
+                                );
+                            }
+                            if main {
+                                self.note_main_usage(model.as_deref(), effort.as_deref(), &usage);
+                            }
                         }
                         TxEvent::Setting { model, effort } => self.note_setting(model, effort),
                         _ => {}
@@ -1579,6 +1612,12 @@ impl Engine {
             Command::AnswerRewind { request_id, option } => {
                 self.answer_rewind_cmd(request_id, *option)
             }
+            Command::SetLimits {
+                max_turns,
+                max_budget_usd,
+            } => Ok(self
+                .guardrails
+                .set_limits(*max_turns, *max_budget_usd, self.turns.active())),
             Command::Steer { input } => self.steer_input(input),
             Command::Abort => self.abort(),
             Command::CloseBtw => self.close_btw(),
@@ -1727,6 +1766,7 @@ impl Engine {
             // Lines read while the last command ran come first, in order.
             if let Some(line) = self.deferred.pop_front() {
                 self.handle_line(&line);
+                self.enforce_mid_turn_guardrail();
                 continue;
             }
             // Taken before looking at stdin: a line arriving now still wakes the wait below.
@@ -1736,9 +1776,13 @@ impl Engine {
                 .as_ref()
                 .map_or(Err(TryRecvError::Disconnected), Receiver::try_recv);
             match next {
-                Ok(line) => self.handle_line(&line),
+                Ok(line) => {
+                    self.handle_line(&line);
+                    self.enforce_mid_turn_guardrail();
+                }
                 Err(TryRecvError::Empty) => {
                     self.tick();
+                    self.enforce_mid_turn_guardrail();
                     // The Session ended and what was read has been answered.
                     if self.exited {
                         break;

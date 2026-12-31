@@ -44,6 +44,9 @@ pub struct LaunchOptions {
     pub setting_sources: Option<String>,
     // Custom subagents (`--agents`)
     pub agents: Option<String>,
+    // ccrpc-enforced guardrails (never forwarded to `claude`, never `-p`)
+    pub max_turns: Option<u64>,
+    pub max_budget_usd: Option<f64>,
     // Extra passthrough arguments after `--`
     pub extra_claude_args: Vec<String>,
 }
@@ -75,6 +78,8 @@ impl Default for LaunchOptions {
             strict_mcp_config: false,
             setting_sources: None,
             agents: None,
+            max_turns: None,
+            max_budget_usd: None,
             extra_claude_args: Vec::new(),
         }
     }
@@ -223,6 +228,22 @@ pub fn parse_shared_flag<'a>(
         "--agents" => {
             let raw = it.next().context("--agents 需要 JSON 或 @文件")?;
             opts.agents = Some(resolve_json_object_arg("--agents", raw)?);
+        }
+        "--max-turns" => {
+            let raw = it.next().context("--max-turns 需要正整数")?;
+            let n: u64 = raw.parse().context("--max-turns 必须是正整数")?;
+            if n == 0 {
+                bail!("--max-turns 必须是正整数");
+            }
+            opts.max_turns = Some(n);
+        }
+        "--max-budget-usd" => {
+            let raw = it.next().context("--max-budget-usd 需要正数")?;
+            let usd: f64 = raw.parse().context("--max-budget-usd 必须是正数")?;
+            if !usd.is_finite() || usd <= 0.0 {
+                bail!("--max-budget-usd 必须是正数");
+            }
+            opts.max_budget_usd = Some(usd);
         }
         _ => return Ok(false),
     }
@@ -493,5 +514,33 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(opts.agents.as_deref().unwrap()).unwrap();
         assert_eq!(parsed["helper"]["description"], "d");
+    }
+
+    #[test]
+    fn parses_guardrail_flags_without_forwarding_to_claude() {
+        let opts = LaunchOptions::parse_new(&s(&["--max-turns", "3", "--max-budget-usd", "0.25"]))
+            .unwrap();
+        assert_eq!(opts.max_turns, Some(3));
+        assert_eq!(opts.max_budget_usd, Some(0.25));
+        let claude = opts.build_claude_args().unwrap();
+        assert!(
+            claude.is_empty(),
+            "guardrails must stay in ccrpc: {claude:?}"
+        );
+
+        for bad in [
+            &["--max-turns", "0"][..],
+            &["--max-turns", "-1"][..],
+            &["--max-turns", "abc"][..],
+            &["--max-budget-usd", "0"][..],
+            &["--max-budget-usd", "-0.1"][..],
+            &["--max-budget-usd", "NaN"][..],
+            &["--max-budget-usd", "inf"][..],
+        ] {
+            assert!(
+                LaunchOptions::parse_new(&s(bad)).is_err(),
+                "expected {bad:?} to fail"
+            );
+        }
     }
 }

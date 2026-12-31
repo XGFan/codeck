@@ -939,8 +939,16 @@ impl Engine {
                 model,
                 effort,
                 usage,
+                logged_cost,
                 ..
             } => {
+                self.guardrails.record_usage(
+                    main,
+                    model.as_deref(),
+                    &usage,
+                    logged_cost,
+                    self.turns.active(),
+                );
                 if main {
                     self.note_main_usage(model.as_deref(), effort.as_deref(), &usage);
                 }
@@ -988,6 +996,9 @@ impl Engine {
                         json!(restored.as_deref().and_then(|t| self.marks.prompt_uuid(t)));
                     v["restored_text"] = json!(restored);
                     v["background_tasks"] = json!(self.running_tasks());
+                    if let Some(reason) = self.guardrails.record_turn_end() {
+                        v["stop_reason"] = json!(reason.as_str());
+                    }
                     self.settle_armed = true;
                     self.emit(v)
                 }
