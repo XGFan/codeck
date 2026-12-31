@@ -26,6 +26,7 @@ pub(crate) const HOST_TERMINAL_VARS: &[&str] = &[
 ];
 
 pub(crate) struct Env {
+    pub(crate) _sweeper: ChildStdin,
     pub(crate) _toh: tempfile::TempDir,
     pub(crate) _state: tempfile::TempDir,
     pub(crate) _plugin: tempfile::TempDir,
@@ -44,6 +45,29 @@ pub(crate) struct Env {
     /// The model key, for the analyzer when `analyzer` is on.
     pub(crate) key: String,
     pub(crate) analyzer: bool,
+}
+
+/// Ends the Panes of the test whose Plugin is `plugin_dir` once the returned pipe closes: with its `Env`,
+/// or with the test process, however that ends (killed, it drops nothing). Pane by Pane, `Rpc` ends only
+/// those that got `ready`. In the background of a shell that has left, so that stopping the tests by
+/// process tree or group (`scripts/check.sh`) does not stop it too. For a few seconds: a ccrpc that is
+/// just leaving may still open its Pane.
+fn sweeper(plugin_dir: &Path) -> ChildStdin {
+    use std::os::unix::process::CommandExt;
+    let script = r#"exec 3<&0
+        (cat <&3; for _ in 1 2 3 4 5; do pkill -f "[h]older-run .*$1"; sleep 1; done) &"#;
+    let mut sh = Command::new("/bin/sh")
+        .args(["-c", script, "sh"])
+        .arg(plugin_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pipe = sh.stdin.take().unwrap();
+    sh.wait().unwrap();
+    pipe
 }
 
 pub(crate) fn setup(key: &str) -> Env {
@@ -117,6 +141,7 @@ pub(crate) fn setup_with(key: &str, base: &str, model: &str) -> Env {
     let layouts = tempfile::tempdir().unwrap();
     let layout_dir = layouts.path().to_path_buf();
     Env {
+        _sweeper: sweeper(&plugin_dir),
         _toh: toh,
         _state: state,
         _plugin: plugin,
