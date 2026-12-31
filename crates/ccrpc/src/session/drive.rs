@@ -743,6 +743,10 @@ impl Engine {
     }
 
     pub(super) fn abort(&mut self) -> CmdResult {
+        self.abort_within(Duration::from_secs(10))
+    }
+
+    fn abort_within(&mut self, timeout: Duration) -> CmdResult {
         // Esc goes to the panel while it is open, as in the terminal: the turn keeps running.
         if self.btw_open() {
             return self.close_btw();
@@ -763,76 +767,35 @@ impl Engine {
             let out = self.turns.abort_into_queue();
             self.apply_turns(out);
         }
-        if self.wait_until(Duration::from_secs(10), |e| {
+        if self.wait_until(timeout, |e| {
             !matches!(e.state, State::Busy | State::Waiting { .. })
                 || (queued && e.queue.is_empty())
         }) {
             Ok(json!({"state": self.state.name()}))
         } else {
-            err("timeout", "10 秒内没有停下")
+            err("timeout", format!("{} 秒内没有停下", timeout.as_secs()))
         }
     }
 
-    /// When `max_budget_usd` is exceeded or pricing is unknown mid-turn, reuses [`Self::abort`]
-    /// (closing `/btw` first if open, retrying if an overlay absorbed Esc) and confirms the Session
-    /// actually stopped before marking the guardrail abort as finalized.
-    pub(super) fn enforce_mid_turn_guardrail(&mut self) {
-        if self.guardrail_aborting || self.exited || self.launch_failed {
+    /// Aborts the running turn once the budget is reached. Called between commands until it stopped:
+    /// the first Esc may close a panel, or start what was queued as the next turn.
+    pub(super) fn enforce_budget(&mut self) {
+        let working = match &self.state {
+            State::Busy => true,
+            // A panel over an idle Session (over a turn it stays busy): the Esc would close it.
+            State::Waiting { waiting_for, .. } => waiting_for != "dialog open",
+            _ => false,
+        };
+        if self.exited || self.launch_failed || !working || !self.turns.running() {
             return;
         }
-        if !matches!(self.state, State::Busy | State::Waiting { .. }) {
-            return;
-        }
-        let Some(reason) = self.guardrails.pending_abort_now(Instant::now()) else {
+        let Some(reason) = self.guardrails.budget_reached() else {
             return;
         };
-        self.guardrail_aborting = true;
-        crate::clog!("guardrail mid-turn abort: {}", reason.as_str());
-        let mut stopped = false;
-        for attempt in 0..3 {
-            if !matches!(self.state, State::Busy | State::Waiting { .. }) {
-                stopped = true;
-                break;
-            }
-            if self.btw_open() {
-                let _ = self.close_btw();
-                if !matches!(self.state, State::Busy | State::Waiting { .. }) {
-                    stopped = true;
-                    break;
-                }
-            }
-            match self.abort() {
-                Ok(_) if !matches!(self.state, State::Busy | State::Waiting { .. }) => {
-                    stopped = true;
-                    break;
-                }
-                Ok(_) => {
-                    crate::clog!(
-                        "guardrail abort attempt {} returned ok while still {:?}",
-                        attempt + 1,
-                        self.state
-                    );
-                }
-                Err((code, msg)) => {
-                    crate::clog!(
-                        "guardrail abort attempt {} failed ({code}): {msg}",
-                        attempt + 1
-                    );
-                    if !matches!(self.state, State::Busy | State::Waiting { .. }) {
-                        stopped = true;
-                        break;
-                    }
-                }
-            }
+        crate::clog!("abort: {}", reason.as_str());
+        if let Err((code, msg)) = self.abort_within(Duration::from_secs(3)) {
+            crate::clog!("abort failed ({code}): {msg}");
         }
-        if stopped {
-            if self.guardrails.has_pending_abort() {
-                self.guardrails.confirm_abort(reason);
-            }
-        } else {
-            self.guardrails.note_abort_failed(Instant::now());
-        }
-        self.guardrail_aborting = false;
     }
 
     /// Sends what waits in Claude Code's queue now, as `ctrl+enter` in the TUI: the running turn is
@@ -937,6 +900,9 @@ impl Engine {
                 );
             };
             again.push((q.id.clone(), input));
+        }
+        if !again.is_empty() {
+            self.guardrails.check_before_input(self.turns.active())?;
         }
         let taken = self.take_back_queue()?;
         // `↑` may take back more than `queue` lets edit (one enqueued without its text): all it

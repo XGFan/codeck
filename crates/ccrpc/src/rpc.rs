@@ -102,6 +102,16 @@ pub enum LimitUpdate<T> {
     Set(T),
 }
 
+impl<T> LimitUpdate<T> {
+    pub fn apply(self, limit: &mut Option<T>) {
+        match self {
+            LimitUpdate::Keep => {}
+            LimitUpdate::Clear => *limit = None,
+            LimitUpdate::Set(v) => *limit = Some(v),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Prompt {

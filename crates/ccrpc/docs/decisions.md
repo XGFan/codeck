@@ -18,12 +18,10 @@ PTY 尺寸归人的 ToH 客户端。只有屏幕认不出时才调成 120×40，
 
 - 没选没有插件时退回读屏：两套并存，都要测。
 
-## ADR-0004 轮次与 Cost 上限由 ccrpc 独立账本执行
+## ADR-0004 轮次与 Cost 上限由 ccrpc 自己记账执行
 
-`--max-turns`、`--max-budget-usd` 与 `set_limits` 不透传给 `claude`（`claude` 只在 `-p` 下支持，违反 ADR-0003），而由 `session/guardrails.rs` 的独立账本在 ccrpc 侧跟踪并执行。
+`claude` 的 `--max-turns`、`--max-budget-usd` 只在 `-p` 下有效（见 ADR-0003）。
 
-- **一轮的定义**：主线完成的一轮（实时为 `turn_end`，历史 transcript 为 `system/turn_duration`）。一条提示词内的多次工具调用与多轮 API 往返合算一轮；不开启轮次的本地命令（`/status`、`/cost`、`/btw`）不计轮次。
-- **Cost 核算**：独立接收所有 `TxEvent::Usage`（主线与 Subagent，含主线结束后才落盘的后台 Subagent 用量，按 message id 去重）。启用 `max_budget_usd` 时，遇到未知价格的模型且有非零 token，不按 `0` 静默放行，而是标记价格未知并立即中止/拒绝（`guardrail_reached` / `budget_unknown_pricing`）。
-- **执行时机**：`prompt` 在等上一轮结束后再检查；`steer` 同样受检（正在跑的一轮若将用满 `max_turns` 则拒绝插话）。轮次中途超预算时复用 `abort` 逻辑（先关 `/btw`、被面板吞掉 Esc 时重试），确认离开 `busy`/`waiting` 后才记为已中止。
-- **重连与恢复**：`attach`、`--resume` 首次读入已有 transcript 时从历史回填已用轮次与 Cost；`--fork` 跳过复制自原 Session 的条目，从 0 约束新分支；`/clear` 与转入后台保持累计账本不归零。
-
+- 一个 `turn_end` 算一轮，后台任务通知引起的、中止的也算。轮次到上限只拒绝新输入，不中止已排队或通知引起的轮；Cost 到上限则一律中止。
+- Cost 按 transcript 里主线与 Subagent 的用量估算，不含压缩、起标题等不写进去的请求，比 Claude Code 自己的总数低（实测多在 10% 以内）。价格未知当作已到上限，不当作 0。
+- 上限只在这个 ccrpc 进程里，重连后要重设。同一进程里 `/clear` 不清零，`new --fork` 从 0 起；重连与 `--resume` 只按当前 transcript 重算：`/clear`、转入后台之前的不算，Fork 复制来的会算进去。

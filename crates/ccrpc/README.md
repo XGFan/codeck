@@ -61,7 +61,7 @@ ccrpc ls [--json [--watch]]
 ccrpc hide | show <Holder ID>   # 在 Mac 上隐藏 / 显示这个 Pane（toh hide / toh show）
 ```
 
-`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 把 Pane 开在 ToH Mac Client 的隐藏窗口里（iOS 与 web 照常列出），没人显示它，尺寸就一直是这个；`--log FILE` 把版本、状态判定、识别决策与当时的整屏、hook 事件、响应与按键记进文件，排查用（粘贴的提示词会记下开头 60 个字）。模型、权限模式、系统提示词、工具、MCP 等常用 `claude` 参数及 `--max-turns`、`--max-budget-usd`（ccrpc 独立账本，见 [decisions.md](docs/decisions.md) ADR-0004）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
+`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 把 Pane 开在 ToH Mac Client 的隐藏窗口里（iOS 与 web 照常列出），没人显示它，尺寸就一直是这个；`--log FILE` 把版本、状态判定、识别决策与当时的整屏、hook 事件、响应与按键记进文件，排查用（粘贴的提示词会记下开头 60 个字）。模型、权限模式、系统提示词、工具、MCP 等常用 `claude` 参数及 `--max-turns`、`--max-budget-usd`（见 [ADR-0004](docs/decisions.md)）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
 
 检查依赖与配置（toh、claude 版本、目录、TUI、ccrpc 插件、布局库、分析器），每行 `ok` / `warn` / `fail`：
 
@@ -131,7 +131,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `set_mode {mode}` | 切权限模式：`manual` / `accept_edits` / `plan` / `auto` |
 | `get_tasks` / `stop_task {task_id}` | 列出 / 停止后台 Subagent、shell、Monitor、Workflow Run；一轮结束、等消息的 Teammate 带 `idle: true`；列表变化时发 `tasks` 事件 |
 | `dismiss_feedback_draft` | 关掉模型起草的反馈卡片（终端里的 `0`）；发送只能在终端里做 |
-| `set_limits {max_turns?, max_budget_usd?}` | 设/改/清（`null`）轮次与美元 Cost 上限，返回当前上限与累计用量（超限时 `prompt`/`steer` 报 `guardrail_reached`） |
+| `set_limits {max_turns?, max_budget_usd?}` | 设 / 清（`null`）轮次与 Cost 上限，返回上限与累计用量；到上限后发提示词、斜杠命令、压缩都报 `guardrail_reached` |
 | `exit {close_pane?, stop_tasks?}` | 退出 claude；`close_pane` 时连 Pane 一起结束；还有后台任务时只在带 `stop_tasks` 时停掉它们退出，否则报 `tasks_running` |
 
 事件（没有 `id`）：
