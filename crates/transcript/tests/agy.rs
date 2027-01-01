@@ -645,3 +645,87 @@ fn find_transcript_requires_a_plain_id_and_an_existing_file() {
     fs::write(&path, "").unwrap();
     assert_eq!(find_transcript(root, "conv-123"), Some(path));
 }
+
+#[test]
+fn parse_lenient_u64_and_tool_calls_edge_cases() {
+    let above_2_53 = (1u64 << 53) + 1;
+    let lines = vec![
+        // Precision above 2^53 and u64::MAX on step_index and token fields; mixed tool_calls array.
+        json!({
+            "step_index": above_2_53,
+            "type": "PLANNER_RESPONSE",
+            "input_tokens": u64::MAX,
+            "output_tokens": above_2_53,
+            "cache_read_tokens": 0,
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "echo hi"}},
+                null,
+                "not-an-object",
+                123,
+                true,
+                [1, {"nested": 2}],
+                {"name": "search_web", "args": {"query": "rust"}}
+            ],
+            "content": "after-mixed-tool-calls"
+        }),
+        // Invalid token types (negative, float, nested map) and non-array tool_calls (nested map)
+        // must drain cleanly so trailing `content` still parses.
+        json!({
+            "step_index": 1,
+            "type": "PLANNER_RESPONSE",
+            "input_tokens": -5,
+            "output_tokens": 12.5,
+            "cache_read_tokens": {"nested": [1, 2]},
+            "tool_calls": {"not": ["an", {"array": true}]},
+            "content": "drained-map"
+        }),
+        // More invalid token types (string, null, nested array) and primitive tool_calls.
+        json!({
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "input_tokens": "100",
+            "output_tokens": null,
+            "cache_read_tokens": [1, [2, 3]],
+            "tool_calls": "not-an-array",
+            "content": "drained-array"
+        }),
+        // Invalid step_index values must fail the line.
+        json!({"step_index": -1, "type": "USER_INPUT", "content": "neg"}),
+        json!({"step_index": 1.5, "type": "USER_INPUT", "content": "float"}),
+        json!({"step_index": "3", "type": "USER_INPUT", "content": "str"}),
+        json!({"step_index": null, "type": "USER_INPUT", "content": "null"}),
+        json!({"step_index": [1, 2], "type": "USER_INPUT", "content": "arr"}),
+        json!({"step_index": {"a": 1}, "type": "USER_INPUT", "content": "map"}),
+    ];
+
+    let parsed = parse(jsonl(&lines).as_bytes());
+    assert_eq!(parsed.failed, 6);
+    assert_eq!(parsed.steps.len(), 3);
+
+    // Sorted ascending by step_index: 1, 2, above_2_53.
+    let s1 = &parsed.steps[0];
+    assert_eq!(s1.index, 1);
+    assert_eq!(s1.input_tokens, None);
+    assert_eq!(s1.output_tokens, None);
+    assert_eq!(s1.cache_read_tokens, None);
+    assert!(s1.tool_calls.is_empty());
+    assert_eq!(s1.content.as_deref(), Some("drained-map"));
+
+    let s2 = &parsed.steps[1];
+    assert_eq!(s2.index, 2);
+    assert_eq!(s2.input_tokens, None);
+    assert_eq!(s2.output_tokens, None);
+    assert_eq!(s2.cache_read_tokens, None);
+    assert!(s2.tool_calls.is_empty());
+    assert_eq!(s2.content.as_deref(), Some("drained-array"));
+
+    let s_big = &parsed.steps[2];
+    assert_eq!(s_big.index, above_2_53);
+    assert_eq!(s_big.input_tokens, Some(u64::MAX));
+    assert_eq!(s_big.output_tokens, Some(above_2_53));
+    assert_eq!(s_big.cache_read_tokens, Some(0));
+    assert_eq!(s_big.tool_calls.len(), 2);
+    assert_eq!(s_big.tool_calls[0].name.as_deref(), Some("run_command"));
+    assert_eq!(s_big.tool_calls[1].name.as_deref(), Some("search_web"));
+    assert_eq!(s_big.content.as_deref(), Some("after-mixed-tool-calls"));
+}

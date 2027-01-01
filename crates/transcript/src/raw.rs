@@ -495,7 +495,7 @@ fn deserialize_content<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RawCont
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut blocks = Vec::new();
-            while let Some(LenientBlock(b)) = seq.next_element()? {
+            while let Some(lenient::LenientObject(b)) = seq.next_element()? {
                 blocks.extend(b);
             }
             Ok(Some(RawContent::Blocks(blocks)))
@@ -529,15 +529,6 @@ fn deserialize_content<'de, D: Deserializer<'de>>(d: D) -> Result<Option<RawCont
     d.deserialize_any(V)
 }
 
-/// A content block element; non-object elements become `None`.
-struct LenientBlock(Option<RawBlock>);
-
-impl<'de> Deserialize<'de> for LenientBlock {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        lenient::object(d).map(LenientBlock)
-    }
-}
-
 /// `deserialize_with` helpers that turn type mismatches into `None` instead of errors.
 pub mod lenient {
     use std::marker::PhantomData;
@@ -551,7 +542,9 @@ pub mod lenient {
     enum Scalar {
         Str(String),
         Bool(bool),
-        Num(f64),
+        I64(i64),
+        U64(u64),
+        F64(f64),
         Other,
     }
 
@@ -572,13 +565,13 @@ pub mod lenient {
             Ok(Scalar::Bool(v))
         }
         fn visit_i64<E: de::Error>(self, v: i64) -> Result<Scalar, E> {
-            Ok(Scalar::Num(v as f64))
+            Ok(Scalar::I64(v))
         }
         fn visit_u64<E: de::Error>(self, v: u64) -> Result<Scalar, E> {
-            Ok(Scalar::Num(v as f64))
+            Ok(Scalar::U64(v))
         }
         fn visit_f64<E: de::Error>(self, v: f64) -> Result<Scalar, E> {
-            Ok(Scalar::Num(v))
+            Ok(Scalar::F64(v))
         }
         fn visit_str<E: de::Error>(self, v: &str) -> Result<Scalar, E> {
             Ok(Scalar::Str(v.to_owned()))
@@ -605,12 +598,12 @@ pub mod lenient {
         }
     }
 
-    pub(super) fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    pub(crate) fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
         while seq.next_element::<IgnoredAny>()?.is_some() {}
         Ok(())
     }
 
-    pub(super) fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    pub(crate) fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
         while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
         Ok(())
     }
@@ -631,9 +624,28 @@ pub mod lenient {
 
     pub fn number<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
         Ok(match Scalar::deserialize(d)? {
-            Scalar::Num(n) => Some(n),
+            Scalar::I64(n) => Some(n as f64),
+            Scalar::U64(n) => Some(n as f64),
+            Scalar::F64(n) => Some(n),
             _ => None,
         })
+    }
+
+    pub fn u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+        Ok(match Scalar::deserialize(d)? {
+            Scalar::U64(n) => Some(n),
+            Scalar::I64(n) => u64::try_from(n).ok(),
+            _ => None,
+        })
+    }
+
+    /// An array element wrapper that yields `None` for non-object JSON values.
+    pub(super) struct LenientObject<T>(pub(super) Option<T>);
+
+    impl<'de, T: Deserialize<'de>> Deserialize<'de> for LenientObject<T> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            object(d).map(Self)
+        }
     }
 
     /// Deserializes `T` from a JSON object; any other JSON type yields `None`.
@@ -680,6 +692,56 @@ pub mod lenient {
         }
         d.deserialize_any(V(PhantomData))
     }
+
+    /// Deserializes a JSON array of objects into `Vec<T>`, skipping non-object elements;
+    /// any non-array JSON value yields an empty `Vec`.
+    pub fn object_vec<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        d: D,
+    ) -> Result<Vec<T>, D::Error> {
+        struct V<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = Vec<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON array of objects")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(LenientObject(item)) = seq.next_element()? {
+                    out.extend(item);
+                }
+                Ok(out)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                drain_map(map)?;
+                Ok(Vec::new())
+            }
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                d.deserialize_any(self)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(Vec::new())
+            }
+        }
+        d.deserialize_any(V(PhantomData))
+    }
 }
 
 #[cfg(test)]
@@ -722,5 +784,139 @@ mod tests {
                 .as_deref(),
             Some("hi")
         );
+    }
+
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct U64Holder {
+        #[serde(default, deserialize_with = "lenient::u64")]
+        val: Option<u64>,
+        #[serde(default, deserialize_with = "lenient::string")]
+        tail: Option<String>,
+    }
+
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct NumberHolder {
+        #[serde(default, deserialize_with = "lenient::number")]
+        val: Option<f64>,
+        #[serde(default, deserialize_with = "lenient::string")]
+        tail: Option<String>,
+    }
+
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Item {
+        #[serde(default, deserialize_with = "lenient::string")]
+        name: Option<String>,
+    }
+
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct ObjectVecHolder {
+        #[serde(default, deserialize_with = "lenient::object_vec")]
+        items: Vec<Item>,
+        #[serde(default, deserialize_with = "lenient::string")]
+        tail: Option<String>,
+    }
+
+    #[test]
+    fn lenient_u64_preserves_precision_and_drains_invalid_values() {
+        let above_2_53 = (1u64 << 53) + 1;
+        let max_u64 = u64::MAX;
+        for (raw, expected) in [
+            (r#"{"val":0,"tail":"ok"}"#.to_owned(), Some(0)),
+            (r#"{"val":42,"tail":"ok"}"#.to_owned(), Some(42)),
+            (
+                format!(r#"{{"val":{above_2_53},"tail":"ok"}}"#),
+                Some(above_2_53),
+            ),
+            (format!(r#"{{"val":{max_u64},"tail":"ok"}}"#), Some(max_u64)),
+            (r#"{"val":-1,"tail":"ok"}"#.to_owned(), None),
+            (format!(r#"{{"val":{},"tail":"ok"}}"#, i64::MIN), None),
+            (r#"{"val":1.0,"tail":"ok"}"#.to_owned(), None),
+            (r#"{"val":1.5,"tail":"ok"}"#.to_owned(), None),
+            (r#"{"val":"42","tail":"ok"}"#.to_owned(), None),
+            (r#"{"val":true,"tail":"ok"}"#.to_owned(), None),
+            (r#"{"val":null,"tail":"ok"}"#.to_owned(), None),
+            (
+                r#"{"val":[1,{"nested":[2,3]}],"tail":"ok"}"#.to_owned(),
+                None,
+            ),
+            (
+                r#"{"val":{"a":{"b":[1,2]},"c":true},"tail":"ok"}"#.to_owned(),
+                None,
+            ),
+        ] {
+            let parsed: U64Holder = serde_json::from_str(&raw).unwrap_or_else(|e| {
+                panic!("failed to parse {raw}: {e}");
+            });
+            assert_eq!(parsed.val, expected, "input: {raw}");
+            assert_eq!(parsed.tail.as_deref(), Some("ok"), "input: {raw}");
+        }
+    }
+
+    #[test]
+    fn lenient_number_handles_all_numeric_scalar_variants() {
+        for (raw, expected) in [
+            (r#"{"val":-7,"tail":"ok"}"#, Some(-7.0)),
+            (r#"{"val":42,"tail":"ok"}"#, Some(42.0)),
+            (r#"{"val":1.25,"tail":"ok"}"#, Some(1.25)),
+            (r#"{"val":"42","tail":"ok"}"#, None),
+            (r#"{"val":[1,2],"tail":"ok"}"#, None),
+            (r#"{"val":{"a":1},"tail":"ok"}"#, None),
+        ] {
+            let parsed: NumberHolder = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed.val, expected, "input: {raw}");
+            assert_eq!(parsed.tail.as_deref(), Some("ok"), "input: {raw}");
+        }
+    }
+
+    #[test]
+    fn lenient_object_vec_filters_arrays_and_drains_non_arrays() {
+        let mixed: ObjectVecHolder = serde_json::from_str(
+            r#"{"items":[{"name":"a"},null,123,"str",true,[1,{"x":2}],{"name":"b"}],"tail":"ok"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            mixed.items,
+            vec![
+                Item {
+                    name: Some("a".to_owned())
+                },
+                Item {
+                    name: Some("b".to_owned())
+                },
+            ]
+        );
+        assert_eq!(mixed.tail.as_deref(), Some("ok"));
+
+        for raw in [
+            r#"{"items":null,"tail":"ok"}"#,
+            r#"{"items":"not-an-array","tail":"ok"}"#,
+            r#"{"items":123,"tail":"ok"}"#,
+            r#"{"items":-5,"tail":"ok"}"#,
+            r#"{"items":1.5,"tail":"ok"}"#,
+            r#"{"items":true,"tail":"ok"}"#,
+            r#"{"items":{"nested":{"a":[1,2]},"b":"c"},"tail":"ok"}"#,
+        ] {
+            let parsed: ObjectVecHolder = serde_json::from_str(raw).unwrap_or_else(|e| {
+                panic!("failed to parse {raw}: {e}");
+            });
+            assert!(parsed.items.is_empty(), "input: {raw}");
+            assert_eq!(parsed.tail.as_deref(), Some("ok"), "input: {raw}");
+        }
+    }
+
+    #[test]
+    fn deserialize_content_drops_non_object_blocks() {
+        let msg: RawMessage = serde_json::from_str(
+            r#"{"role":"assistant","content":[{"type":"text","text":"keep"},null,"bad",[1,2],{"type":"text","text":"also"}]}"#,
+        )
+        .unwrap();
+        match msg.content {
+            Some(RawContent::Blocks(blocks)) => {
+                assert_eq!(blocks.len(), 2);
+                assert_eq!(blocks[0].assistant_text().as_deref(), Some("keep"));
+                assert_eq!(blocks[1].assistant_text().as_deref(), Some("also"));
+            }
+            other => panic!("expected Blocks, got {other:?}"),
+        }
     }
 }
