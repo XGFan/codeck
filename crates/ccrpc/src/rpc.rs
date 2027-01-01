@@ -121,6 +121,15 @@ pub enum SchemaUpdate {
     Set(crate::structured::CompiledSchema),
 }
 
+/// Per-turn structured output override on `prompt`: omitted inherits the session schema,
+/// `null` disables structured output for that turn, and a schema object overrides it for that turn.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PromptOutputSchema {
+    Inherit,
+    Disable,
+    Set(crate::structured::CompiledSchema),
+}
+
 /// Decision for `answer_hook`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookDecision {
@@ -149,7 +158,7 @@ pub enum Command {
         input: Input,
         if_busy: Option<IfBusy>,
         keep_draft: bool,
-        output_schema: Option<crate::structured::CompiledSchema>,
+        output_schema: PromptOutputSchema,
     },
     Steer {
         input: Input,
@@ -704,10 +713,13 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
             };
             let keep_draft = opt_bool(obj, kind, "keep_draft")?;
             let output_schema = match obj.get("output_schema") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(crate::structured::CompiledSchema::compile(v.clone())?),
+                None => PromptOutputSchema::Inherit,
+                Some(Value::Null) => PromptOutputSchema::Disable,
+                Some(v) => {
+                    PromptOutputSchema::Set(crate::structured::CompiledSchema::compile(v.clone())?)
+                }
             };
-            if output_schema.is_some() && if_busy.is_some() {
+            if output_schema != PromptOutputSchema::Inherit && if_busy.is_some() {
                 return Err("prompt 带 output_schema 时不能同时用 if_busy".into());
             }
             Ok(Command::Prompt {
@@ -1461,7 +1473,7 @@ mod tests {
                 input: want.clone(),
                 if_busy: None,
                 keep_draft: false,
-                output_schema: None,
+                output_schema: PromptOutputSchema::Inherit,
             }
         );
         assert_eq!(want.typed_text(), "AAA ");
@@ -1489,7 +1501,7 @@ mod tests {
                 },
                 if_busy: None,
                 keep_draft: false,
-                output_schema: None,
+                output_schema: PromptOutputSchema::Inherit,
             }
         );
         // Not both forms, at least one item, each item exactly one of text / image.
@@ -1520,7 +1532,7 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: None,
                     keep_draft: false,
-                    output_schema: None,
+                    output_schema: PromptOutputSchema::Inherit,
                 },
             }
         );
@@ -1531,7 +1543,7 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: want,
                     keep_draft: false,
-                    output_schema: None,
+                    output_schema: PromptOutputSchema::Inherit,
                 }
             );
         }
@@ -1549,7 +1561,7 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: None,
                     keep_draft: want,
-                    output_schema: None,
+                    output_schema: PromptOutputSchema::Inherit,
                 }
             );
         }
@@ -2470,6 +2482,25 @@ mod tests {
             }
         ));
 
+        let p_inherit = parse_line(r#"{"type":"prompt","text":"hi"}"#).unwrap();
+        assert!(matches!(
+            p_inherit.command,
+            Command::Prompt {
+                output_schema: PromptOutputSchema::Inherit,
+                ..
+            }
+        ));
+
+        let p_disable =
+            parse_line(r#"{"type":"prompt","text":"hi","output_schema":null}"#).unwrap();
+        assert!(matches!(
+            p_disable.command,
+            Command::Prompt {
+                output_schema: PromptOutputSchema::Disable,
+                ..
+            }
+        ));
+
         let p = parse_line(
             r#"{"type":"prompt","text":"hi","output_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}"#,
         )
@@ -2477,7 +2508,7 @@ mod tests {
         assert!(matches!(
             p.command,
             Command::Prompt {
-                output_schema: Some(_),
+                output_schema: PromptOutputSchema::Set(_),
                 ..
             }
         ));
@@ -2489,6 +2520,7 @@ mod tests {
             r#"{"type":"set_output_schema","schema":{"$ref":"https://example.invalid/a.json"}}"#,
             r#"{"type":"prompt","text":"hi","output_schema":{"type":"bogus"}}"#,
             r#"{"type":"prompt","text":"hi","if_busy":"steer","output_schema":{"type":"object"}}"#,
+            r#"{"type":"prompt","text":"hi","if_busy":"steer","output_schema":null}"#,
             r#"{"type":"register_tools","tools":[{"name":"structured_output"}]}"#,
             r#"{"type":"set_tools","tools":[{"name":"structured_output"}]}"#,
             r#"{"type":"unregister_tools","names":["structured_output"]}"#,

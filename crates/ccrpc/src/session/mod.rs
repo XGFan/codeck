@@ -1727,7 +1727,7 @@ impl Engine {
                 if_busy,
                 keep_draft,
                 output_schema,
-            } => self.prompt_cmd(input, *if_busy, *keep_draft, output_schema.as_ref()),
+            } => self.prompt_cmd(input, *if_busy, *keep_draft, output_schema),
             Command::SetMode { mode } => self.set_mode(*mode),
             Command::GetTasks => Ok(json!({"tasks": self.tasks()})),
             Command::StopTask { task_id } => self.stop_task(task_id),
