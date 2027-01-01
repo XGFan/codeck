@@ -26,7 +26,7 @@ cargo build --release
 ccrpc plugin install      # 卸载：ccrpc plugin uninstall
 ```
 
-插件只含 hooks，只在 clay Pane 里生效：SessionStart 时在 ccrpc 的状态目录（`CCRPC_STATE_DIR`，缺省 `~/.local/state/ccrpc`）报到，主线的每次 AskUserQuestion 等着作答期间在那里留一份题目（Code Mode 里从代码发起的提问要等代码结束才写进 transcript，提问弹出后才 attach 的 ccrpc 从这里得知，并且只认屏幕上正显示着的那一道），其余事件交给连着这个 Session 的 ccrpc，没有 ccrpc 连着时什么也不做。hooks 调用的是安装时那个 ccrpc 可执行文件，换了位置要重新 install。
+插件只含 hooks，只在 clay Pane 里生效：SessionStart 时在状态目录（`CCRPC_STATE_DIR`，缺省 `~/.local/state/ccrpc`）报到，主线 AskUserQuestion 等作答期间留一份题目（供晚连的 ccrpc 识别当前屏幕上的题），其余事件交给连着的 ccrpc，未连接时什么也不做。hooks 调用安装时的 ccrpc 路径，换位置需重装。
 
 在自己的项目目录里起一个受控 Session：
 
@@ -61,7 +61,7 @@ ccrpc ls [--json [--watch]]
 ccrpc hide | show <Holder ID>   # 在 Mac 上隐藏 / 显示这个 Pane（toh hide / toh show）
 ```
 
-`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 把 Pane 开在 ToH Mac Client 的隐藏窗口里（iOS 与 web 照常列出），尺寸就一直是这个；`--log FILE` 把屏幕、hook、响应与按键记进文件（含提示词开头 60 个字）。常用 `claude` 参数、`--max-turns` / `--max-budget-usd`（[ADR-0004](docs/decisions.md)）与 `--subscribe-hooks`（[ADR-0005](docs/decisions.md)）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
+`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 开在隐藏窗口；`--log FILE` 记屏幕、hook、响应与按键。常用 `claude` 参数、`--max-turns` / `--max-budget-usd`（[ADR-0004](docs/decisions.md)）、`--subscribe-hooks`（[ADR-0005](docs/decisions.md)）与 `--mcp-bridge` / `--tool` / `--tool-file`（[ADR-0006](docs/decisions.md)）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
 
 检查依赖与配置（toh、claude 版本、目录、TUI、ccrpc 插件、布局库、分析器），每行 `ok` / `warn` / `fail`：
 
@@ -69,7 +69,7 @@ ccrpc hide | show <Holder ID>   # 在 Mac 上隐藏 / 显示这个 Pane（toh hi
 ccrpc doctor
 ```
 
-认不出的对话框可以交给分析器：设置 `CCRPC_ANALYZER_API_KEY`（Messages 兼容接口的 key），可选 `CCRPC_ANALYZER_BASE_URL`（缺省 `https://api.deepseek.com/anthropic`）、`CCRPC_ANALYZER_MODEL`（缺省 `deepseek-flash`）。分析得出的布局存进本机布局库（`CCRPC_LAYOUT_DIR`，缺省 `~/.local/share/ccrpc/layouts`）并立即使用；`ccrpc layouts list` 列出，`ccrpc layouts export <仓库目录>` 导出成内置布局。分析器会收到整屏文字与挂起工具的输入。每次分析（学会的与失败的）都在本机留一条记录（`CCRPC_ANALYSIS_DIR`，缺省 `~/.local/share/ccrpc/analyses`，只留最近 200 条）：当时的屏幕、送出的挂起工具输入、模型的回复与结果；`ccrpc analyzer records` 列出。`ccrpc analyzer test` 让分析器识别一个内置对话框，检验 key、接口与模型能不能用（成功时输出模型与用时，不存布局）。
+认不出的对话框可交给分析器：设 `CCRPC_ANALYZER_API_KEY`（可选 `CCRPC_ANALYZER_BASE_URL`、`CCRPC_ANALYZER_MODEL`），学会的布局存进 `CCRPC_LAYOUT_DIR`（缺省 `~/.local/share/ccrpc/layouts`）并立即生效，`ccrpc layouts list | export <仓库目录>` 管理；分析会发整屏文字与挂起工具输入，记录存 `CCRPC_ANALYSIS_DIR`（留最近 200 条），`ccrpc analyzer records | test` 查看与验通。
 
 Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`），可以在子命令前用 `--claude-config-dir DIR` 指定；`--toh-state-dir DIR`（或 `TOH_STATE_DIR`）只原样交给 `toh`。ccrpc 不读 ToH 状态目录里的文件：Holder 经 `toh ls --json` / `toh new --json` 得到，再按其中的 socket 连上。
 
@@ -133,7 +133,9 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `dismiss_feedback_draft` | 关掉模型起草的反馈卡片（终端里的 `0`）；发送只能在终端里做 |
 | `set_limits {max_turns?, max_budget_usd?}` | 设 / 清（`null`）轮次与 Cost 上限，返回上限与累计用量；到上限后发提示词、斜杠命令、压缩都报 `guardrail_reached` |
 | `subscribe_hooks {events?}` | 设 / 清（`[]`）/ 查 opt-in hook 订阅（`{event, blocking?, matcher?}`）；默认关闭、零开销 |
-| `answer_hook {request_id, decision?, reason?, updated_input?, additional_context?, continue?, stop_reason?, system_message?}` | 回复挂起的阻塞式 `hook_event`（不排队）；`UserPromptSubmit` 30 秒、其余 10 分钟没答，claude 按放行继续 |
+| `answer_hook {request_id, decision?, reason?, updated_input?, additional_context?, continue?, stop_reason?, system_message?}` | 回复挂起的阻塞式 `hook_event`（不排队）；超时后 claude 放行继续 |
+| `register_tools {tools}` / `unregister_tools {names}` / `set_tools {tools?}` | 在启用 `--mcp-bridge` / `--tool` 时增删、替换或查询自定义工具，变更通知 `notifications/tools/list_changed` |
+| `answer_tool_call {request_id, text \| content, is_error?}` | 回复挂起的 `tool_call_request`（不排队） |
 | `exit {close_pane?, stop_tasks?}` | 退出 claude；`close_pane` 时连 Pane 一起结束；还有后台任务时只在带 `stop_tasks` 时停掉它们退出，否则报 `tasks_running` |
 
 事件（没有 `id`）：
@@ -153,8 +155,9 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `question` | 挂起的 AskUserQuestion（`request_id`、`tool_use_id`；`chat`：能否 Chat about this） |
 | `rewind` | 回退的确认页：`code`（`{restores, delta, target}`，认不出为 null）、`code_text`（确认页原句）、`warning`、`options`；`rewind` 命令的响应带同一个对象 |
 | `btw` | `/btw` 面板的问题与答案（面板关了以 `request_end` 结束，`close_btw` 可关闭） |
-| `request_end` | 报过的请求（`permission_request`、`question`、`choice`、`rewind`、`dialog`、`unrecognized`、`btw`、阻塞式 `hook_event`）结束了，按 `request_id` 删除 |
+| `request_end` | 报过的请求（`permission_request`、`question`、`choice`、`rewind`、`dialog`、`unrecognized`、`btw`、阻塞式 `hook_event`、`tool_call_request`）结束了，按 `request_id` 删除 |
 | `hook_event` | 已订阅的 hook 事件：`event`、`blocking`、`request_id`（非阻塞为 null）、`input` |
+| `tool_call_request` / `tool_call_cancelled` | opt-in MCP 桥接的自定义工具调用请求（带 `request_id`、`tool_name`、`arguments`）/ 取消通知（带 `request_id`、`reason`） |
 | `dialog` | 其余对话框与启动界面（带 `request_id`）；认不出的交给分析器期间立即报出、带 `analyzing: true`，结束时按 `request_id` 原地更新或 `request_end` |
 | `unrecognized` | 屏幕认不出，此时不按任何键（带 `request_id`） |
 | `bash_output` | `!` 命令跑完后的输出（stdout、stderr），带它那条记录的 uuid |
@@ -182,7 +185,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 
 ## 边界
 
-- 必须装 ccrpc 插件：只含 hooks，只在 clay Pane 里生效，不占上下文，不改变 Claude Code 的表现（人在 TUI 上看到、能做的与没有插件时一样）。不加 MCP、channel，不用 `-p`。
+- 必须装 ccrpc 插件：只含 hooks，只在 clay Pane 里生效，不占上下文，不改变 Claude Code 表现。默认不加 MCP、不用 `-p`；自定义工具需显式 `--mcp-bridge` / `--tool` / `--tool-file` 启用（[ADR-0006](docs/decisions.md)）。
 - 写只经 Holder 的 PTY 与插件的审批回复；读用 transcript、进程文件、屏幕与插件报来的事件；Claude Code 配置目录下的文件只读（插件由 `claude plugin` 命令安装），ToH 状态目录里的文件不读，只用 `toh` 命令与 Holder socket。
 - 只服务本机 clay 里的 Session，调用方也只在 Host 本机；与人共用 Pane，读不懂屏幕时才调尺寸。
 - 命令按到达顺序逐条执行；排队只有 Claude Code 自己的队列（`queue`）。例外：命令等待期间，不写入、不等待的命令（`get_state`、`get_screen`、`get_messages` 等）立即作答（`get_messages` 读好再回，后面的命令不等它），`abort` 在那条命令按完最后一个键后立即执行；它们只可能先于正在执行的那条，绝不先于更早收到的命令（见 spec 5 节）。
@@ -202,7 +205,7 @@ cargo test
 CCRPC_E2E_API_KEY=… cargo test --test e2e -- --ignored --nocapture --test-threads=1
 ```
 
-`mock_model_turns`、`mock_model_session`、`mock_model_tools`、`mock_model_task_notification` 等测试自带本地 mock 模型（不消耗额度），覆盖轮次、队列、权限改写、hook 拦截、审批选项、AskUserQuestion 与共用 Pane。设 `CCRPC_E2E_WIRE_DIR=目录` 可录成 jsonl fixture。
+`mock_model_turns`、`mock_model_session`、`mock_model_tools`、`mock_model_custom_tool_*` 等测试自带本地 mock 模型（不消耗额度），覆盖轮次、队列、权限改写、hook 拦截、MCP 自定义工具与共用 Pane。设 `CCRPC_E2E_WIRE_DIR=目录` 可录成 jsonl fixture。
 
 可选变量：`CCRPC_E2E_TUI=fullscreen`（用全屏 TUI 跑）、`CCRPC_E2E_BASE_URL`、`CCRPC_E2E_MODEL`、`CCRPC_E2E_TOH`（用哪个 `toh`；缺省用仓库同级目录的 `toh/target/debug/toh`，没有则用 PATH 里的）。
 

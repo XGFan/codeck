@@ -20,6 +20,8 @@ pub(super) struct Facts {
     pub(super) open: HashSet<String>,
     /// Blocking hook events held open for `answer_hook`.
     pub(super) open_hooks: HashSet<String>,
+    /// Custom MCP tool calls held open for `answer_tool_call`.
+    pub(super) open_tool_calls: HashSet<String>,
     /// The main line's question asked on the screen with no hook (its tool still pending).
     pub(super) screen_question: Option<String>,
     /// The main line's question still pending in the transcript, answered or not.
@@ -177,6 +179,7 @@ impl Reported {
                     "rewind" => f.rewind.as_deref() == Some(&e.id),
                     "btw" => f.btw,
                     "hook_event" => f.open_hooks.contains(&e.id),
+                    "tool_call_request" => f.open_tool_calls.contains(&e.id),
                     // Ended by [`Reported::end_type`] or a newer screen ([`Reported::upsert`]).
                     _ => true,
                 };
@@ -187,7 +190,10 @@ impl Reported {
         });
         // An answered request is not reported again until it is no longer open.
         self.answered.retain(|id| {
-            f.open.contains(id) || f.open_hooks.contains(id) || f.asked.as_deref() == Some(id)
+            f.open.contains(id)
+                || f.open_hooks.contains(id)
+                || f.open_tool_calls.contains(id)
+                || f.asked.as_deref() == Some(id)
         });
         out
     }
@@ -461,6 +467,23 @@ mod tests {
         assert_eq!(r.events(), [ev]);
         r.answered("hook:1");
         assert_eq!(ends(&r.sync(&open, now)), ["hook:1"]);
+        assert!(r.sync(&Facts::default(), now).is_empty());
+    }
+
+    #[test]
+    fn a_custom_tool_call_request_ends_when_answered_or_cancelled() {
+        let now = Instant::now();
+        let mut r = Reported::default();
+        let ev = json!({"type": "tool_call_request", "request_id": "mcp:1", "tool_name": "echo", "arguments": {}});
+        assert!(r.upsert(ev.clone()).is_empty());
+        let open = Facts {
+            open_tool_calls: ["mcp:1".to_string()].into_iter().collect(),
+            ..Facts::default()
+        };
+        assert!(r.sync(&open, now).is_empty());
+        assert_eq!(r.events(), [ev]);
+        // Cancelled / removed from open_tool_calls:
+        assert_eq!(ends(&r.sync(&Facts::default(), now)), ["mcp:1"]);
         assert!(r.sync(&Facts::default(), now).is_empty());
     }
 }

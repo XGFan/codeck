@@ -441,6 +441,9 @@
         },
         {
           "$ref": "#/$defs/events/hook_event"
+        },
+        {
+          "$ref": "#/$defs/events/tool_call_request"
         }
       ]
     },
@@ -947,6 +950,18 @@
         },
         {
           "$ref": "#/$defs/commands/answer_hook"
+        },
+        {
+          "$ref": "#/$defs/commands/register_tools"
+        },
+        {
+          "$ref": "#/$defs/commands/unregister_tools"
+        },
+        {
+          "$ref": "#/$defs/commands/set_tools"
+        },
+        {
+          "$ref": "#/$defs/commands/answer_tool_call"
         }
       ]
     },
@@ -1906,6 +1921,121 @@
           "request_id"
         ],
         "additionalProperties": false
+      },
+      "register_tools": {
+        "title": "register_tools",
+        "description": "向 opt-in MCP 桥接新增或更新自定义工具，并发送 notifications/tools/list_changed。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "register_tools"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "tools": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/tool_def"
+            },
+            "description": "要注册或更新的工具定义列表。"
+          }
+        },
+        "required": [
+          "type",
+          "tools"
+        ],
+        "additionalProperties": false
+      },
+      "unregister_tools": {
+        "title": "unregister_tools",
+        "description": "按名称移除 opt-in MCP 桥接上的自定义工具，并发送 notifications/tools/list_changed。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "unregister_tools"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "names": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "要移除的工具名列表。"
+          }
+        },
+        "required": [
+          "type",
+          "names"
+        ],
+        "additionalProperties": false
+      },
+      "set_tools": {
+        "title": "set_tools",
+        "description": "整体替换（传 tools）或查询（省略 tools）当前 opt-in MCP 桥接的工具列表。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "set_tools"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/tool_def"
+            },
+            "description": "新的完整工具列表；省略为查询当前工具与桥接状态。"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "answer_tool_call": {
+        "title": "answer_tool_call",
+        "description": "回复挂起的 tool_call_request；不受其他等待中的命令阻塞。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "answer_tool_call"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "tool_call_request 携带的 request_id（mcp:N）。"
+          },
+          "text": {
+            "type": "string",
+            "description": "纯文本工具结果（与 content 二选一）。"
+          },
+          "content": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "MCP content 块数组（与 text 二选一）。"
+          },
+          "is_error": {
+            "type": "boolean",
+            "description": "工具执行是否出错，默认 false。"
+          }
+        },
+        "required": [
+          "type",
+          "request_id"
+        ],
+        "additionalProperties": false
       }
     },
     "response_data": {
@@ -2483,6 +2613,39 @@
         "required": [
           "state"
         ]
+      },
+      "tools_state": {
+        "title": "tools_state",
+        "description": "当前 opt-in MCP 桥接状态与工具列表。",
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/tool_def"
+            }
+          }
+        },
+        "required": [
+          "enabled",
+          "tools"
+        ]
+      },
+      "answer_tool_call": {
+        "title": "answer_tool_call",
+        "description": "已将结果发回挂起的自定义工具调用。",
+        "type": "object",
+        "properties": {
+          "state": {
+            "$ref": "#/$defs/state"
+          }
+        },
+        "required": [
+          "state"
+        ]
       }
     },
     "response_success": {
@@ -2839,6 +3002,46 @@
             },
             "data": {
               "$ref": "#/$defs/response_data/answer_hook"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "register_tools"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/tools_state"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "unregister_tools"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/tools_state"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "set_tools"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/tools_state"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "answer_tool_call"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/answer_tool_call"
             }
           }
         }
@@ -4303,6 +4506,63 @@
           "blocking",
           "input"
         ]
+      },
+      "tool_call_request": {
+        "title": "tool_call_request",
+        "description": "opt-in MCP 桥接收到的自定义工具调用请求，等待 answer_tool_call 回复（结束后发 request_end）。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "tool_call_request"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "请求 id（mcp:N）。"
+          },
+          "tool_name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "被调用的自定义工具名。"
+          },
+          "arguments": {
+            "type": "object",
+            "description": "模型传入的工具参数。"
+          }
+        },
+        "required": [
+          "type",
+          "request_id",
+          "tool_name",
+          "arguments"
+        ]
+      },
+      "tool_call_cancelled": {
+        "title": "tool_call_cancelled",
+        "description": "挂起的自定义工具调用被 Claude Code 取消或 MCP 桥接断开。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "tool_call_cancelled"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "被取消的请求 id（mcp:N）。"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "取消原因，未提供时为 null。"
+          }
+        },
+        "required": [
+          "type",
+          "request_id",
+          "reason"
+        ]
       }
     },
     "event": {
@@ -4415,8 +4675,37 @@
         },
         {
           "$ref": "#/$defs/events/hook_event"
+        },
+        {
+          "$ref": "#/$defs/events/tool_call_request"
+        },
+        {
+          "$ref": "#/$defs/events/tool_call_cancelled"
         }
       ]
+    },
+    "tool_def": {
+      "description": "注册到 opt-in MCP 桥接的自定义工具定义。",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "工具名（仅限字母、数字、_、-）。"
+        },
+        "description": {
+          "type": "string",
+          "description": "给模型看的工具说明。"
+        },
+        "input_schema": {
+          "type": "object",
+          "description": "工具参数的 JSON Schema（须为 object schema，默认 {\"type\":\"object\",\"properties\":{}}）。"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
     },
     "permission_option": {
       "type": "object",

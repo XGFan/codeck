@@ -232,6 +232,34 @@ export interface HookEvent {
   input: Record<string, unknown>;
 }
 
+export interface ToolDef {
+  name: string;
+  description?: string;
+  input_schema?: Record<string, unknown>;
+}
+
+export interface ToolsStateData {
+  enabled: boolean;
+  tools: ToolDef[];
+}
+
+export interface AnswerToolCallData {
+  state: StateName;
+}
+
+export interface ToolCallRequestEvent {
+  type: "tool_call_request";
+  request_id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface ToolCallCancelledEvent {
+  type: "tool_call_cancelled";
+  request_id: string;
+  reason: string | null;
+}
+
 export interface TurnEndEvent {
   type: "turn_end";
   prompt_id: string | null;
@@ -409,6 +437,8 @@ export type EventMsg =
   | { type: "fatal"; message: string }
   | ForkEvent
   | HookEvent
+  | ToolCallRequestEvent
+  | ToolCallCancelledEvent
   | { type: "session_exit" };
 
 export type StartFailedCode = "untrusted" | "exited" | "no_claude";

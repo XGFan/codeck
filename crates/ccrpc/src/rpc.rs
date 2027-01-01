@@ -260,6 +260,24 @@ pub enum Command {
         stop_reason: Option<String>,
         system_message: Option<String>,
     },
+    /// Adds or updates custom tools on the opt-in MCP bridge.
+    RegisterTools {
+        tools: Vec<crate::mcp::ToolDef>,
+    },
+    /// Removes custom tools by name from the opt-in MCP bridge.
+    UnregisterTools {
+        names: Vec<String>,
+    },
+    /// Replaces (`Some`) or queries (`None`) custom tools on the opt-in MCP bridge.
+    SetTools {
+        tools: Option<Vec<crate::mcp::ToolDef>>,
+    },
+    /// Replies to a pending `tool_call_request` from the opt-in MCP bridge.
+    AnswerToolCall {
+        request_id: String,
+        content: Vec<Value>,
+        is_error: bool,
+    },
 }
 
 /// What a rewind restores (the confirm page's `Restore …` options).
@@ -1050,8 +1068,106 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                 system_message,
             })
         }
+        "register_tools" => {
+            let items = match obj.get("tools") {
+                None | Some(Value::Null) => return Err("register_tools 缺少 tools".into()),
+                Some(Value::Array(a)) if a.is_empty() => {
+                    return Err("register_tools 的 tools 不能为空".into());
+                }
+                Some(Value::Array(a)) => a,
+                Some(_) => return Err("register_tools 的 tools 必须是数组".into()),
+            };
+            let tools = parse_tool_defs(items, "register_tools")?;
+            Ok(Command::RegisterTools { tools })
+        }
+        "unregister_tools" => {
+            let items = match obj.get("names") {
+                None | Some(Value::Null) => return Err("unregister_tools 缺少 names".into()),
+                Some(Value::Array(a)) if a.is_empty() => {
+                    return Err("unregister_tools 的 names 不能为空".into());
+                }
+                Some(Value::Array(a)) => a,
+                Some(_) => return Err("unregister_tools 的 names 必须是数组".into()),
+            };
+            let mut names = Vec::with_capacity(items.len());
+            for (i, item) in items.iter().enumerate() {
+                let Some(s) = item.as_str() else {
+                    return Err(format!("unregister_tools 的 names[{i}] 必须是字符串"));
+                };
+                crate::mcp::validate_tool_name(s)?;
+                names.push(s.to_string());
+            }
+            Ok(Command::UnregisterTools { names })
+        }
+        "set_tools" => {
+            let tools = match obj.get("tools") {
+                None => None,
+                Some(Value::Array(a)) => Some(parse_tool_defs(a, "set_tools")?),
+                Some(_) => return Err("set_tools 的 tools 必须是数组".into()),
+            };
+            Ok(Command::SetTools { tools })
+        }
+        "answer_tool_call" => {
+            let request_id = req_text(obj, kind, "request_id")?;
+            let is_error = opt_bool(obj, kind, "is_error")?;
+            let has_text = !matches!(obj.get("text"), None | Some(Value::Null));
+            let has_content = !matches!(obj.get("content"), None | Some(Value::Null));
+            if has_text && has_content {
+                return Err("answer_tool_call 的 text 与 content 不能同时提供".into());
+            }
+            if !has_text && !has_content {
+                return Err("answer_tool_call 需要提供 text 或 content".into());
+            }
+            let content = if has_text {
+                let Some(t) = obj.get("text").and_then(Value::as_str) else {
+                    return Err("answer_tool_call 的 text 必须是字符串".into());
+                };
+                vec![
+                    serde_json::to_value(crate::mcp::TextContent::new(t))
+                        .map_err(|e| format!("序列化 text 失败：{e}"))?,
+                ]
+            } else {
+                let Some(items) = obj.get("content").and_then(Value::as_array) else {
+                    return Err("answer_tool_call 的 content 必须是数组".into());
+                };
+                if items.is_empty() {
+                    return Err("answer_tool_call 的 content 不能为空".into());
+                }
+                for (i, item) in items.iter().enumerate() {
+                    let ok = item.as_object().is_some_and(|o| {
+                        o.get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| !t.trim().is_empty())
+                    });
+                    if !ok {
+                        return Err(format!(
+                            "answer_tool_call 的 content[{i}] 必须是含非空字符串 type 的对象"
+                        ));
+                    }
+                }
+                items.clone()
+            };
+            Ok(Command::AnswerToolCall {
+                request_id,
+                content,
+                is_error,
+            })
+        }
         other => Err(format!("unknown::{other}")),
     }
+}
+
+fn parse_tool_defs(items: &[Value], cmd: &str) -> Result<Vec<crate::mcp::ToolDef>, String> {
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen = std::collections::HashSet::new();
+    for (i, item) in items.iter().enumerate() {
+        let def = crate::mcp::ToolDef::from_json_value(item, &format!("{cmd} 的 tools[{i}]"))?;
+        if !seen.insert(def.name.clone()) {
+            return Err(format!("{cmd} 里有重复的工具名：{}", def.name));
+        }
+        out.push(def);
+    }
+    Ok(out)
 }
 
 pub fn parse_line(line: &str) -> Result<Request, RpcError> {
@@ -1120,6 +1236,10 @@ pub fn command_name(c: &Command) -> &'static str {
         Command::SetLimits { .. } => "set_limits",
         Command::SubscribeHooks { .. } => "subscribe_hooks",
         Command::AnswerHook { .. } => "answer_hook",
+        Command::RegisterTools { .. } => "register_tools",
+        Command::UnregisterTools { .. } => "unregister_tools",
+        Command::SetTools { .. } => "set_tools",
+        Command::AnswerToolCall { .. } => "answer_tool_call",
         Command::Exit { .. } => "exit",
     }
 }
@@ -2156,6 +2276,74 @@ mod tests {
             r#"{"type":"answer_hook","request_id":"","decision":"pass"}"#,
             r#"{"type":"answer_hook","request_id":"hook:1","decision":"bogus"}"#,
             r#"{"type":"answer_hook","request_id":"hook:1","updated_input":"not-object"}"#,
+        ] {
+            assert_eq!(parse_line(bad).unwrap_err().code, "bad_request", "{bad}");
+        }
+    }
+
+    #[test]
+    fn parses_custom_tool_commands() {
+        let r = parse_line(
+            r#"{"type":"register_tools","tools":[{"name":"echo_tool","description":"Echo","input_schema":{"type":"object","properties":{"q":{"type":"string"}}}}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(r.command, Command::RegisterTools { tools } if tools.len() == 1));
+
+        let u = parse_line(r#"{"type":"unregister_tools","names":["echo_tool"]}"#).unwrap();
+        assert_eq!(
+            u.command,
+            Command::UnregisterTools {
+                names: vec!["echo_tool".into()]
+            }
+        );
+
+        assert_eq!(
+            parse_line(r#"{"type":"set_tools"}"#).unwrap().command,
+            Command::SetTools { tools: None }
+        );
+        assert_eq!(
+            parse_line(r#"{"type":"set_tools","tools":[]}"#)
+                .unwrap()
+                .command,
+            Command::SetTools {
+                tools: Some(vec![])
+            }
+        );
+
+        let a1 =
+            parse_line(r#"{"type":"answer_tool_call","request_id":"mcp:1","text":"ok"}"#).unwrap();
+        assert_eq!(
+            a1.command,
+            Command::AnswerToolCall {
+                request_id: "mcp:1".into(),
+                content: vec![json!({"type": "text", "text": "ok"})],
+                is_error: false,
+            }
+        );
+
+        let a2 = parse_line(
+            r#"{"type":"answer_tool_call","request_id":"mcp:2","content":[{"type":"text","text":"err"}],"is_error":true}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            a2.command,
+            Command::AnswerToolCall {
+                request_id: "mcp:2".into(),
+                content: vec![json!({"type": "text", "text": "err"})],
+                is_error: true,
+            }
+        );
+
+        for bad in [
+            r#"{"type":"register_tools","tools":[]}"#,
+            r#"{"type":"register_tools","tools":[{"name":"a"},{"name":"a"}]}"#,
+            r#"{"type":"unregister_tools","names":[]}"#,
+            r#"{"type":"unregister_tools","names":["bad name"]}"#,
+            r#"{"type":"set_tools","tools":"nope"}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1"}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","text":"a","content":[{"type":"text","text":"a"}]}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[]}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"text":"missing-type"}]}"#,
         ] {
             assert_eq!(parse_line(bad).unwrap_err().code, "bad_request", "{bad}");
         }
