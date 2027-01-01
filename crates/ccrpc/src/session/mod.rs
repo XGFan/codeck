@@ -71,6 +71,8 @@ const STOP_CATCH_UP: Duration = Duration::from_secs(2);
 /// `settled` is said only after the Session has been idle this long: right after Stop, Claude
 /// Code starts a turn of its own for what it queued (a background task's notification).
 const STOP_SETTLE: Duration = Duration::from_secs(1);
+/// As it starts, claude says idle for a moment before it takes the prompt among its arguments.
+const LAUNCH_IDLE: Duration = Duration::from_secs(3);
 /// A `prompt` that is a slash command and left the input box is a command without a record
 /// (a panel) when neither a record nor a turn shows up this long after.
 const COMMAND_QUIET: Duration = Duration::from_secs(2);
@@ -224,6 +226,9 @@ pub struct Engine {
     pending_hook_seq: u64,
     /// Monotonic counter incremented when a blocking `UserPromptSubmit` hook blocks a prompt.
     blocked_prompt_seq: u64,
+    /// Something typed by hand was in the input box as that prompt was blocked: Claude Code adds the
+    /// prompt to it, so the box is left alone.
+    blocked_over_draft: bool,
     pre_tools: VecDeque<PreTool>,
     /// Code Mode: the code running and the calls it makes, from the plugin's hooks.
     code_calls: code_calls::CodeCalls,
@@ -494,6 +499,7 @@ impl Engine {
             pending_hooks: Vec::new(),
             pending_hook_seq: 0,
             blocked_prompt_seq: 0,
+            blocked_over_draft: false,
             pre_tools: VecDeque::new(),
             code_calls: code_calls::CodeCalls::default(),
             pending_texts: pending_texts::PendingTexts::default(),

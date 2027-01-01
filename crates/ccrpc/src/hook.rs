@@ -189,10 +189,6 @@ impl Drop for StartingMarker {
 /// How long an early hook from `ccrpc new --subscribe-hooks` waits for `HookServer` to bind.
 const WAIT_SOCKET_MAX: Duration = Duration::from_secs(5);
 
-/// Upper-bound safety timeout when waiting for a subscribed blocking hook reply (non-PermissionRequest),
-/// so a stalled `ccrpc` never wedges `claude` indefinitely.
-const BLOCKING_HOOK_READ_TIMEOUT: Duration = Duration::from_secs(300);
-
 /// Marker file listing active blocking hook subscriptions for `claude_pid`.
 /// Absent when no blocking hooks are subscribed, so unsubscribed hooks exit immediately after
 /// writing to the socket without waiting for the server.
@@ -200,16 +196,18 @@ pub fn blocking_marker_path(state: &Path, claude_pid: u32) -> PathBuf {
     socket_path(state, claude_pid).with_extension("blocking")
 }
 
-fn sync_blocking_marker(path: &Path, subs: &HookSubscriptions) {
+fn sync_blocking_marker(path: &Path, subs: &HookSubscriptions) -> Result<()> {
     let blocking: Vec<&HookSub> = subs
         .list()
         .iter()
         .filter(|s| s.blocking && is_interceptable_hook(&s.event))
         .collect();
-    if blocking.is_empty() {
-        let _ = std::fs::remove_file(path);
-    } else if let Ok(bytes) = serde_json::to_vec(&blocking) {
-        let _ = write_private(path, &bytes);
+    if !blocking.is_empty() {
+        return write_private(path, &serde_json::to_vec(&blocking)?);
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
     }
 }
 
@@ -695,16 +693,6 @@ fn connect_hook_socket(sock: &Path) -> Option<UnixStream> {
 /// the private blocking-subscription marker matches `(event, input)`. Unsubscribed hooks return
 /// immediately after writing without waiting for the server.
 fn forward(sock: &Path, event: &str, input: Value) -> Option<String> {
-    let read_timeout = (event != "PermissionRequest").then_some(BLOCKING_HOOK_READ_TIMEOUT);
-    forward_with_timeout(sock, event, input, read_timeout)
-}
-
-fn forward_with_timeout(
-    sock: &Path,
-    event: &str,
-    input: Value,
-    read_timeout: Option<Duration>,
-) -> Option<String> {
     // Only a socket in this user's private directory speaks for ccrpc.
     if !dir_is_private(sock.parent()?) {
         return None;
@@ -718,9 +706,6 @@ fn forward_with_timeout(
             && blocking_marker_matches(&sock.with_extension("blocking"), event, &input));
     if !wait {
         return None;
-    }
-    if let Some(t) = read_timeout {
-        let _ = s.set_read_timeout(Some(t));
     }
     let mut reply = String::new();
     let n = BufReader::new(s).read_line(&mut reply).ok()?;
@@ -996,7 +981,7 @@ impl HookServer {
         let _ = std::fs::remove_file(&path);
         let marker_path = path.with_extension("blocking");
         if let Ok(guard) = subs.read() {
-            sync_blocking_marker(&marker_path, &guard);
+            sync_blocking_marker(&marker_path, &guard)?;
         }
         prune_checkins(state);
         let listener =
@@ -1056,8 +1041,8 @@ impl HookServer {
     }
 
     /// Updates the private blocking-subscription marker file after subscriptions change.
-    pub fn sync_subscriptions(&self, subs: &HookSubscriptions) {
-        sync_blocking_marker(&self.path.with_extension("blocking"), subs);
+    pub fn sync_subscriptions(&self, subs: &HookSubscriptions) -> Result<()> {
+        sync_blocking_marker(&self.path.with_extension("blocking"), subs)
     }
 
     /// Stops listening but keeps the lock: no other ccrpc can take this claude meanwhile.
@@ -1540,7 +1525,7 @@ mod tests {
             },
         ]);
         *subs.write().unwrap() = new_subs.clone();
-        server.sync_subscriptions(&new_subs);
+        server.sync_subscriptions(&new_subs).unwrap();
 
         // Observe-only Stop: immediate EOF on client, reply: None on server.
         assert_eq!(
@@ -1670,42 +1655,28 @@ mod tests {
     }
 
     #[test]
-    fn subscribed_blocking_hook_respects_bounded_read_timeout_when_server_stalls() {
+    fn a_marker_that_cannot_be_written_or_removed_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let sock_dir = dir.path().join("s");
-        private_dir(&sock_dir).unwrap();
-        let sock = socket_path(dir.path(), 8889);
-        let listener = UnixListener::bind(&sock).unwrap();
-
-        let subs = HookSubscriptions::new(vec![HookSub {
+        let server = HookServer::bind(dir.path(), 8889, Wake::new()).unwrap();
+        let stop = HookSubscriptions::new(vec![HookSub {
             event: "Stop".into(),
             blocking: true,
             matcher: None,
         }]);
-        sync_blocking_marker(&sock.with_extension("blocking"), &subs);
-
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-        let srv = std::thread::spawn(move || {
-            let _held = listener.accept().ok();
-            let _ = done_rx.recv_timeout(Duration::from_secs(5));
-        });
-
-        let start = std::time::Instant::now();
-        assert_eq!(
-            forward_with_timeout(
-                &sock,
-                "Stop",
-                json!({"hook_event_name": "Stop", "prompt_id": "p1"}),
-                Some(Duration::from_millis(120)),
-            ),
-            None
-        );
-        assert!(
-            start.elapsed() < Duration::from_secs(1),
-            "blocking hook did not respect bounded read timeout: {:?}",
-            start.elapsed()
-        );
-        let _ = done_tx.send(());
-        srv.join().unwrap();
+        let none = HookSubscriptions::default();
+        let sock_dir = socket_path(dir.path(), 8889).parent().unwrap().to_owned();
+        let mode = |m| {
+            std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        // Nothing to remove is fine.
+        server.sync_subscriptions(&none).unwrap();
+        mode(0o500);
+        assert!(server.sync_subscriptions(&stop).is_err());
+        mode(0o700);
+        server.sync_subscriptions(&stop).unwrap();
+        mode(0o500);
+        assert!(server.sync_subscriptions(&none).is_err());
+        mode(0o700);
     }
 }

@@ -1041,8 +1041,8 @@ impl Engine {
     }
 
     /// `new -- "prompt"`: claude takes the prompt as it starts, often before its hook finds ccrpc's
-    /// socket. Found working before it was ever idle, it is on that prompt: its turn opens here, so
-    /// that the limits hold for it.
+    /// socket. Found working before it was idle for [`LAUNCH_IDLE`], it is on that prompt: its turn
+    /// opens here, so that the limits hold for it.
     pub(super) fn see_launch_prompt(&mut self) {
         if !self.launch_prompt_due || self.has_pending_blocking_hook("UserPromptSubmit") {
             return;
@@ -1060,7 +1060,9 @@ impl Engine {
             self.launch_turn = true;
             let out = self.turns.launched();
             self.apply_turns(out);
-        } else if self.state != State::Idle {
+        } else if self.state != State::Idle
+            || self.idle_at.is_some_and(|t| t.elapsed() < LAUNCH_IDLE)
+        {
             return;
         }
         self.launch_prompt_due = false;

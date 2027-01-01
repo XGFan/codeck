@@ -4712,22 +4712,29 @@ fn mock_model_subagent_stop_hook_defers_task_completion() {
         json!({"type": "answer_permission", "request_id": pr["request_id"], "decision": "allow"}),
     );
 
-    let h1 = rpc.until("blocking SubagentStop #1", Duration::from_secs(60), |v| {
-        v["type"] == "hook_event" && v["event"] == "SubagentStop" && v["blocking"] == true
-    });
-    let rid1 = h1["request_id"].as_str().unwrap().to_string();
-    let agent_id = h1["input"]["agent_id"].as_str().map(str::to_string);
+    // claude runs agents of its own too: their SubagentStop goes on.
+    let agent_id = pr["agent_id"].clone();
+    let mut others = 0;
+    let mut its_stop = |rpc: &mut Rpc| loop {
+        let h = rpc.until("blocking SubagentStop", Duration::from_secs(60), |v| {
+            v["type"] == "hook_event" && v["event"] == "SubagentStop" && v["blocking"] == true
+        });
+        if h["input"]["agent_id"] == agent_id {
+            return h["request_id"].as_str().unwrap().to_string();
+        }
+        others += 1;
+        rpc.send(
+            json!({"id": format!("other{others}"), "type": "answer_hook",
+            "request_id": h["request_id"], "decision": "allow"}),
+        );
+    };
+    let rid1 = its_stop(&mut rpc);
 
     let find_subagent = |tasks: &Value| -> Option<Value> {
         tasks["tasks"]
             .as_array()?
             .iter()
-            .find(|t| {
-                t["kind"] == "subagent"
-                    && agent_id
-                        .as_deref()
-                        .is_none_or(|id| t["id"].as_str() == Some(id))
-            })
+            .find(|t| t["kind"] == "agent" && t["id"] == agent_id)
             .cloned()
     };
 
@@ -4745,15 +4752,10 @@ fn mock_model_subagent_stop_hook_defers_task_completion() {
         find_subagent(&tasks2).unwrap_or_else(|| panic!("subagent missing after block: {tasks2}"));
     assert_eq!(sub2["status"], "running", "{sub2}");
 
-    let h2 = rpc.until("blocking SubagentStop #2", Duration::from_secs(60), |v| {
-        v["type"] == "hook_event"
-            && v["event"] == "SubagentStop"
-            && v["blocking"] == true
-            && v["request_id"] != rid1
-    });
+    let rid2 = its_stop(&mut rpc);
     rpc.call(
         "ah2",
-        json!({"type": "answer_hook", "request_id": h2["request_id"], "decision": "allow"}),
+        json!({"type": "answer_hook", "request_id": rid2, "decision": "allow"}),
     );
     rpc.until("subagent completed", Duration::from_secs(30), |v| {
         v["type"] == "tasks" && find_subagent(v).is_some_and(|t| t["status"] == "completed")

@@ -541,7 +541,8 @@ impl Engine {
 
     /// After a blocking `UserPromptSubmit` hook blocks a prompt, Claude Code puts the rejected
     /// text back into the input box and returns to idle. Wait for the box to settle and clear
-    /// that restored draft so subsequent commands do not concatenate onto it.
+    /// that restored draft so subsequent commands do not concatenate onto it. Added to a draft
+    /// typed by hand, both stay.
     fn clear_blocked_prompt(&mut self) {
         let mut idle_since: Option<Instant> = None;
         self.wait_screen(Duration::from_secs(2), |e, s| {
@@ -560,11 +561,12 @@ impl Engine {
             }
             None
         });
-        if self
-            .screen()
-            .ok()
-            .and_then(|s| recognize::input_text(&s))
-            .is_some_and(|t| !t.is_empty())
+        if !self.blocked_over_draft
+            && self
+                .screen()
+                .ok()
+                .and_then(|s| recognize::input_text(&s))
+                .is_some_and(|t| !t.is_empty())
         {
             let _ = self.clear_input();
         }
@@ -1475,6 +1477,43 @@ mod tests {
             engine,
             inputs,
         }
+    }
+
+    #[test]
+    fn a_blocked_prompt_put_back_is_cleared_but_not_a_draft_typed_by_hand() {
+        let block = |h: &mut FakeHolder| {
+            let (reply, _claude) = std::os::unix::net::UnixStream::pair().unwrap();
+            h.engine
+                .pending_hooks
+                .push(crate::session::hooks::PendingHook {
+                    id: "hook:1".into(),
+                    event: "UserPromptSubmit".into(),
+                    input: json!({"prompt": "hello"}),
+                    reply,
+                    busy: false,
+                });
+            let no = rpc::HookDecision::Block;
+            h.engine
+                .answer_hook("hook:1", no, Some("no"), None, None, None, None, None)
+                .unwrap();
+        };
+        // Typed while the hook was held: still there, no key pressed.
+        let mut h = fake_holder(box_screen("my draft"), false);
+        block(&mut h);
+        h.engine.clear_blocked_prompt();
+        assert!(h.inputs.lock().unwrap().is_empty());
+        h.engine.conn.detach();
+
+        // The box was empty: what it shows afterwards is the blocked prompt.
+        let mut h = fake_holder(box_screen(""), true);
+        block(&mut h);
+        h.engine.paste("hello").unwrap();
+        h.engine.wait_screen(Duration::from_secs(2), |_, s| {
+            recognize::input_text(s).filter(|t| t == "hello")
+        });
+        h.engine.clear_blocked_prompt();
+        assert_eq!(h.inputs.lock().unwrap().last().unwrap(), key::CTRL_U);
+        h.engine.conn.detach();
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::os::unix::net::UnixStream;
 use serde_json::{Map, Value, json};
 
 use crate::hook::{self, HookSub, HookSubscriptions};
+use crate::recognize;
 use crate::rpc::HookDecision;
 
 use super::{CmdErr, CmdResult, Engine, err};
@@ -165,10 +166,13 @@ impl Engine {
         if let Some(list) = events {
             let next = HookSubscriptions::new(list.to_vec());
             if let Ok(mut guard) = self.hook_subs.write() {
-                *guard = next.clone();
-            }
-            if let Some(h) = &self.hooks {
-                h.sync_subscriptions(&next);
+                // The marker makes hooks wait: without it a blocking one would just go on.
+                if let Some(h) = &self.hooks
+                    && let Err(e) = h.sync_subscriptions(&next)
+                {
+                    return err("io", format!("订阅没有生效：{e:#}"));
+                }
+                *guard = next;
             }
             // Any pending blocking hooks whose event is no longer subscribed as blocking are
             // released immediately so Claude Code does not hang waiting for them.
@@ -244,6 +248,15 @@ impl Engine {
             stop_reason,
             system_message,
         )?;
+        let prompt_blocked = decision == HookDecision::Block || cont == Some(false);
+        // Looked at before the reply: on it Claude Code puts the prompt back in the box.
+        let over_draft = prompt_blocked
+            && event == "UserPromptSubmit"
+            && self
+                .screen()
+                .ok()
+                .and_then(|s| recognize::input_text(&s))
+                .is_some_and(|t| !t.is_empty());
         let pending = self.pending_hooks.remove(idx);
         let send_res = hook::send_reply(pending.reply, output);
         self.reported.answered(request_id);
@@ -256,7 +269,6 @@ impl Engine {
             );
         }
 
-        let prompt_blocked = decision == HookDecision::Block || cont == Some(false);
         let stop_blocked = stop_hook_keeps_turn_alive(decision, cont);
         match pending.event.as_str() {
             "PreToolUse" => {
@@ -277,6 +289,7 @@ impl Engine {
             "UserPromptSubmit" => {
                 if prompt_blocked {
                     self.blocked_prompt_seq += 1;
+                    self.blocked_over_draft = over_draft;
                     self.turns.drop_provisional();
                 } else {
                     self.apply_user_prompt_submit(&pending.input, pending.busy);
