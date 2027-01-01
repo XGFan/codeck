@@ -226,7 +226,7 @@ pub struct Engine {
     /// Opt-in MCP custom tool bridge (only present when launched with `--mcp-bridge` / `--tool`).
     mcp_bridge: Option<crate::mcp::McpBridgeServer>,
     /// In-flight custom tool calls awaiting `answer_tool_call`.
-    pending_tool_calls: Vec<mcp::PendingToolCall>,
+    pending_tool_calls: mcp::PendingToolCalls,
     /// Monotonic counter incremented when a blocking `UserPromptSubmit` hook blocks a prompt.
     blocked_prompt_seq: u64,
     /// Something typed by hand was in the input box as that prompt was blocked: Claude Code adds the
@@ -525,7 +525,7 @@ impl Engine {
             pending_hooks: Vec::new(),
             pending_hook_seq: 0,
             mcp_bridge: None,
-            pending_tool_calls: Vec::new(),
+            pending_tool_calls: mcp::PendingToolCalls::default(),
             blocked_prompt_seq: 0,
             blocked_over_draft: false,
             pre_tools: VecDeque::new(),

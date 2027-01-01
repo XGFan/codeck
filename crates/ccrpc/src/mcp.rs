@@ -38,6 +38,10 @@ pub const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 /// Bounded safety timeout for an in-flight `tools/call` waiting on `answer_tool_call`.
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// Bounded wait for the initial `ToolsSync` from Engine before serving `tools/list` or
+/// `tools/call`.
+const INITIAL_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Maximum size of a single wire line over the bridge Unix socket (16 MiB).
 const MAX_LINE_BYTES: usize = 16 << 20;
 
@@ -632,6 +636,8 @@ struct InFlightCall {
 struct BridgeState {
     tools: Vec<ToolDef>,
     initialized: bool,
+    initial_synced: bool,
+    disconnected: bool,
     in_flight: HashMap<String, InFlightCall>,
     next_seq: u64,
 }
@@ -650,12 +656,17 @@ where
 {
     let socket_write = socket.try_clone().context("克隆 MCP bridge socket 失败")?;
 
-    let state = Arc::new(Mutex::new(BridgeState {
-        tools: Vec::new(),
-        initialized: false,
-        in_flight: HashMap::new(),
-        next_seq: 0,
-    }));
+    let state = Arc::new((
+        Mutex::new(BridgeState {
+            tools: Vec::new(),
+            initialized: false,
+            initial_synced: false,
+            disconnected: false,
+            in_flight: HashMap::new(),
+            next_seq: 0,
+        }),
+        Condvar::new(),
+    ));
     let shutdown = Arc::new((Mutex::new(false), Condvar::new()));
 
     // Dedicated stdout writer thread.
@@ -710,7 +721,7 @@ where
             drop(guard);
 
             let now = Instant::now();
-            let expired: Vec<(String, Value)> = if let Ok(mut st) = wd_state.lock() {
+            let expired: Vec<(String, Value)> = if let Ok(mut st) = wd_state.0.lock() {
                 let ids: Vec<String> = st
                     .in_flight
                     .iter()
@@ -755,8 +766,13 @@ where
             };
             match msg {
                 BridgeFromEngine::ToolsSync { tools, notify } => {
-                    let should_notify = if let Ok(mut st) = sr_state.lock() {
+                    let (lock, cvar) = &*sr_state;
+                    let should_notify = if let Ok(mut st) = lock.lock() {
                         st.tools = tools;
+                        if !st.initial_synced {
+                            st.initial_synced = true;
+                            cvar.notify_all();
+                        }
                         notify && st.initialized
                     } else {
                         false
@@ -777,6 +793,7 @@ where
                     is_error,
                 } => {
                     let rpc_id = sr_state
+                        .0
                         .lock()
                         .ok()
                         .and_then(|mut st| st.in_flight.remove(&call_id))
@@ -797,11 +814,18 @@ where
                 }
             }
         }
-        // Engine disconnected: fail all remaining in-flight tool calls cleanly.
-        let orphaned: Vec<Value> = sr_state
+        // Engine disconnected: mark disconnected, wake any initial-sync waiters, and fail all
+        // remaining in-flight tool calls cleanly.
+        let (lock, cvar) = &*sr_state;
+        let orphaned: Vec<Value> = lock
             .lock()
             .ok()
-            .map(|mut st| st.in_flight.drain().map(|(_, c)| c.rpc_id).collect())
+            .map(|mut st| {
+                st.disconnected = true;
+                st.initial_synced = true;
+                cvar.notify_all();
+                st.in_flight.drain().map(|(_, c)| c.rpc_id).collect()
+            })
             .unwrap_or_default();
         for rpc_id in orphaned {
             let _ = sr_out.send(jsonrpc_error(rpc_id, -32000, "ccrpc disconnected"));
@@ -834,6 +858,7 @@ where
 
     // Stdin closed: cancel any still-in-flight tool calls on the Engine side and shut down.
     let remaining: Vec<String> = state
+        .0
         .lock()
         .ok()
         .map(|mut st| st.in_flight.drain().map(|(k, _)| k).collect())
@@ -854,9 +879,31 @@ where
     Ok(())
 }
 
+fn wait_for_initial_sync(state: &(Mutex<BridgeState>, Condvar), timeout: Duration) {
+    let (lock, cvar) = state;
+    let Ok(mut st) = lock.lock() else { return };
+    if st.initial_synced || st.disconnected {
+        return;
+    }
+    let deadline = Instant::now() + timeout;
+    while !st.initial_synced && !st.disconnected {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let Ok((guard, res)) = cvar.wait_timeout(st, remaining) else {
+            return;
+        };
+        st = guard;
+        if res.timed_out() {
+            break;
+        }
+    }
+}
+
 fn handle_mcp_message(
     msg: &Value,
-    state: &Arc<Mutex<BridgeState>>,
+    state: &Arc<(Mutex<BridgeState>, Condvar)>,
     out_tx: &Sender<String>,
     sock_tx: &Sender<BridgeToEngine>,
     call_timeout: Duration,
@@ -882,7 +929,7 @@ fn handle_mcp_message(
                 .and_then(Value::as_str)
                 .filter(|v| !v.is_empty())
                 .unwrap_or(DEFAULT_MCP_PROTOCOL_VERSION);
-            if let Ok(mut st) = state.lock() {
+            if let Ok(mut st) = state.0.lock() {
                 st.initialized = true;
             }
             if let Some(id) = id {
@@ -908,7 +955,7 @@ fn handle_mcp_message(
             }
         }
         "notifications/initialized" => {
-            if let Ok(mut st) = state.lock() {
+            if let Ok(mut st) = state.0.lock() {
                 st.initialized = true;
             }
         }
@@ -925,7 +972,9 @@ fn handle_mcp_message(
             }
         }
         "tools/list" => {
+            wait_for_initial_sync(state, INITIAL_SYNC_TIMEOUT);
             let tools: Vec<Value> = state
+                .0
                 .lock()
                 .map(|st| st.tools.iter().map(ToolDef::to_mcp_json).collect())
                 .unwrap_or_default();
@@ -953,11 +1002,17 @@ fn handle_mcp_message(
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Map::new()));
 
+            wait_for_initial_sync(state, INITIAL_SYNC_TIMEOUT);
+
             let call_id = {
-                let Ok(mut st) = state.lock() else {
+                let Ok(mut st) = state.0.lock() else {
                     let _ = out_tx.send(jsonrpc_error(id, -32603, "Internal lock error"));
                     return;
                 };
+                if st.disconnected {
+                    let _ = out_tx.send(jsonrpc_error(id, -32000, "ccrpc disconnected"));
+                    return;
+                }
                 if !st.tools.iter().any(|t| t.name == name) {
                     let _ =
                         out_tx.send(jsonrpc_error(id, -32602, &format!("Unknown tool: {name}")));
@@ -983,7 +1038,7 @@ fn handle_mcp_message(
                 })
                 .is_err()
             {
-                if let Ok(mut st) = state.lock() {
+                if let Ok(mut st) = state.0.lock() {
                     st.in_flight.remove(&call_id);
                 }
                 let _ = out_tx.send(jsonrpc_error(id, -32000, "ccrpc disconnected"));
@@ -997,7 +1052,7 @@ fn handle_mcp_message(
                 .get("reason")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            let cancelled = if let Ok(mut st) = state.lock() {
+            let cancelled = if let Ok(mut st) = state.0.lock() {
                 let key = st
                     .in_flight
                     .iter()
@@ -1477,6 +1532,133 @@ mod tests {
         );
         assert!(!sock_path.exists());
         assert!(!cfg_path.exists());
+
+        let _ = stdin_w.shutdown(std::net::Shutdown::Both);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn tools_list_waits_for_delayed_initial_tools_sync() {
+        let (mut engine_sock, bridge_sock) = UnixStream::pair().unwrap();
+        let (stdin_r, mut stdin_w) = UnixStream::pair().unwrap();
+        let (stdout_r, stdout_w) = UnixStream::pair().unwrap();
+        stdout_r
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let handle = std::thread::spawn(move || {
+            serve_stdio(stdin_r, stdout_w, bridge_sock, Duration::from_secs(5))
+        });
+
+        let mut out = BufReader::new(stdout_r);
+        let send = |w: &mut UnixStream, v: Value| {
+            let mut s = v.to_string();
+            s.push('\n');
+            w.write_all(s.as_bytes()).unwrap();
+            w.flush().unwrap();
+        };
+
+        // Send initialize + tools/list BEFORE Engine has sent initial ToolsSync.
+        send(
+            &mut stdin_w,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        );
+        send(
+            &mut stdin_w,
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        );
+
+        // `initialize` responds immediately without blocking on ToolsSync.
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        let init_resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(init_resp["id"], 1);
+
+        // Deliver initial ToolsSync slightly after tools/list arrived on stdin.
+        std::thread::sleep(Duration::from_millis(50));
+        let mut sync_bytes = serde_json::to_vec(&BridgeFromEngine::ToolsSync {
+            tools: vec![sample_tool("delayed_tool")],
+            notify: false,
+        })
+        .unwrap();
+        sync_bytes.push(b'\n');
+        engine_sock.write_all(&sync_bytes).unwrap();
+        engine_sock.flush().unwrap();
+
+        line.clear();
+        out.read_line(&mut line).unwrap();
+        let list_resp: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(list_resp["id"], 2);
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "delayed_tool");
+
+        let _ = stdin_w.shutdown(std::net::Shutdown::Both);
+        drop(engine_sock);
+        handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn tools_call_after_engine_disconnect_fails_immediately() {
+        let dir = tempfile::tempdir().unwrap();
+        let server =
+            McpBridgeServer::start(dir.path(), Path::new("/x/ccrpc"), vec![sample_tool("t")])
+                .unwrap();
+        let (stdin_r, mut stdin_w) = UnixStream::pair().unwrap();
+        let (stdout_r, stdout_w) = UnixStream::pair().unwrap();
+        stdout_r
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let client_sock = UnixStream::connect(server.socket_path()).unwrap();
+        // Long call timeout so a hang would hit the 2s stdout read timeout.
+        let handle = std::thread::spawn(move || {
+            serve_stdio(stdin_r, stdout_w, client_sock, Duration::from_secs(600))
+        });
+
+        let mut out = BufReader::new(stdout_r);
+        let send = |w: &mut UnixStream, v: Value| {
+            let mut s = v.to_string();
+            s.push('\n');
+            w.write_all(s.as_bytes()).unwrap();
+            w.flush().unwrap();
+        };
+
+        send(
+            &mut stdin_w,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        );
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+
+        // Confirm initial tool sync completed before disconnect.
+        send(
+            &mut stdin_w,
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        );
+        line.clear();
+        out.read_line(&mut line).unwrap();
+        let list: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(list["result"]["tools"][0]["name"], "t");
+
+        // Engine disconnects before any tools/call arrives.
+        drop(server);
+        std::thread::sleep(Duration::from_millis(50));
+
+        // New tools/call arriving after disconnect must fail immediately (not wait 600s).
+        send(
+            &mut stdin_w,
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "t", "arguments": {}}}),
+        );
+        line.clear();
+        out.read_line(&mut line).unwrap();
+        let err: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(err["id"], 3);
+        assert_eq!(err["error"]["code"], -32000);
+        assert!(
+            err["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("disconnected")
+        );
 
         let _ = stdin_w.shutdown(std::net::Shutdown::Both);
         handle.join().unwrap().unwrap();

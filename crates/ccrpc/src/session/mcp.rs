@@ -9,10 +9,86 @@ use super::{CmdResult, Engine, err};
 
 /// An in-flight MCP `tools/call` waiting for `answer_tool_call` (or cancellation).
 pub(super) struct PendingToolCall {
+    /// Engine-assigned unique request ID (`mcp:{seq}`), exposed in `tool_call_request` /
+    /// `tool_call_cancelled` / `answer_tool_call` and tracked in `Reported`.
     pub(super) id: String,
+    /// Bridge-local call ID sent over the Unix socket for `client_id`.
+    pub(super) bridge_call_id: String,
     pub(super) client_id: u64,
     pub(super) tool_name: String,
     pub(super) arguments: Value,
+}
+
+/// Engine-side table of in-flight custom tool calls with monotonic, collision-free `request_id`s
+/// across multiple connected `mcp-bridge` clients.
+#[derive(Default)]
+pub(super) struct PendingToolCalls {
+    next_seq: u64,
+    calls: Vec<PendingToolCall>,
+}
+
+impl PendingToolCalls {
+    pub(super) fn push(
+        &mut self,
+        client_id: u64,
+        bridge_call_id: String,
+        tool_name: String,
+        arguments: Value,
+    ) -> &PendingToolCall {
+        self.next_seq += 1;
+        let id = format!("mcp:{}", self.next_seq);
+        self.calls.push(PendingToolCall {
+            id,
+            bridge_call_id,
+            client_id,
+            tool_name,
+            arguments,
+        });
+        self.calls.last().expect("just pushed")
+    }
+
+    pub(super) fn remove_by_bridge_id(
+        &mut self,
+        client_id: u64,
+        bridge_call_id: &str,
+    ) -> Option<PendingToolCall> {
+        self.calls
+            .iter()
+            .position(|c| c.client_id == client_id && c.bridge_call_id == bridge_call_id)
+            .map(|i| self.calls.remove(i))
+    }
+
+    pub(super) fn remove_by_client(&mut self, client_id: u64) -> Vec<PendingToolCall> {
+        let mut dropped = Vec::new();
+        let mut i = 0;
+        while i < self.calls.len() {
+            if self.calls[i].client_id == client_id {
+                dropped.push(self.calls.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        dropped
+    }
+
+    pub(super) fn remove_by_request_id(&mut self, request_id: &str) -> Option<PendingToolCall> {
+        self.calls
+            .iter()
+            .position(|c| c.id == request_id)
+            .map(|i| self.calls.remove(i))
+    }
+
+    pub(super) fn take_all(&mut self) -> Vec<PendingToolCall> {
+        std::mem::take(&mut self.calls)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
+
+    pub(super) fn iter(&self) -> std::slice::Iter<'_, PendingToolCall> {
+        self.calls.iter()
+    }
 }
 
 impl Engine {
@@ -40,18 +116,19 @@ impl Engine {
                     name,
                     arguments,
                 } => {
-                    crate::clog!("mcp tool_call {call_id} {name}");
+                    let request_id = self
+                        .pending_tool_calls
+                        .push(client_id, call_id.clone(), name.clone(), arguments.clone())
+                        .id
+                        .clone();
+                    crate::clog!(
+                        "mcp tool_call {request_id} (client={client_id} call={call_id}) {name}"
+                    );
                     let ev = json!({
                         "type": "tool_call_request",
-                        "request_id": call_id,
+                        "request_id": request_id,
                         "tool_name": name,
                         "arguments": arguments,
-                    });
-                    self.pending_tool_calls.push(PendingToolCall {
-                        id: call_id,
-                        client_id,
-                        tool_name: name,
-                        arguments,
                     });
                     self.emit_request(ev);
                 }
@@ -60,31 +137,23 @@ impl Engine {
                     call_id,
                     reason,
                 } => {
-                    let removed = self
+                    if let Some(call) = self
                         .pending_tool_calls
-                        .iter()
-                        .position(|c| c.id == call_id && c.client_id == client_id)
-                        .map(|i| self.pending_tool_calls.remove(i));
-                    if removed.is_some() {
-                        crate::clog!("mcp tool_cancel {call_id} reason={reason:?}");
+                        .remove_by_bridge_id(client_id, &call_id)
+                    {
+                        crate::clog!(
+                            "mcp tool_cancel {} (client={client_id} call={call_id}) reason={reason:?}",
+                            call.id
+                        );
                         self.emit(json!({
                             "type": "tool_call_cancelled",
-                            "request_id": call_id,
+                            "request_id": call.id,
                             "reason": reason,
                         }));
                     }
                 }
                 BridgeEvent::ClientDisconnected { client_id } => {
-                    let mut dropped = Vec::new();
-                    let mut i = 0;
-                    while i < self.pending_tool_calls.len() {
-                        if self.pending_tool_calls[i].client_id == client_id {
-                            dropped.push(self.pending_tool_calls.remove(i));
-                        } else {
-                            i += 1;
-                        }
-                    }
-                    for call in dropped {
+                    for call in self.pending_tool_calls.remove_by_client(client_id) {
                         crate::clog!(
                             "mcp client {client_id} disconnected with pending call {} ({})",
                             call.id,
@@ -151,20 +220,20 @@ impl Engine {
         content: &[Value],
         is_error: bool,
     ) -> CmdResult {
-        let Some(idx) = self
-            .pending_tool_calls
-            .iter()
-            .position(|c| c.id == request_id)
-        else {
+        let Some(call) = self.pending_tool_calls.remove_by_request_id(request_id) else {
             return err(
                 "unknown_request",
                 format!("没有挂起的自定义工具调用 {request_id}"),
             );
         };
-        let call = self.pending_tool_calls.remove(idx);
         self.reported.answered(request_id);
         let sent = self.mcp_bridge.as_ref().is_some_and(|b| {
-            b.send_result(call.client_id, call.id.clone(), content.to_vec(), is_error)
+            b.send_result(
+                call.client_id,
+                call.bridge_call_id.clone(),
+                content.to_vec(),
+                is_error,
+            )
         });
         if !sent {
             return err(
@@ -179,7 +248,7 @@ impl Engine {
     /// Fails and clears all pending custom tool calls on session switch or teardown so Claude Code
     /// does not wait until timeout.
     pub(super) fn clear_pending_tool_calls(&mut self) {
-        let pending = std::mem::take(&mut self.pending_tool_calls);
+        let pending = self.pending_tool_calls.take_all();
         if pending.is_empty() {
             return;
         }
@@ -187,7 +256,12 @@ impl Engine {
             .unwrap_or_else(|_| Value::String("session ended".into()));
         if let Some(bridge) = &self.mcp_bridge {
             for call in pending {
-                let _ = bridge.send_result(call.client_id, call.id, vec![msg.clone()], true);
+                let _ = bridge.send_result(
+                    call.client_id,
+                    call.bridge_call_id,
+                    vec![msg.clone()],
+                    true,
+                );
             }
         }
     }
@@ -199,4 +273,75 @@ fn tools_response(enabled: bool, tools: &[ToolDef]) -> Value {
         "enabled": enabled,
         "tools": entries,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+    use crate::session::reported::{Facts, Reported};
+
+    #[test]
+    fn multi_client_same_bridge_call_id_gets_distinct_request_ids() {
+        let mut pending = PendingToolCalls::default();
+        let mut reported = Reported::default();
+
+        // Two bridge clients both emit bridge-local call_id "mcp:1".
+        let req1 = pending
+            .push(1, "mcp:1".into(), "echo".into(), json!({"q": "from-1"}))
+            .id
+            .clone();
+        let req2 = pending
+            .push(2, "mcp:1".into(), "echo".into(), json!({"q": "from-2"}))
+            .id
+            .clone();
+        assert_eq!(req1, "mcp:1");
+        assert_eq!(req2, "mcp:2");
+
+        // Both coexist cleanly in Reported without colliding.
+        assert!(
+            reported
+                .upsert(json!({
+                    "type": "tool_call_request",
+                    "request_id": req1,
+                    "tool_name": "echo",
+                    "arguments": {"q": "from-1"}
+                }))
+                .is_empty()
+        );
+        assert!(
+            reported
+                .upsert(json!({
+                    "type": "tool_call_request",
+                    "request_id": req2,
+                    "tool_name": "echo",
+                    "arguments": {"q": "from-2"}
+                }))
+                .is_empty()
+        );
+        assert_eq!(reported.events().len(), 2);
+
+        // Cancelling client 2's "mcp:1" removes Engine request "mcp:2" and keeps client 1's call.
+        let cancelled = pending.remove_by_bridge_id(2, "mcp:1").unwrap();
+        assert_eq!(cancelled.id, "mcp:2");
+        assert_eq!(cancelled.client_id, 2);
+        assert_eq!(cancelled.bridge_call_id, "mcp:1");
+
+        let ends = reported.sync(
+            &Facts {
+                open_tool_calls: pending.iter().map(|c| c.id.clone()).collect(),
+                ..Facts::default()
+            },
+            Instant::now(),
+        );
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0]["request_id"], "mcp:2");
+
+        // Answering "mcp:1" routes back to client 1 with its bridge-local "mcp:1".
+        let answered = pending.remove_by_request_id("mcp:1").unwrap();
+        assert_eq!(answered.client_id, 1);
+        assert_eq!(answered.bridge_call_id, "mcp:1");
+        assert!(pending.is_empty());
+    }
 }
