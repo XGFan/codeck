@@ -213,6 +213,8 @@ pub struct Engine {
     state_dir: PathBuf,
     /// The Session's hook socket, bound once claude is found.
     hooks: Option<HookServer>,
+    /// Startup marker removed as soon as `hooks` binds (only set by `new --subscribe-hooks`).
+    pub(super) starting_marker: Option<hook::StartingMarker>,
     /// Shared hook subscriptions read by the HookServer accept thread.
     hook_subs: Arc<RwLock<hook::HookSubscriptions>>,
     /// Extra hook events (outside `plugin::EVENTS`) registered via a companion plugin at launch.
@@ -457,6 +459,22 @@ fn reads_only(c: &Command) -> bool {
     serves_in_wait(c) || matches!(c, Command::GetMessages { .. })
 }
 
+/// Whether a parsed input line is an `answer_hook` command (including malformed ones whose
+/// `type` is `"answer_hook"`, so their `bad_request` response is returned immediately instead of
+/// queuing behind commands waiting on the hook).
+fn is_answer_hook_line(parsed: &std::result::Result<Request, RpcError>) -> bool {
+    match parsed {
+        Ok(Request {
+            command: Command::AnswerHook { .. },
+            ..
+        }) => true,
+        Err(RpcError {
+            command: Some(cmd), ..
+        }) => cmd == "answer_hook",
+        _ => false,
+    }
+}
+
 impl Engine {
     /// Connects to `pane`'s Holder. The PTY keeps the size people's Clients set: shown in the
     /// caller's UI and on ToH at once, either side may type (ADR-0001).
@@ -470,6 +488,7 @@ impl Engine {
             roots,
             state_dir: hook::state_dir(),
             hooks: None,
+            starting_marker: None,
             hook_subs: Arc::new(RwLock::new(hook::HookSubscriptions::default())),
             extra_hook_events: HashSet::new(),
             pending_hooks: Vec::new(),
@@ -686,6 +705,7 @@ impl Engine {
                 Ok(h) => self.hooks = Some(h),
                 Err(e) => self.fatal = Some(format!("{e:#}")),
             }
+            self.starting_marker = None;
         }
     }
 
@@ -748,6 +768,7 @@ impl Engine {
         }
         let history = path.exists();
         let cwd = Some(c.cwd).filter(|d| !d.is_empty());
+        self.extra_hook_events.extend(c.extra_hooks);
         self.note_start_model(c.model.as_deref());
         self.switch_to(c.session_id, &path, history, HashSet::new(), cwd);
     }
@@ -1066,8 +1087,12 @@ impl Engine {
             self.on_tx(ev);
         }
         self.read_title();
-        while let Some(m) = self.hooks.as_ref().and_then(HookServer::try_recv) {
-            self.on_hook(m);
+        let defer_early_hooks =
+            self.quiet && self.hook_subs.read().is_ok_and(|g| !g.list().is_empty());
+        if !defer_early_hooks {
+            while let Some(m) = self.hooks.as_ref().and_then(HookServer::try_recv) {
+                self.on_hook(m);
+            }
         }
         // A held hook Claude Code killed (answered in the dialog, timed out): the request, if
         // still on screen, is answered with keys from now on.
@@ -2036,14 +2061,9 @@ impl Engine {
         };
         for line in fresh {
             let parsed = rpc::parse_line(&line);
-            // `answer_hook` must never deadlock behind deferred commands waiting on the hook.
-            let is_answer_hook = matches!(
-                parsed,
-                Ok(Request {
-                    command: Command::AnswerHook { .. },
-                    ..
-                })
-            );
+            // `answer_hook` (even when malformed) must never deadlock behind deferred commands
+            // waiting on the hook.
+            let is_answer_hook = is_answer_hook_line(&parsed);
             let now = is_answer_hook
                 || (self.deferred.is_empty() && !matches!(parsed, Ok(r) if !early(&r.command)));
             if now {
@@ -2407,5 +2427,32 @@ mod tests {
             ]
         );
         assert_eq!(view[1].images, Some(vec!["/tmp/a.png".to_owned()]));
+    }
+
+    #[test]
+    fn malformed_answer_hook_is_recognized_for_immediate_dispatch() {
+        let ok = rpc::parse_line(
+            r#"{"id":"1","type":"answer_hook","request_id":"hook:1","decision":"allow"}"#,
+        );
+        assert!(is_answer_hook_line(&ok));
+
+        // Misspelled decision: parse fails with bad_request, but command is still "answer_hook".
+        let bad_decision = rpc::parse_line(
+            r#"{"id":"2","type":"answer_hook","request_id":"hook:1","decision":"alow"}"#,
+        );
+        assert!(bad_decision.is_err());
+        assert!(is_answer_hook_line(&bad_decision));
+
+        // Missing request_id on answer_hook: also immediate.
+        let missing_id = rpc::parse_line(r#"{"id":"3","type":"answer_hook","decision":"allow"}"#);
+        assert!(missing_id.is_err());
+        assert!(is_answer_hook_line(&missing_id));
+
+        // Other malformed commands or valid non-answer_hook commands are NOT answer_hook.
+        let other_bad = rpc::parse_line(r#"{"id":"4","type":"prompt"}"#);
+        assert!(other_bad.is_err());
+        assert!(!is_answer_hook_line(&other_bad));
+        let steer = rpc::parse_line(r#"{"id":"5","type":"steer","text":"hi"}"#);
+        assert!(!is_answer_hook_line(&steer));
     }
 }

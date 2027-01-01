@@ -4466,6 +4466,337 @@ fn mock_model_extra_hook_event_and_blocked_prompt() {
     assert_eq!(e["input"]["reason"], "clear", "{e}");
 }
 
+/// Review item 1: `--subscribe-hooks` with a launch prompt receives the startup blocking
+/// `UserPromptSubmit` and `Stop` hooks instead of missing them during socket startup.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_launch_prompt_subscribe_hooks() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut cmd = ccrpc_cmd(&env);
+    cmd.args([
+        "new",
+        "--cwd",
+        env.work.to_str().unwrap(),
+        "--subscribe-hooks",
+        "UserPromptSubmit,Stop",
+        "--",
+        "hello",
+        "--plugin-dir",
+        env.plugin_dir.to_str().unwrap(),
+    ]);
+    let mut rpc = Rpc::spawn(cmd);
+    let ready = rpc.event("ready", Duration::from_secs(30));
+    rpc.shell_pid = shell_pid(&env, ready["holder_id"].as_str().unwrap());
+
+    let ups = rpc.until("startup UserPromptSubmit", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event" && v["event"] == "UserPromptSubmit" && v["blocking"] == true
+    });
+    assert!(
+        !rpc.seen.iter().any(|v| v["type"] == "turn_end"),
+        "premature turn_end before UserPromptSubmit: {:?}",
+        rpc.seen
+    );
+    rpc.call(
+        "a1",
+        json!({"type": "answer_hook", "request_id": ups["request_id"], "decision": "allow"}),
+    );
+
+    let stop = rpc.until("startup Stop", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event" && v["event"] == "Stop" && v["blocking"] == true
+    });
+    assert!(
+        !rpc.seen.iter().any(|v| v["type"] == "turn_end"),
+        "premature turn_end before Stop was allowed: {:?}",
+        rpc.seen
+    );
+    rpc.call(
+        "a2",
+        json!({"type": "answer_hook", "request_id": stop["request_id"], "decision": "allow"}),
+    );
+
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], false, "{t}");
+    until_idle(&mut rpc);
+    rpc.call("x1", json!({"type": "exit", "close_pane": true}));
+}
+
+/// Review item 2: `abort` while a blocking `Stop` hook is pending and a steer is queued must not
+/// let the killed `Stop` of turn A count as a third turn.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_abort_with_queued_steer_during_pending_stop() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.call(
+        "sub1",
+        json!({"type": "subscribe_hooks", "events": [{"event": "Stop", "blocking": true}]}),
+    );
+    rpc.forget();
+    rpc.call("p1", json!({"type": "prompt", "text": "hello"}));
+    let h1 = rpc.until("blocking Stop #1", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event" && v["event"] == "Stop" && v["blocking"] == true
+    });
+    let rid1 = h1["request_id"].as_str().unwrap().to_string();
+
+    rpc.call("s1", json!({"type": "steer", "text": "MOCK-STEERED next"}));
+    rpc.until("non-empty queue", Duration::from_secs(20), |v| {
+        v["type"] == "queue" && v["items"].as_array().is_some_and(|a| !a.is_empty())
+    });
+
+    rpc.call("ab1", json!({"type": "abort"}));
+    let t1 = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t1["aborted"], true, "{t1}");
+
+    let h2 = rpc.until("blocking Stop #2", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event"
+            && v["event"] == "Stop"
+            && v["blocking"] == true
+            && v["request_id"] != rid1
+    });
+    rpc.call(
+        "a2",
+        json!({"type": "answer_hook", "request_id": h2["request_id"], "decision": "allow"}),
+    );
+    let t2 = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t2["aborted"], false, "{t2}");
+    assert_eq!(t2["last_text"], "STEER-TURN", "{t2}");
+    rpc.event("settled", Duration::from_secs(30));
+
+    let extra_ends = rpc.seen.iter().filter(|v| v["type"] == "turn_end").count();
+    assert_eq!(
+        extra_ends, 0,
+        "unexpected extra turn_end events after turn A + turn B: {:?}",
+        rpc.seen
+    );
+}
+
+/// Review item 3: `send_now` is rejected with `unsupported` while a blocking `Stop` hook is
+/// pending, leaving the turn and queued steer intact.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_send_now_rejected_while_stop_hook_pending() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.call(
+        "sub1",
+        json!({"type": "subscribe_hooks", "events": [{"event": "Stop", "blocking": true}]}),
+    );
+    rpc.forget();
+    rpc.call("p1", json!({"type": "prompt", "text": "hello"}));
+    let h1 = rpc.until("blocking Stop #1", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event" && v["event"] == "Stop" && v["blocking"] == true
+    });
+    let rid1 = h1["request_id"].as_str().unwrap().to_string();
+
+    rpc.call("s1", json!({"type": "steer", "text": "MOCK-STEERED next"}));
+    rpc.until("non-empty queue", Duration::from_secs(20), |v| {
+        v["type"] == "queue" && v["items"].as_array().is_some_and(|a| !a.is_empty())
+    });
+
+    rpc.send(json!({"id": "n1", "type": "send_now"}));
+    let r = rpc.until("n1 response", Duration::from_secs(15), |v| v["id"] == "n1");
+    assert_eq!(r["error"]["code"], "unsupported", "{r}");
+    assert!(
+        !rpc.seen.iter().any(|v| v["type"] == "turn_end"),
+        "send_now must not prematurely end the turn while Stop is pending: {:?}",
+        rpc.seen
+    );
+
+    rpc.call(
+        "a1",
+        json!({"type": "answer_hook", "request_id": rid1, "decision": "allow"}),
+    );
+    let t1 = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t1["aborted"], false, "{t1}");
+
+    let h2 = rpc.until("blocking Stop #2", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event"
+            && v["event"] == "Stop"
+            && v["blocking"] == true
+            && v["request_id"] != rid1
+    });
+    rpc.call(
+        "a2",
+        json!({"type": "answer_hook", "request_id": h2["request_id"], "decision": "allow"}),
+    );
+    let t2 = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t2["aborted"], false, "{t2}");
+    assert_eq!(t2["last_text"], "STEER-TURN", "{t2}");
+}
+
+/// Review item 4: when `UserPromptSubmit` blocks a prompt, its restored draft in the input box is
+/// cleared before the next command executes so subsequent prompts are not concatenated with it.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_blocked_prompt_clears_draft_before_next_command() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.call(
+        "sub1",
+        json!({"type": "subscribe_hooks", "events": [{"event": "UserPromptSubmit", "blocking": true}]}),
+    );
+    rpc.forget();
+    rpc.send(json!({"id": "p1", "type": "prompt", "text": "hello"}));
+    let h1 = rpc.until(
+        "blocking UserPromptSubmit #1",
+        Duration::from_secs(30),
+        |v| v["type"] == "hook_event" && v["event"] == "UserPromptSubmit" && v["blocking"] == true,
+    );
+    let rid1 = h1["request_id"].as_str().unwrap().to_string();
+
+    // Queue follow-up commands while p1's UserPromptSubmit is still pending.
+    rpc.send(json!({"id": "s1", "type": "steer", "text": "next"}));
+    rpc.send(json!({"id": "p2", "type": "prompt", "text": "world"}));
+
+    rpc.call(
+        "a1",
+        json!({"type": "answer_hook", "request_id": rid1, "decision": "block", "reason": "nope"}),
+    );
+
+    let r1 = rpc.until("p1 response", Duration::from_secs(30), |v| v["id"] == "p1");
+    assert_eq!(r1["error"]["code"], "hook_blocked", "{r1}");
+    let rs1 = rpc.until("s1 response", Duration::from_secs(30), |v| v["id"] == "s1");
+    assert_eq!(rs1["error"]["code"], "not_busy", "{rs1}");
+
+    let h2 = rpc.until(
+        "blocking UserPromptSubmit #2",
+        Duration::from_secs(30),
+        |v| {
+            v["type"] == "hook_event"
+                && v["event"] == "UserPromptSubmit"
+                && v["blocking"] == true
+                && v["request_id"] != rid1
+        },
+    );
+    assert_eq!(h2["input"]["prompt"], "world", "{h2}");
+    rpc.call(
+        "a2",
+        json!({"type": "answer_hook", "request_id": h2["request_id"], "decision": "allow"}),
+    );
+    let r2 = rpc.until("p2 response", Duration::from_secs(30), |v| v["id"] == "p2");
+    assert_eq!(r2["success"], true, "{r2}");
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], false, "{t}");
+}
+
+/// Review item 6: a pending or blocked `SubagentStop` hook must not mark the subagent task as
+/// `completed` in `get_tasks` until `SubagentStop` is allowed.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_subagent_stop_hook_defers_task_completion() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.call(
+        "sub1",
+        json!({"type": "subscribe_hooks", "events": [{"event": "SubagentStop", "blocking": true}]}),
+    );
+    rpc.forget();
+    rpc.call("p1", json!({"type": "prompt", "text": "MOCK-SUBAGENT go"}));
+    let pr = rpc.until("subagent permission", Duration::from_secs(60), |v| {
+        v["type"] == "permission_request" && v["agent_id"].is_string()
+    });
+    rpc.call(
+        "ap1",
+        json!({"type": "answer_permission", "request_id": pr["request_id"], "decision": "allow"}),
+    );
+
+    let h1 = rpc.until("blocking SubagentStop #1", Duration::from_secs(60), |v| {
+        v["type"] == "hook_event" && v["event"] == "SubagentStop" && v["blocking"] == true
+    });
+    let rid1 = h1["request_id"].as_str().unwrap().to_string();
+    let agent_id = h1["input"]["agent_id"].as_str().map(str::to_string);
+
+    let find_subagent = |tasks: &Value| -> Option<Value> {
+        tasks["tasks"]
+            .as_array()?
+            .iter()
+            .find(|t| {
+                t["kind"] == "subagent"
+                    && agent_id
+                        .as_deref()
+                        .is_none_or(|id| t["id"].as_str() == Some(id))
+            })
+            .cloned()
+    };
+
+    let tasks1 = rpc.call("g1", json!({"type": "get_tasks"}));
+    let sub1 = find_subagent(&tasks1)
+        .unwrap_or_else(|| panic!("subagent missing from get_tasks: {tasks1}"));
+    assert_eq!(sub1["status"], "running", "{sub1}");
+
+    rpc.call(
+        "ah1",
+        json!({"type": "answer_hook", "request_id": rid1, "decision": "block", "reason": "check once more"}),
+    );
+    let tasks2 = rpc.call("g2", json!({"type": "get_tasks"}));
+    let sub2 =
+        find_subagent(&tasks2).unwrap_or_else(|| panic!("subagent missing after block: {tasks2}"));
+    assert_eq!(sub2["status"], "running", "{sub2}");
+
+    let h2 = rpc.until("blocking SubagentStop #2", Duration::from_secs(60), |v| {
+        v["type"] == "hook_event"
+            && v["event"] == "SubagentStop"
+            && v["blocking"] == true
+            && v["request_id"] != rid1
+    });
+    rpc.call(
+        "ah2",
+        json!({"type": "answer_hook", "request_id": h2["request_id"], "decision": "allow"}),
+    );
+    rpc.until("subagent completed", Duration::from_secs(30), |v| {
+        v["type"] == "tasks" && find_subagent(v).is_some_and(|t| t["status"] == "completed")
+    });
+}
+
+/// Review item 8: `abort` while a blocking `UserPromptSubmit` hook is pending returns the in-flight
+/// `prompt` response immediately instead of hanging for 30s and blocking exit.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_abort_during_pending_user_prompt_submit_returns_prompt() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.call(
+        "sub1",
+        json!({"type": "subscribe_hooks", "events": [{"event": "UserPromptSubmit", "blocking": true}]}),
+    );
+    rpc.forget();
+    rpc.send(json!({"id": "p1", "type": "prompt", "text": "hello"}));
+    rpc.until("blocking UserPromptSubmit", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event" && v["event"] == "UserPromptSubmit" && v["blocking"] == true
+    });
+
+    let started = Instant::now();
+    rpc.call("ab1", json!({"type": "abort"}));
+    let t = rpc.event("turn_end", Duration::from_secs(10));
+    assert_eq!(t["aborted"], true, "{t}");
+    let p1 = rpc.until("p1 response", Duration::from_secs(10), |v| v["id"] == "p1");
+    assert_eq!(p1["success"], true, "{p1}");
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "prompt hung too long after abort: {:?}",
+        started.elapsed()
+    );
+
+    // Closing stdin must let ccrpc exit promptly (not stuck waiting for prompt timeout).
+    rpc.stdin.take();
+    assert_eq!(rpc.wait_exit(Duration::from_secs(10)), Some(0));
+}
+
 /// Kills this test's `ccrpc hook` that waits for an answer.
 fn kill_held_hook(env: &Env) {
     let script = r#"for p in $(pgrep -f 'hook --protocol'); do

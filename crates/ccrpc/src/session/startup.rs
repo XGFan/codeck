@@ -238,6 +238,15 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     if let Some(d) = std::env::var_os("CCRPC_STATE_DIR").filter(|v| !v.is_empty()) {
         env.push(format!("CCRPC_STATE_DIR={}", PathBuf::from(d).display()));
     }
+    if !extra_registered.is_empty() {
+        env.push(format!("CCRPC_EXTRA_HOOKS={}", extra_registered.join(",")));
+    }
+    let starting_marker = if !opts.subscribe_hooks.is_empty() {
+        env.push(format!("CCRPC_WAIT_SOCKET={}", std::process::id()));
+        Some(hook::StartingMarker::create(&hook::state_dir())?)
+    } else {
+        None
+    };
     if !env.is_empty() {
         toh_args.push("env".into());
         toh_args.extend(env);
@@ -248,6 +257,7 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
     e.set_initial_limits(opts.max_turns, opts.max_budget_usd);
     e.set_initial_hooks(opts.subscribe_hooks, extra_registered);
+    e.starting_marker = starting_marker;
     e.made_pane = fork.is_none();
     e.launch_prompt_due = fork.is_none();
     e.fork = fork;

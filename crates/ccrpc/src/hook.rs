@@ -165,6 +165,60 @@ fn record_ask(state: &Path, claude_pid: u32, event: &str, input: &Value) {
     }
 }
 
+/// Marker file created by `ccrpc new --subscribe-hooks` before launching `claude` and removed as
+/// soon as `HookServer` binds (or `Engine` drops), so early hooks wait for the socket only during
+/// startup when subscriptions are configured.
+pub struct StartingMarker(PathBuf);
+
+impl StartingMarker {
+    pub fn create(state: &Path) -> Result<Self> {
+        let path = state
+            .join("s")
+            .join(format!("starting.{}", std::process::id()));
+        write_private(&path, b"1")?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for StartingMarker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// How long an early hook from `ccrpc new --subscribe-hooks` waits for `HookServer` to bind.
+const WAIT_SOCKET_MAX: Duration = Duration::from_secs(5);
+
+/// Marker file listing active blocking hook subscriptions for `claude_pid`.
+/// Absent when no blocking hooks are subscribed, so unsubscribed hooks exit immediately after
+/// writing to the socket without waiting for the server.
+pub fn blocking_marker_path(state: &Path, claude_pid: u32) -> PathBuf {
+    socket_path(state, claude_pid).with_extension("blocking")
+}
+
+fn sync_blocking_marker(path: &Path, subs: &HookSubscriptions) {
+    let blocking: Vec<&HookSub> = subs
+        .list()
+        .iter()
+        .filter(|s| s.blocking && is_interceptable_hook(&s.event))
+        .collect();
+    if blocking.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else if let Ok(bytes) = serde_json::to_vec(&blocking) {
+        let _ = write_private(path, &bytes);
+    }
+}
+
+fn blocking_marker_matches(marker: &Path, event: &str, input: &Value) -> bool {
+    let Ok(bytes) = std::fs::read(marker) else {
+        return false;
+    };
+    let Ok(subs) = serde_json::from_slice::<Vec<HookSub>>(&bytes) else {
+        return false;
+    };
+    subs.iter().any(|s| s.blocking && s.matches(event, input))
+}
+
 /// Another ccrpc listens on the Session's hook socket.
 pub fn socket_in_use(state: &Path, claude_pid: u32) -> bool {
     UnixStream::connect(socket_path(state, claude_pid)).is_ok()
@@ -186,6 +240,10 @@ pub struct CheckIn {
     /// The model the Session had then, when SessionStart said (Claude Code may leave it out).
     #[serde(default)]
     pub model: Option<String>,
+    /// Extra opt-in hook events registered via `--plugin-dir` when `ccrpc new --subscribe-hooks`
+    /// started this Claude Code process (preserved across `ccrpc attach` reconnects).
+    #[serde(default)]
+    pub extra_hooks: Vec<String>,
     /// Unix seconds.
     pub at: u64,
 }
@@ -326,6 +384,16 @@ pub fn run_hook(args: &[String]) {
             source: input["source"].as_str().unwrap_or_default().into(),
             cwd: input["cwd"].as_str().unwrap_or_default().into(),
             model: input["model"].as_str().map(str::to_string),
+            extra_hooks: std::env::var("CCRPC_EXTRA_HOOKS")
+                .ok()
+                .map(|v| {
+                    v.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
             at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -593,19 +661,48 @@ pub fn validate_permission_updates(entries: &[Value]) -> std::result::Result<(),
     Ok(())
 }
 
-/// Sends the event to the listening ccrpc; for a PermissionRequest or interceptable hook waits for
-/// its reply and returns the hook output to print (none when ccrpc passes, is unsubscribed, or
-/// goes away — unsubscribed hooks get immediate EOF from `HookServer`).
+/// Connects to `sock`, waiting up to [`WAIT_SOCKET_MAX`] only when `CCRPC_WAIT_SOCKET` names a
+/// live `ccrpc new --subscribe-hooks` process whose startup marker still exists.
+fn connect_hook_socket(sock: &Path) -> Option<UnixStream> {
+    if let Ok(s) = UnixStream::connect(sock) {
+        return Some(s);
+    }
+    let pid: u32 = std::env::var("CCRPC_WAIT_SOCKET")
+        .ok()
+        .and_then(|v| v.parse().ok())?;
+    let marker = sock.parent()?.join(format!("starting.{pid}"));
+    if !marker.exists() || !transcript::live::pid_exists(pid) {
+        return None;
+    }
+    let deadline = std::time::Instant::now() + WAIT_SOCKET_MAX;
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        if let Ok(s) = UnixStream::connect(sock) {
+            return Some(s);
+        }
+        if !marker.exists() || !transcript::live::pid_exists(pid) {
+            return UnixStream::connect(sock).ok();
+        }
+    }
+    UnixStream::connect(sock).ok()
+}
+
+/// Sends the event to the listening ccrpc; waits for a reply only for `PermissionRequest` or when
+/// the private blocking-subscription marker matches `(event, input)`. Unsubscribed hooks return
+/// immediately after writing without waiting for the server.
 fn forward(sock: &Path, event: &str, input: Value) -> Option<String> {
     // Only a socket in this user's private directory speaks for ccrpc.
     if !dir_is_private(sock.parent()?) {
         return None;
     }
-    let mut s = UnixStream::connect(sock).ok()?;
+    let mut s = connect_hook_socket(sock)?;
     let line = serde_json::to_string(&json!({"v": HOOK_PROTOCOL, "input": input})).ok()?;
     s.write_all(line.as_bytes()).ok()?;
     s.write_all(b"\n").ok()?;
-    if event != "PermissionRequest" && !is_interceptable_hook(event) {
+    let wait = event == "PermissionRequest"
+        || (is_interceptable_hook(event)
+            && blocking_marker_matches(&sock.with_extension("blocking"), event, &input));
+    if !wait {
         return None;
     }
     let mut reply = String::new();
@@ -880,6 +977,10 @@ impl HookServer {
             bail!("已有 ccrpc 连着这个 Session（{}）", path.display());
         }
         let _ = std::fs::remove_file(&path);
+        let marker_path = path.with_extension("blocking");
+        if let Ok(guard) = subs.read() {
+            sync_blocking_marker(&marker_path, &guard);
+        }
         prune_checkins(state);
         let listener =
             UnixListener::bind(&path).with_context(|| format!("监听不了 {}", path.display()))?;
@@ -937,6 +1038,11 @@ impl HookServer {
         self.rx.try_recv().ok()
     }
 
+    /// Updates the private blocking-subscription marker file after subscriptions change.
+    pub fn sync_subscriptions(&self, subs: &HookSubscriptions) {
+        sync_blocking_marker(&self.path.with_extension("blocking"), subs);
+    }
+
     /// Stops listening but keeps the lock: no other ccrpc can take this claude meanwhile.
     pub fn into_lock(mut self) -> Option<std::fs::File> {
         self.lock.take()
@@ -949,6 +1055,7 @@ impl Drop for HookServer {
         // Wakes the listener thread, which then ends (and closes the socket).
         let _ = UnixStream::connect(&self.path);
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("blocking"));
     }
 }
 
@@ -1010,6 +1117,7 @@ mod tests {
                 source: "startup".into(),
                 cwd: String::new(),
                 model: None,
+                extra_hooks: Vec::new(),
                 at: 0,
             };
             write_private(
@@ -1134,6 +1242,7 @@ mod tests {
             source: "startup".into(),
             cwd: "/w".into(),
             model: None,
+            extra_hooks: Vec::new(),
             at: 0,
         };
         assert!(checkin_problem(None, None).is_some());
@@ -1401,7 +1510,7 @@ mod tests {
         assert!(m.reply.is_none());
 
         // Subscribe to PreToolUse (blocking, matcher="Bash") and Stop (observe).
-        subs.write().unwrap().set(vec![
+        let new_subs = HookSubscriptions::new(vec![
             HookSub {
                 event: "PreToolUse".into(),
                 blocking: true,
@@ -1413,6 +1522,8 @@ mod tests {
                 matcher: None,
             },
         ]);
+        *subs.write().unwrap() = new_subs.clone();
+        server.sync_subscriptions(&new_subs);
 
         // Observe-only Stop: immediate EOF on client, reply: None on server.
         assert_eq!(
@@ -1459,5 +1570,85 @@ mod tests {
         send_reply(m.reply.unwrap(), Some(reply_json.clone())).unwrap();
         let out = h.join().unwrap().unwrap();
         assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), reply_json);
+    }
+
+    #[test]
+    fn unsubscribed_interceptable_hook_exits_immediately_even_if_server_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_dir = dir.path().join("s");
+        private_dir(&sock_dir).unwrap();
+        let sock = socket_path(dir.path(), 8888);
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        // A server that accepts and holds the connection open without ever closing or replying.
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let srv = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for _ in 0..2 {
+                if let Ok((s, _)) = listener.accept() {
+                    held.push(s);
+                }
+            }
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            drop(held);
+        });
+
+        // No `.blocking` marker exists: Stop and PreToolUse must return None immediately.
+        let start = std::time::Instant::now();
+        assert_eq!(
+            forward(
+                &sock,
+                "Stop",
+                json!({"hook_event_name": "Stop", "prompt_id": "p1"})
+            ),
+            None
+        );
+        assert_eq!(
+            forward(
+                &sock,
+                "PreToolUse",
+                json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {}})
+            ),
+            None
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "unsubscribed hook blocked waiting for server: {:?}",
+            start.elapsed()
+        );
+        let _ = done_tx.send(());
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn checkin_deserializes_with_and_without_extra_hooks() {
+        let legacy = json!({
+            "hook_protocol": HOOK_PROTOCOL,
+            "plugin_version": "0.1.0",
+            "claude_pid": 1,
+            "holder_id": "h1",
+            "session_id": "s1",
+            "transcript_path": "/t.jsonl",
+            "source": "startup",
+            "cwd": "/w",
+            "at": 0
+        });
+        let c: CheckIn = serde_json::from_value(legacy).unwrap();
+        assert!(c.extra_hooks.is_empty());
+
+        let with_extra = json!({
+            "hook_protocol": HOOK_PROTOCOL,
+            "plugin_version": "0.1.0",
+            "claude_pid": 1,
+            "holder_id": "h1",
+            "session_id": "s1",
+            "transcript_path": "/t.jsonl",
+            "source": "startup",
+            "cwd": "/w",
+            "extra_hooks": ["SessionEnd", "Notification"],
+            "at": 0
+        });
+        let c2: CheckIn = serde_json::from_value(with_extra).unwrap();
+        assert_eq!(c2.extra_hooks, vec!["SessionEnd", "Notification"]);
     }
 }

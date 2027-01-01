@@ -617,11 +617,13 @@ impl Engine {
             self.requests[idx].reply = None;
         }
         if self.requests[idx].reply.is_none()
-            && (updated_input.is_some() || updated_permissions.is_some())
+            && (updated_input.is_some()
+                || updated_permissions.is_some()
+                || interrupt == Some(false))
         {
             return err(
                 "unsupported",
-                "这个权限请求没有挂起的 hook，无法改写输入或权限规则",
+                "这个权限请求没有挂起的 hook，无法改写输入、权限规则或设置 interrupt=false",
             );
         }
         // "Always allow" is the dialog's own option: the rule it adds (`python3 *`) is not the
@@ -649,12 +651,13 @@ impl Engine {
                 self.answered(request_id);
                 return self.wait_leave_request(request_id);
             }
-            // The hook was gone after all: if rewrites were requested, refuse rather than
-            // silently falling back to screen keys without applying them.
-            if updated_input.is_some() || updated_permissions.is_some() {
+            // The hook was gone after all: if rewrites or interrupt=false were requested, refuse
+            // rather than silently falling back to screen keys without applying them.
+            if updated_input.is_some() || updated_permissions.is_some() || interrupt == Some(false)
+            {
                 return err(
                     "unsupported",
-                    "权限请求的 hook 已断开，无法改写输入或权限规则",
+                    "权限请求的 hook 已断开，无法改写输入、权限规则或设置 interrupt=false",
                 );
             }
         }

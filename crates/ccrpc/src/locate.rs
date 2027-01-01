@@ -320,6 +320,7 @@ mod tests {
                 source: source.into(),
                 cwd: "/w".into(),
                 model: None,
+                extra_hooks: Vec::new(),
                 at: 0,
             })
             .unwrap(),

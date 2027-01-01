@@ -443,6 +443,19 @@ impl TurnTracker {
         self.active && self.stop_pending.is_none()
     }
 
+    /// Whether the turn for `prompt_id` has already ended.
+    pub(super) fn prompt_ended(&self, prompt_id: &str) -> bool {
+        !prompt_id.is_empty() && self.ended_prompts.contains(prompt_id)
+    }
+
+    /// Drops an unconfirmed provisional turn (e.g. a launch prompt blocked by `UserPromptSubmit`).
+    pub(super) fn drop_provisional(&mut self) {
+        if self.active && self.stats.provisional {
+            self.active = false;
+            self.stats = TurnStats::default();
+        }
+    }
+
     /// A turn already running at connect: its Stop (whatever its prompt id) ends it.
     pub(super) fn adopt_running(&mut self) {
         // Its Stop was already read in the first look: it ends as any stopped turn.
@@ -578,6 +591,15 @@ impl TurnTracker {
 
     fn stop(&mut self, stop: Stop, now: Instant) -> Vec<TurnOut> {
         let pid = &stop.prompt_id;
+        // A late Stop for a turn that already ended (e.g. killed by abort while a queued turn
+        // opened provisionally) must be dropped unless a new turn is explicitly running under
+        // that same prompt_id (such as a teammate continuation).
+        if let Some(id) = pid
+            && self.ended_prompts.contains(id)
+            && !(self.active && self.stats.prompt_id.as_deref() == Some(id.as_str()))
+        {
+            return Vec::new();
+        }
         if let Some(pending) = &mut self.stop_pending {
             if pid.is_none() || pending.prompt_id == *pid || self.stats.prompt_id == *pid {
                 if stop.failure && !pending.failure && pid.is_some() {
@@ -1022,7 +1044,7 @@ impl Engine {
     /// socket. Found working before it was ever idle, it is on that prompt: its turn opens here, so
     /// that the limits hold for it.
     pub(super) fn see_launch_prompt(&mut self) {
-        if !self.launch_prompt_due {
+        if !self.launch_prompt_due || self.has_pending_blocking_hook("UserPromptSubmit") {
             return;
         }
         if self.turns.active() {
@@ -1086,6 +1108,18 @@ impl Engine {
         };
         let out = self.turns.on_hook(&msg, Instant::now(), busy);
         self.apply_turns(out);
+    }
+
+    /// Applies built-in `SubagentStop` tracking (transcript rediscovery and marking the subagent
+    /// task completed/idle). Called immediately when unblocked, or after `answer_hook` allows a
+    /// blocking `SubagentStop`.
+    pub(super) fn apply_subagent_stop(&mut self, i: &Value) {
+        if let Some(t) = self.tailer.as_mut() {
+            t.rediscover();
+        }
+        if let Some(id) = i["agent_id"].as_str() {
+            self.note_subagent(id, true);
+        }
     }
 
     pub(super) fn on_hook(&mut self, mut m: HookMsg) {
@@ -1199,14 +1233,17 @@ impl Engine {
             "PreCompact" if i["agent_id"].is_null() => {
                 self.emit(json!({"type": "compaction_start", "trigger": s("trigger")}));
             }
-            "SubagentStart" | "SubagentStop" => {
-                // Its Subagent Run file appears / is complete: look for it now.
+            "SubagentStart" => {
+                // Its Subagent Run file appears: look for it now.
                 if let Some(t) = self.tailer.as_mut() {
                     t.rediscover();
                 }
                 if let Some(id) = s("agent_id") {
-                    self.note_subagent(&id, m.event == "SubagentStop");
+                    self.note_subagent(&id, false);
                 }
+            }
+            "SubagentStop" if !blocking => {
+                self.apply_subagent_stop(&m.input.clone());
             }
             _ => {}
         }
@@ -2269,5 +2306,30 @@ mod tests {
             m.typed_enqueued_after(0, &Typed::plain("look".into(), 0)),
             None
         );
+    }
+
+    #[test]
+    fn late_stop_after_abort_into_queue_does_not_close_queued_turn() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        submit(&mut t, now, "pA", "first");
+        submit(&mut t, now, "pA", "queued steer");
+        // Abort ends turn A and opens a provisional turn for the queued steer.
+        let out = t.abort_into_queue();
+        assert_eq!(ends(&out).len(), 1);
+        assert_eq!(ends(&out)[0]["prompt_id"], "pA");
+        assert_eq!(ends(&out)[0]["aborted"], true);
+        assert!(t.active());
+        // A late/killed Stop for pA must be dropped rather than closing the queued turn.
+        assert!(stop(&mut t, now, "pA", "late A").is_empty());
+        assert!(t.active());
+        // Turn B's own Stop closes the queued turn once.
+        stop(&mut t, now, "pB", "STEER-TURN");
+        let m = marker(&mut t, now, 12);
+        let ended = ends(&m);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0]["prompt_id"], "pB");
+        assert_eq!(ended[0]["aborted"], false);
+        assert_eq!(ended[0]["last_text"], "STEER-TURN");
+        assert!(!t.active());
     }
 }

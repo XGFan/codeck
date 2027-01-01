@@ -68,6 +68,13 @@ pub(super) fn build_hook_output(
         }
     }
 
+    if decision == HookDecision::Block && cont == Some(false) {
+        return err(
+            "bad_request",
+            "decision=block 不能与 continue=false 同时使用",
+        );
+    }
+
     if additional_context.is_some()
         && !matches!(
             event,
@@ -158,7 +165,10 @@ impl Engine {
         if let Some(list) = events {
             let next = HookSubscriptions::new(list.to_vec());
             if let Ok(mut guard) = self.hook_subs.write() {
-                *guard = next;
+                *guard = next.clone();
+            }
+            if let Some(h) = &self.hooks {
+                h.sync_subscriptions(&next);
             }
             // Any pending blocking hooks whose event is no longer subscribed as blocking are
             // released immediately so Claude Code does not hang waiting for them.
@@ -267,6 +277,7 @@ impl Engine {
             "UserPromptSubmit" => {
                 if prompt_blocked {
                     self.blocked_prompt_seq += 1;
+                    self.turns.drop_provisional();
                 } else {
                     self.apply_user_prompt_submit(&pending.input, pending.busy);
                 }
@@ -280,6 +291,9 @@ impl Engine {
                     self.apply_stop("Stop", &pending.input, pending.busy);
                 }
             }
+            "SubagentStop" if !stop_blocked => {
+                self.apply_subagent_stop(&pending.input);
+            }
             _ => {}
         }
 
@@ -291,6 +305,7 @@ impl Engine {
         match event {
             "UserPromptSubmit" => self.apply_user_prompt_submit(input, busy),
             "Stop" if input["agent_id"].is_null() => self.apply_stop("Stop", input, busy),
+            "SubagentStop" => self.apply_subagent_stop(input),
             _ => {}
         }
     }
@@ -366,9 +381,9 @@ impl Engine {
 }
 
 /// In Claude Code's hook protocol, `decision: "block"` on `Stop` prevents stopping (keeps the turn
-/// running), whereas `continue: false` without `decision: "block"` halts execution (turn ends).
-fn stop_hook_keeps_turn_alive(decision: HookDecision, _cont: Option<bool>) -> bool {
-    decision == HookDecision::Block
+/// running), whereas `continue: false` halts execution (turn ends).
+fn stop_hook_keeps_turn_alive(decision: HookDecision, cont: Option<bool>) -> bool {
+    decision == HookDecision::Block && cont != Some(false)
 }
 
 #[cfg(test)]
@@ -556,6 +571,31 @@ mod tests {
             )
             .is_err()
         );
+        // block + continue: false is contradictory (Claude halts on continue: false)
+        let err = build_hook_output(
+            "Stop",
+            HookDecision::Block,
+            Some("keep going"),
+            None,
+            None,
+            Some(false),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, "bad_request");
+        let err = build_hook_output(
+            "SubagentStop",
+            HookDecision::Block,
+            None,
+            None,
+            None,
+            Some(false),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, "bad_request");
     }
 
     #[test]
@@ -601,7 +641,11 @@ mod tests {
     #[test]
     fn stop_hook_continue_false_ends_turn_while_block_keeps_it_alive() {
         assert!(stop_hook_keeps_turn_alive(HookDecision::Block, None));
-        assert!(stop_hook_keeps_turn_alive(HookDecision::Block, Some(false)));
+        assert!(stop_hook_keeps_turn_alive(HookDecision::Block, Some(true)));
+        assert!(!stop_hook_keeps_turn_alive(
+            HookDecision::Block,
+            Some(false)
+        ));
         assert!(!stop_hook_keeps_turn_alive(HookDecision::Pass, Some(false)));
         assert!(!stop_hook_keeps_turn_alive(
             HookDecision::Allow,
