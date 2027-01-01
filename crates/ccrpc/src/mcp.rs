@@ -84,6 +84,8 @@ struct McpServerEntry {
     transport: &'static str,
     command: String,
     args: Vec<String>,
+    #[serde(rename = "alwaysLoad")]
+    always_load: bool,
 }
 
 /// Default empty object schema for a custom tool when `input_schema` is omitted.
@@ -325,6 +327,7 @@ impl McpBridgeServer {
                     "--socket".into(),
                     socket_path.display().to_string(),
                 ],
+                always_load: true,
             },
         );
         let config_bytes = serde_json::to_vec_pretty(&McpConfigFile {
