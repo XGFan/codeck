@@ -1118,7 +1118,9 @@ impl Engine {
         }
         self.prune_dead_hooks();
         self.update_state();
-        self.see_launch_prompt();
+        if !defer_early_hooks {
+            self.see_launch_prompt();
+        }
         let idle_since = self
             .idle_at
             .filter(|_| self.state == State::Idle && !self.has_pending_blocking_hook("Stop"));

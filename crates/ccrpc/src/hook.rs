@@ -189,6 +189,10 @@ impl Drop for StartingMarker {
 /// How long an early hook from `ccrpc new --subscribe-hooks` waits for `HookServer` to bind.
 const WAIT_SOCKET_MAX: Duration = Duration::from_secs(5);
 
+/// Upper-bound safety timeout when waiting for a subscribed blocking hook reply (non-PermissionRequest),
+/// so a stalled `ccrpc` never wedges `claude` indefinitely.
+const BLOCKING_HOOK_READ_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Marker file listing active blocking hook subscriptions for `claude_pid`.
 /// Absent when no blocking hooks are subscribed, so unsubscribed hooks exit immediately after
 /// writing to the socket without waiting for the server.
@@ -691,6 +695,16 @@ fn connect_hook_socket(sock: &Path) -> Option<UnixStream> {
 /// the private blocking-subscription marker matches `(event, input)`. Unsubscribed hooks return
 /// immediately after writing without waiting for the server.
 fn forward(sock: &Path, event: &str, input: Value) -> Option<String> {
+    let read_timeout = (event != "PermissionRequest").then_some(BLOCKING_HOOK_READ_TIMEOUT);
+    forward_with_timeout(sock, event, input, read_timeout)
+}
+
+fn forward_with_timeout(
+    sock: &Path,
+    event: &str,
+    input: Value,
+    read_timeout: Option<Duration>,
+) -> Option<String> {
     // Only a socket in this user's private directory speaks for ccrpc.
     if !dir_is_private(sock.parent()?) {
         return None;
@@ -704,6 +718,9 @@ fn forward(sock: &Path, event: &str, input: Value) -> Option<String> {
             && blocking_marker_matches(&sock.with_extension("blocking"), event, &input));
     if !wait {
         return None;
+    }
+    if let Some(t) = read_timeout {
+        let _ = s.set_read_timeout(Some(t));
     }
     let mut reply = String::new();
     let n = BufReader::new(s).read_line(&mut reply).ok()?;
@@ -1650,5 +1667,45 @@ mod tests {
         });
         let c2: CheckIn = serde_json::from_value(with_extra).unwrap();
         assert_eq!(c2.extra_hooks, vec!["SessionEnd", "Notification"]);
+    }
+
+    #[test]
+    fn subscribed_blocking_hook_respects_bounded_read_timeout_when_server_stalls() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_dir = dir.path().join("s");
+        private_dir(&sock_dir).unwrap();
+        let sock = socket_path(dir.path(), 8889);
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let subs = HookSubscriptions::new(vec![HookSub {
+            event: "Stop".into(),
+            blocking: true,
+            matcher: None,
+        }]);
+        sync_blocking_marker(&sock.with_extension("blocking"), &subs);
+
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let srv = std::thread::spawn(move || {
+            let _held = listener.accept().ok();
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        let start = std::time::Instant::now();
+        assert_eq!(
+            forward_with_timeout(
+                &sock,
+                "Stop",
+                json!({"hook_event_name": "Stop", "prompt_id": "p1"}),
+                Some(Duration::from_millis(120)),
+            ),
+            None
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "blocking hook did not respect bounded read timeout: {:?}",
+            start.elapsed()
+        );
+        let _ = done_tx.send(());
+        srv.join().unwrap();
     }
 }
