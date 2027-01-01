@@ -145,7 +145,9 @@ pub(crate) fn mock_model() -> String {
                         .filter(|b| b["type"] == "tool_use" && b["name"] == n)
                         .count()
                 };
-                let tool = if asked("MOCK-WRITE") > called("Write") && has_tool("Write") {
+                let mut tool: Option<(String, Value)> = if asked("MOCK-WRITE") > called("Write")
+                    && has_tool("Write")
+                {
                     // `MOCK-WRITE <path>`: writes `v<n>` to that file (n = Write calls so far).
                     let path = text
                         .split("MOCK-WRITE ")
@@ -154,16 +156,19 @@ pub(crate) fn mock_model() -> String {
                         .unwrap_or_default()
                         .to_string();
                     let content = format!("v{}\n", called("Write"));
-                    Some(("Write", json!({"file_path": path, "content": content})))
+                    Some((
+                        "Write".into(),
+                        json!({"file_path": path, "content": content}),
+                    ))
                 } else if asked("MOCK-SUBAGENT") > called("Agent") && has_tool("Agent") {
                     Some((
-                        "Agent",
+                        "Agent".into(),
                         json!({"description": "Touch a file", "prompt": "MOCK-TOOL from a subagent",
                             "subagent_type": "general-purpose", "run_in_background": true}),
                     ))
                 } else if asked("MOCK-TEAMMATE") > called("Agent") && has_tool("Agent") {
                     Some((
-                        "Agent",
+                        "Agent".into(),
                         json!({"description": "Say ok", "prompt": "Say ok", "name": "mate",
                             "subagent_type": "general-purpose"}),
                     ))
@@ -176,23 +181,23 @@ pub(crate) fn mock_model() -> String {
                         .find(|w| w.contains("/plans/") && w.ends_with(".md"));
                     match file {
                         Some(f) if called("Write") == 0 => Some((
-                            "Write",
+                            "Write".into(),
                             json!({"file_path": f, "content": "1. Create plan.txt\n"}),
                         )),
-                        _ => Some(("ExitPlanMode", json!({}))),
+                        _ => Some(("ExitPlanMode".into(), json!({}))),
                     }
                 } else if asked("MOCK-WORKTREE") > called("EnterWorktree") {
-                    Some(("EnterWorktree", json!({"name": "wt"})))
+                    Some(("EnterWorktree".into(), json!({"name": "wt"})))
                 } else if asked("MOCK-EXITWT") > called("ExitWorktree") {
-                    Some(("ExitWorktree", json!({"action": "keep"})))
+                    Some(("ExitWorktree".into(), json!({"action": "keep"})))
                 } else if asked("MOCK-TOOL") > called("Bash") && has_tool("Bash") {
                     Some((
-                        "Bash",
+                        "Bash".into(),
                         json!({"command": "touch mock-tool.txt", "description": "Create mock-tool.txt"}),
                     ))
                 } else if asked("MOCK-LONGTASK") > called("Bash") && has_tool("Bash") {
                     Some((
-                        "Bash",
+                        "Bash".into(),
                         json!({"command": "sleep 300", "description": "Wait long in background", "run_in_background": true}),
                     ))
                 } else if asked("MOCK-STOPTASK") > called("TaskStop") {
@@ -215,7 +220,7 @@ pub(crate) fn mock_model() -> String {
                             .collect();
                         (!id.is_empty()).then_some(id)
                     });
-                    id.map(|id| ("TaskStop", json!({"task_id": id})))
+                    id.map(|id| ("TaskStop".into(), json!({"task_id": id})))
                 } else if asked("MOCK-BG") > 0 && called("Bash") < 2 && has_tool("Bash") {
                     let gate = blocks("user")
                         .iter()
@@ -227,7 +232,7 @@ pub(crate) fn mock_model() -> String {
                         })
                         .map(str::to_string);
                     Some((
-                        "Bash",
+                        "Bash".into(),
                         match called("Bash") {
                             0 => {
                                 let cmd = match gate {
@@ -258,7 +263,54 @@ pub(crate) fn mock_model() -> String {
                     } else {
                         json!([color])
                     };
-                    Some(("AskUserQuestion", json!({"questions": questions})))
+                    Some(("AskUserQuestion".into(), json!({"questions": questions})))
+                } else {
+                    None
+                };
+                if tool.is_none()
+                    && let Some(target) = text
+                        .split("MOCK-MCP-CALL ")
+                        .nth(1)
+                        .and_then(|r| r.split_whitespace().next())
+                {
+                    let mcp_name = format!("mcp__ccrpc__{target}");
+                    let prompt_tag = format!("MOCK-MCP-CALL {target}");
+                    if asked(&prompt_tag) > called(&mcp_name) && has_tool(&mcp_name) {
+                        tool = Some((mcp_name, json!({"query": "hello"})));
+                    }
+                }
+                if tool.is_none()
+                    && let Some(rest) = text.split("MOCK-MCP-CJK ").nth(1)
+                {
+                    let mut parts = rest.split_whitespace();
+                    if let (Some(target), Some(pad_s)) = (parts.next(), parts.next())
+                        && let Ok(pad) = pad_s.parse::<usize>()
+                    {
+                        let mcp_name = format!("mcp__ccrpc__{target}");
+                        if asked("MOCK-MCP-CJK") > called(&mcp_name) && has_tool(&mcp_name) {
+                            let payload = format!("{}{}", "a".repeat(pad), "汉".repeat(5000));
+                            tool = Some((mcp_name, json!({"query": payload})));
+                        }
+                    }
+                }
+                let mcp_result_reply = if tool.is_none()
+                    && (asked("MOCK-MCP-CALL") > 0 || asked("MOCK-MCP-CJK") > 0)
+                    && let Some(last_tr) = user.iter().rev().find(|b| b["type"] == "tool_result")
+                {
+                    let body = match &last_tr["content"] {
+                        Value::String(s) => s.clone(),
+                        Value::Array(a) => a
+                            .iter()
+                            .filter_map(|x| x["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        _ => String::new(),
+                    };
+                    Some(format!("MCP-RESULT: {body}"))
+                } else if tool.is_none()
+                    && (text.contains("MOCK-MCP-CALL ") || text.contains("MOCK-MCP-CJK "))
+                {
+                    Some("MCP-TOOL-MISSING".to_string())
                 } else {
                     None
                 };
@@ -279,7 +331,9 @@ pub(crate) fn mock_model() -> String {
                 }
                 // After MOCK-TEAMMATE's spawn: the lead's turn outlasts the teammate's round.
                 let lead_busy = asked("MOCK-TEAMMATE") > 0 && tool.is_none() && text.is_empty();
-                let (words, gap): (Vec<&str>, u64) = if text.contains("MOCK-SLOW")
+                let (words, gap): (Vec<&str>, u64) = if let Some(ref reply) = mcp_result_reply {
+                    (vec![reply.as_str()], 0)
+                } else if text.contains("MOCK-SLOW")
                     || lead_busy
                     || bg_last
                     || text.contains("<task-notification>")
@@ -4809,4 +4863,303 @@ fn kill_held_hook(env: &Env) {
         .output()
         .unwrap();
     assert!(!out.stdout.is_empty(), "no held hook found");
+}
+
+/// Step 4: calling a custom tool registered via `--tool` routes `tools/call` through the opt-in
+/// MCP bridge to `tool_call_request` and delivers `answer_tool_call` back to Claude Code.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_custom_tool_call() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let tool_spec = r#"{"name":"lookup_doc","description":"Look up a document","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}"#;
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--tool", tool_spec]);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.forget();
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-MCP-CALL lookup_doc"}),
+    );
+    // Claude Code may ask for permission before invoking an MCP tool; allow it if prompted.
+    let req = loop {
+        let ev = rpc.until(
+            "tool_call_request or permission",
+            Duration::from_secs(60),
+            |v| v["type"] == "tool_call_request" || v["type"] == "permission_request",
+        );
+        if ev["type"] == "permission_request" {
+            rpc.call(
+                "ap1",
+                json!({"type": "answer_permission", "request_id": ev["request_id"], "decision": "allow"}),
+            );
+            continue;
+        }
+        break ev;
+    };
+    assert_eq!(req["tool_name"], "lookup_doc", "{req}");
+    assert_eq!(req["arguments"]["query"], "hello", "{req}");
+    let rid = req["request_id"].as_str().unwrap().to_string();
+
+    rpc.call(
+        "at1",
+        json!({"type": "answer_tool_call", "request_id": rid, "text": "doc-42"}),
+    );
+    rpc.until("request_end", Duration::from_secs(15), |v| {
+        v["type"] == "request_end" && v["request_id"] == rid
+    });
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], false, "{t}");
+    assert!(
+        t["last_text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("MCP-RESULT: doc-42"),
+        "{t}"
+    );
+}
+
+/// Step 4: aborting a turn while an opt-in MCP custom tool call is in-flight propagates
+/// `notifications/cancelled` to `tool_call_cancelled` + `request_end` and ends the turn aborted.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_custom_tool_cancel_on_abort() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let tool_spec = r#"{"name":"slow_tool","description":"Slow custom tool","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}"#;
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--tool", tool_spec]);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.forget();
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-MCP-CALL slow_tool"}),
+    );
+    let req = loop {
+        let ev = rpc.until(
+            "tool_call_request or permission",
+            Duration::from_secs(60),
+            |v| v["type"] == "tool_call_request" || v["type"] == "permission_request",
+        );
+        if ev["type"] == "permission_request" {
+            rpc.call(
+                "ap1",
+                json!({"type": "answer_permission", "request_id": ev["request_id"], "decision": "allow"}),
+            );
+            continue;
+        }
+        break ev;
+    };
+    let rid = req["request_id"].as_str().unwrap().to_string();
+
+    rpc.call("ab1", json!({"type": "abort"}));
+    rpc.until("tool_call_cancelled", Duration::from_secs(30), |v| {
+        v["type"] == "tool_call_cancelled" && v["request_id"] == rid
+    });
+    rpc.until("request_end", Duration::from_secs(15), |v| {
+        v["type"] == "request_end" && v["request_id"] == rid
+    });
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], true, "{t}");
+}
+
+/// Step 4: starting with `--mcp-bridge` and no initial tools, then calling `register_tools` at
+/// runtime emits `notifications/tools/list_changed` so Claude Code refreshes its tool list and
+/// invokes the newly registered tool.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_custom_tool_runtime_register() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--mcp-bridge"]);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    let initial = rpc.call("q0", json!({"type": "set_tools"}));
+    assert_eq!(initial["enabled"], true, "{initial}");
+    assert_eq!(initial["tools"], json!([]), "{initial}");
+
+    let reg = rpc.call(
+        "r1",
+        json!({
+            "type": "register_tools",
+            "tools": [{
+                "name": "dynamic_tool",
+                "description": "Registered at runtime",
+                "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}}
+            }]
+        }),
+    );
+    assert_eq!(reg["enabled"], true, "{reg}");
+    assert_eq!(reg["tools"].as_array().map(Vec::len), Some(1), "{reg}");
+
+    // Give Claude Code a brief moment to process `notifications/tools/list_changed`.
+    std::thread::sleep(Duration::from_millis(500));
+
+    rpc.forget();
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-MCP-CALL dynamic_tool"}),
+    );
+    let req = loop {
+        let ev = rpc.until(
+            "tool_call_request or permission",
+            Duration::from_secs(60),
+            |v| v["type"] == "tool_call_request" || v["type"] == "permission_request",
+        );
+        if ev["type"] == "permission_request" {
+            rpc.call(
+                "ap1",
+                json!({"type": "answer_permission", "request_id": ev["request_id"], "decision": "allow"}),
+            );
+            continue;
+        }
+        break ev;
+    };
+    assert_eq!(req["tool_name"], "dynamic_tool", "{req}");
+    let rid = req["request_id"].as_str().unwrap().to_string();
+    rpc.call(
+        "at1",
+        json!({"type": "answer_tool_call", "request_id": rid, "text": "dynamic-ok"}),
+    );
+    let t = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t["aborted"], false, "{t}");
+    assert!(
+        t["last_text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("MCP-RESULT: dynamic-ok"),
+        "{t}"
+    );
+}
+
+/// Step 4 (follow-up #1): passing 5,000 Chinese characters prefixed by 0, 1, and 2 ASCII letters
+/// spans 8 KiB BufReader chunks at every UTF-8 byte alignment without disconnecting the bridge.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_custom_tool_cjk_across_8k_chunk() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let tool_spec = r#"{"name":"echo_cjk","description":"Echo CJK text","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}"#;
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--tool", tool_spec]);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    let cjk = "汉".repeat(5000);
+    for pad in 0..=2usize {
+        let expected = format!("{}{cjk}", "a".repeat(pad));
+        rpc.forget();
+        rpc.call(
+            &format!("p{pad}"),
+            json!({"type": "prompt", "text": format!("MOCK-MCP-CJK echo_cjk {pad}")}),
+        );
+        let req = loop {
+            let ev = rpc.until(
+                "tool_call_request or permission",
+                Duration::from_secs(60),
+                |v| v["type"] == "tool_call_request" || v["type"] == "permission_request",
+            );
+            if ev["type"] == "permission_request" {
+                rpc.call(
+                    &format!("ap{pad}"),
+                    json!({"type": "answer_permission", "request_id": ev["request_id"], "decision": "allow"}),
+                );
+                continue;
+            }
+            break ev;
+        };
+        assert_eq!(req["tool_name"], "echo_cjk", "{req}");
+        assert_eq!(req["arguments"]["query"], expected, "pad={pad}");
+        let rid = req["request_id"].as_str().unwrap().to_string();
+        let reply = format!("cjk-ok-{pad}");
+        rpc.call(
+            &format!("at{pad}"),
+            json!({"type": "answer_tool_call", "request_id": rid, "text": reply}),
+        );
+        let t = rpc.event("turn_end", Duration::from_secs(30));
+        assert_eq!(t["aborted"], false, "{t}");
+        assert!(
+            t["last_text"]
+                .as_str()
+                .unwrap_or("")
+                .contains(&format!("MCP-RESULT: cjk-ok-{pad}")),
+            "{t}"
+        );
+        until_idle(&mut rpc);
+    }
+}
+
+/// Step 4 (follow-up #6): when ccrpc exits, `mcp-bridge` clears its tools and emits
+/// `notifications/tools/list_changed`, so after re-attaching Claude Code no longer exposes the
+/// dead custom tools.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_custom_tool_cleared_after_disconnect() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let tool_spec = r#"{"name":"ephemeral_tool","description":"Ephemeral custom tool","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}"#;
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--tool", tool_spec]);
+    let ready = start_session(&mut rpc, &env);
+    let holder = ready["holder_id"].as_str().unwrap().to_string();
+    until_idle(&mut rpc);
+
+    // Confirm the tool works before disconnect.
+    rpc.forget();
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-MCP-CALL ephemeral_tool"}),
+    );
+    let req = loop {
+        let ev = rpc.until(
+            "tool_call_request or permission",
+            Duration::from_secs(60),
+            |v| v["type"] == "tool_call_request" || v["type"] == "permission_request",
+        );
+        if ev["type"] == "permission_request" {
+            rpc.call(
+                "ap1",
+                json!({"type": "answer_permission", "request_id": ev["request_id"], "decision": "allow"}),
+            );
+            continue;
+        }
+        break ev;
+    };
+    let rid = req["request_id"].as_str().unwrap().to_string();
+    rpc.call(
+        "at1",
+        json!({"type": "answer_tool_call", "request_id": rid, "text": "before-disconnect"}),
+    );
+    let t1 = rpc.event("turn_end", Duration::from_secs(30));
+    assert!(
+        t1["last_text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("MCP-RESULT: before-disconnect"),
+        "{t1}"
+    );
+    until_idle(&mut rpc);
+
+    // Disconnect ccrpc (dropping McpBridgeServer), then re-attach.
+    let shell_pid = rpc.shell_pid.take();
+    drop(rpc);
+    std::thread::sleep(Duration::from_millis(500));
+
+    let mut rpc = Rpc::attach(&env, &[&holder]);
+    rpc.shell_pid = shell_pid;
+    rpc.event("ready", Duration::from_secs(20));
+    let state = rpc.call("q1", json!({"type": "set_tools"}));
+    assert_eq!(state["enabled"], false, "{state}");
+    assert_eq!(state["tools"], json!([]), "{state}");
+
+    rpc.forget();
+    rpc.call(
+        "p2",
+        json!({"type": "prompt", "text": "MOCK-MCP-CALL ephemeral_tool"}),
+    );
+    let t2 = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t2["aborted"], false, "{t2}");
+    // The request may still list the tool (Claude Code keeps the list it sent, for the prompt cache),
+    // but calling it says it is gone, with no permission prompt.
+    let text = t2["last_text"].as_str().unwrap_or("");
+    assert!(
+        text.contains("No such tool available") || text.contains("MCP-TOOL-MISSING"),
+        "expected tool to be removed after disconnect, got: {t2}"
+    );
 }

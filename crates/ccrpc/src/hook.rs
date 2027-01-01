@@ -308,7 +308,7 @@ pub fn dir_is_private(dir: &Path) -> bool {
 }
 
 /// Creates `dir` (0700) if missing and checks it is private.
-fn private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -321,7 +321,7 @@ fn private_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = path.parent().context("路径没有上级目录")?;
     private_dir(dir)?;

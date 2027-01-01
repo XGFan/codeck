@@ -49,6 +49,9 @@ pub struct LaunchOptions {
     pub max_budget_usd: Option<f64>,
     // Opt-in hook subscriptions (`--subscribe-hooks`)
     pub subscribe_hooks: Vec<crate::hook::HookSub>,
+    // Opt-in MCP bridge & initial custom tools (`--mcp-bridge`, `--tool`, `--tool-file`)
+    pub mcp_bridge: bool,
+    pub custom_tools: Vec<crate::mcp::ToolDef>,
     // Extra passthrough arguments after `--`
     pub extra_claude_args: Vec<String>,
 }
@@ -83,6 +86,8 @@ impl Default for LaunchOptions {
             max_turns: None,
             max_budget_usd: None,
             subscribe_hooks: Vec::new(),
+            mcp_bridge: false,
+            custom_tools: Vec::new(),
             extra_claude_args: Vec::new(),
         }
     }
@@ -252,6 +257,31 @@ pub fn parse_shared_flag<'a>(
             let raw = it.next().context("--subscribe-hooks 需要事件列表")?;
             parse_subscribe_hooks_arg(raw, &mut opts.subscribe_hooks)?;
         }
+        "--mcp-bridge" => opts.mcp_bridge = true,
+        "--tool" => {
+            let raw = it.next().context("--tool 需要工具定义 JSON 或 @文件")?;
+            let text = if let Some(path) = raw.strip_prefix('@') {
+                std::fs::read_to_string(Path::new(path))
+                    .with_context(|| format!("--tool 读不了文件 {path}"))?
+            } else {
+                raw.clone()
+            };
+            merge_custom_tools(
+                &mut opts.custom_tools,
+                crate::mcp::parse_tools_json(&text, "--tool")?,
+            );
+            opts.mcp_bridge = true;
+        }
+        "--tool-file" => {
+            let path = it.next().context("--tool-file 需要 JSON 文件路径")?;
+            let text = std::fs::read_to_string(Path::new(path))
+                .with_context(|| format!("--tool-file 读不了文件 {path}"))?;
+            merge_custom_tools(
+                &mut opts.custom_tools,
+                crate::mcp::parse_tools_json(&text, "--tool-file")?,
+            );
+            opts.mcp_bridge = true;
+        }
         _ => return Ok(false),
     }
     Ok(true)
@@ -339,8 +369,23 @@ impl LaunchOptions {
         Ok(())
     }
 
+    /// Whether the opt-in MCP custom-tool bridge should be started for this session.
+    pub fn mcp_bridge_enabled(&self) -> bool {
+        self.mcp_bridge || !self.custom_tools.is_empty()
+    }
+
     /// Builds the interactive `claude` CLI argument list (never includes `-p`).
     pub fn build_claude_args(&self) -> Result<Vec<String>> {
+        self.build_claude_args_with_bridge(None)
+    }
+
+    /// Builds the interactive `claude` CLI argument list, optionally appending the private
+    /// bridge `--mcp-config` path without dropping or overwriting user `--mcp-config` entries
+    /// (including when `--strict-mcp-config` is passed).
+    pub fn build_claude_args_with_bridge(
+        &self,
+        bridge_mcp_config: Option<&Path>,
+    ) -> Result<Vec<String>> {
         self.validate_no_print_mode()?;
         // First: after `--add-dir`, `--tools` and the like, which take any number of values, a prompt among
         // these would be read as one more value.
@@ -387,6 +432,9 @@ impl LaunchOptions {
         for cfg in &self.mcp_configs {
             out.extend(["--mcp-config".into(), cfg.clone()]);
         }
+        if let Some(bridge) = bridge_mcp_config {
+            out.extend(["--mcp-config".into(), bridge.display().to_string()]);
+        }
         if self.strict_mcp_config {
             out.push("--strict-mcp-config".into());
         }
@@ -397,6 +445,16 @@ impl LaunchOptions {
             out.extend(["--agents".into(), agents.clone()]);
         }
         Ok(out)
+    }
+}
+
+fn merge_custom_tools(out: &mut Vec<crate::mcp::ToolDef>, incoming: Vec<crate::mcp::ToolDef>) {
+    for tool in incoming {
+        if let Some(existing) = out.iter_mut().find(|t| t.name == tool.name) {
+            *existing = tool;
+        } else {
+            out.push(tool);
+        }
     }
 }
 
@@ -635,6 +693,99 @@ mod tests {
             &["--subscribe-hooks", "PermissionRequest:intercept"][..],
             &["--subscribe-hooks", "Notification:intercept"][..],
             &["--subscribe-hooks", "Stop:badmode"][..],
+        ] {
+            assert!(
+                LaunchOptions::parse_new(&s(bad)).is_err(),
+                "expected {bad:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_custom_tool_flags_and_coexists_with_user_mcp_config_and_strict() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool_file = dir.path().join("tools.json");
+        std::fs::write(
+            &tool_file,
+            r#"[{"name":"lookup","description":"Look up","input_schema":{"type":"object","properties":{"k":{"type":"string"}}}}]"#,
+        )
+        .unwrap();
+
+        // Default: zero overhead, bridge disabled.
+        let plain = LaunchOptions::parse_new(&s(&[])).unwrap();
+        assert!(!plain.mcp_bridge_enabled());
+        assert!(plain.build_claude_args().unwrap().is_empty());
+
+        // --mcp-bridge alone enables bridge with no initial tools.
+        let empty_bridge = LaunchOptions::parse_new(&s(&["--mcp-bridge"])).unwrap();
+        assert!(empty_bridge.mcp_bridge_enabled());
+        assert!(empty_bridge.custom_tools.is_empty());
+
+        // --tool + --tool-file + user --mcp-config + --strict-mcp-config
+        let opts = LaunchOptions::parse_new(&s(&[
+            "--tool",
+            r#"{"name":"ping_tool","description":"Ping"}"#,
+            "--tool-file",
+            tool_file.to_str().unwrap(),
+            "--mcp-config",
+            "/tmp/user-a.json",
+            "--mcp-config",
+            "/tmp/user-b.json",
+            "--strict-mcp-config",
+        ]))
+        .unwrap();
+        assert!(opts.mcp_bridge_enabled());
+        assert_eq!(opts.custom_tools.len(), 2);
+        assert_eq!(opts.custom_tools[0].name, "ping_tool");
+        assert_eq!(opts.custom_tools[1].name, "lookup");
+
+        let bridge_cfg = Path::new("/tmp/state/s/mcp.123.0.json");
+        let args = opts
+            .build_claude_args_with_bridge(Some(bridge_cfg))
+            .unwrap();
+        let mcp_cfgs: Vec<&str> = args
+            .windows(2)
+            .filter_map(|w| (w[0] == "--mcp-config").then_some(w[1].as_str()))
+            .collect();
+        assert_eq!(
+            mcp_cfgs,
+            vec![
+                "/tmp/user-a.json",
+                "/tmp/user-b.json",
+                "/tmp/state/s/mcp.123.0.json"
+            ]
+        );
+        assert!(args.contains(&"--strict-mcp-config".to_string()));
+
+        // Coexistence when user passes --mcp-config and --strict-mcp-config after `--`.
+        let passthrough = LaunchOptions::parse_new(&s(&[
+            "--mcp-bridge",
+            "--",
+            "--mcp-config",
+            "/tmp/extra.json",
+            "--strict-mcp-config",
+        ]))
+        .unwrap();
+        let args2 = passthrough
+            .build_claude_args_with_bridge(Some(bridge_cfg))
+            .unwrap();
+        let mcp_cfgs2: Vec<&str> = args2
+            .windows(2)
+            .filter_map(|w| (w[0] == "--mcp-config").then_some(w[1].as_str()))
+            .collect();
+        assert_eq!(
+            mcp_cfgs2,
+            vec!["/tmp/extra.json", "/tmp/state/s/mcp.123.0.json"]
+        );
+        assert!(args2.contains(&"--strict-mcp-config".to_string()));
+
+        // Invalid tool definitions fail cleanly.
+        for bad in [
+            &["--tool", "not-json"][..],
+            &["--tool", r#"{"name":""}"#][..],
+            &["--tool", r#"{"name":"bad name"}"#][..],
+            &["--tool", r#"{"name":"t","input_schema":123}"#][..],
+            &["--tool", "[]"][..],
         ] {
             assert!(
                 LaunchOptions::parse_new(&s(bad)).is_err(),

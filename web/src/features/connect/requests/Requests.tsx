@@ -88,6 +88,8 @@ function Card({ r, c, focus }: { r: Request; c: ConnState; focus: boolean }) {
       return <RewindCard r={r} c={c} focus={focus} />;
     case "btw":
       return <BtwCard r={r} c={c} />;
+    case "tool_call_request":
+      return null;
     default:
       return <ScreenCard r={r} c={c} />;
   }

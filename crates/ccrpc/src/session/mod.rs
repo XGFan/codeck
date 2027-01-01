@@ -36,6 +36,7 @@ mod drive;
 mod fork;
 mod guardrails;
 mod hooks;
+mod mcp;
 mod model;
 mod pending_texts;
 mod reported;
@@ -222,6 +223,10 @@ pub struct Engine {
     /// Blocking non-PermissionRequest hooks currently awaiting `answer_hook`.
     pending_hooks: Vec<hooks::PendingHook>,
     pending_hook_seq: u64,
+    /// Opt-in MCP custom tool bridge (only present when launched with `--mcp-bridge` / `--tool`).
+    mcp_bridge: Option<crate::mcp::McpBridgeServer>,
+    /// In-flight custom tool calls awaiting `answer_tool_call`.
+    pending_tool_calls: mcp::PendingToolCalls,
     /// Monotonic counter incremented when a blocking `UserPromptSubmit` hook blocks a prompt.
     blocked_prompt_seq: u64,
     /// Something typed by hand was in the input box as that prompt was blocked: Claude Code adds the
@@ -456,6 +461,10 @@ fn serves_in_wait(c: &Command) -> bool {
             | Command::SetLimits { .. }
             | Command::SubscribeHooks { .. }
             | Command::AnswerHook { .. }
+            | Command::RegisterTools { .. }
+            | Command::UnregisterTools { .. }
+            | Command::SetTools { .. }
+            | Command::AnswerToolCall { .. }
     )
 }
 
@@ -482,6 +491,21 @@ fn is_answer_hook_line(parsed: &std::result::Result<Request, RpcError>) -> bool 
     }
 }
 
+/// Whether a parsed input line is an `answer_tool_call` command (including malformed ones whose
+/// `type` is `"answer_tool_call"`, so replies never deadlock behind deferred commands).
+fn is_answer_tool_call_line(parsed: &std::result::Result<Request, RpcError>) -> bool {
+    match parsed {
+        Ok(Request {
+            command: Command::AnswerToolCall { .. },
+            ..
+        }) => true,
+        Err(RpcError {
+            command: Some(cmd), ..
+        }) => cmd == "answer_tool_call",
+        _ => false,
+    }
+}
+
 impl Engine {
     /// Connects to `pane`'s Holder. The PTY keeps the size people's Clients set: shown in the
     /// caller's UI and on ToH at once, either side may type (ADR-0001).
@@ -500,6 +524,8 @@ impl Engine {
             extra_hook_events: HashSet::new(),
             pending_hooks: Vec::new(),
             pending_hook_seq: 0,
+            mcp_bridge: None,
+            pending_tool_calls: mcp::PendingToolCalls::default(),
             blocked_prompt_seq: 0,
             blocked_over_draft: false,
             pre_tools: VecDeque::new(),
@@ -652,6 +678,11 @@ impl Engine {
         let facts = reported::Facts {
             open: self.requests.iter().map(|r| r.id.clone()).collect(),
             open_hooks: self.pending_hooks.iter().map(|h| h.id.clone()).collect(),
+            open_tool_calls: self
+                .pending_tool_calls
+                .iter()
+                .map(|c| c.id.clone())
+                .collect(),
             screen_question: self
                 .pending_ask()
                 .map(|p| p.id.clone())
@@ -923,6 +954,7 @@ impl Engine {
                 self.context_window = None;
                 self.info_sent = None;
                 self.clear_pending_hooks();
+                self.clear_pending_tool_calls();
                 self.reported.clear();
                 self.announced = None;
                 self.tasks_sent = None;
@@ -1127,6 +1159,7 @@ impl Engine {
             self.answered_until = None;
         }
         self.prune_dead_hooks();
+        self.poll_mcp_bridge();
         self.update_state();
         if !defer_early_hooks {
             self.see_launch_prompt();
@@ -1404,6 +1437,7 @@ impl Engine {
         }
         self.exited = true;
         self.clear_pending_hooks();
+        self.clear_pending_tool_calls();
         // Every request is over with the Session: no `request_end` for each.
         self.reported.clear();
         self.set_state(State::Exited);
@@ -1594,6 +1628,7 @@ impl Engine {
             && self.state == State::Idle
             && !self.turns.active()
             && self.pending_hooks.is_empty()
+            && self.pending_tool_calls.is_empty()
             && self.queue.is_empty()
             && self.deferred.is_empty()
     }
@@ -1748,6 +1783,14 @@ impl Engine {
                 stop_reason.as_deref(),
                 system_message.as_deref(),
             ),
+            Command::RegisterTools { tools } => self.register_tools(tools),
+            Command::UnregisterTools { names } => self.unregister_tools(names),
+            Command::SetTools { tools } => self.set_tools(tools.as_deref()),
+            Command::AnswerToolCall {
+                request_id,
+                content,
+                is_error,
+            } => self.answer_tool_call(request_id, content, *is_error),
             Command::AnswerQuestion {
                 request_id,
                 answers,
@@ -2011,6 +2054,7 @@ impl Engine {
             || self.state != State::Idle
             || self.turns.active()
             || !self.pending_hooks.is_empty()
+            || !self.pending_tool_calls.is_empty()
             || !self.queue.is_empty()
             || !self.deferred.is_empty()
             || self.idle_at.is_none_or(|t| t.elapsed() < STOP_SETTLE)
@@ -2073,10 +2117,10 @@ impl Engine {
         };
         for line in fresh {
             let parsed = rpc::parse_line(&line);
-            // `answer_hook` (even when malformed) must never deadlock behind deferred commands
-            // waiting on the hook.
-            let is_answer_hook = is_answer_hook_line(&parsed);
-            let now = is_answer_hook
+            // `answer_hook` and `answer_tool_call` (even when malformed) must never deadlock
+            // behind deferred commands waiting on a hook or custom tool call.
+            let bypass_deferred = is_answer_hook_line(&parsed) || is_answer_tool_call_line(&parsed);
+            let now = bypass_deferred
                 || (self.deferred.is_empty() && !matches!(parsed, Ok(r) if !early(&r.command)));
             if now {
                 self.handle_line(&line);
@@ -2466,5 +2510,32 @@ mod tests {
         assert!(!is_answer_hook_line(&other_bad));
         let steer = rpc::parse_line(r#"{"id":"5","type":"steer","text":"hi"}"#);
         assert!(!is_answer_hook_line(&steer));
+    }
+
+    #[test]
+    fn answer_tool_call_valid_and_malformed_bypass_deferred() {
+        let ok = rpc::parse_line(
+            r#"{"id":"1","type":"answer_tool_call","request_id":"mcp:1","text":"done"}"#,
+        );
+        assert!(is_answer_tool_call_line(&ok));
+        assert!(serves_in_wait(&ok.as_ref().unwrap().command));
+
+        // Malformed answer_tool_call (missing content/text) still bypasses deferred.
+        let missing_body =
+            rpc::parse_line(r#"{"id":"2","type":"answer_tool_call","request_id":"mcp:1"}"#);
+        assert!(missing_body.is_err());
+        assert!(is_answer_tool_call_line(&missing_body));
+
+        // Malformed answer_tool_call (missing request_id) still bypasses deferred.
+        let missing_id = rpc::parse_line(r#"{"id":"3","type":"answer_tool_call","text":"ok"}"#);
+        assert!(missing_id.is_err());
+        assert!(is_answer_tool_call_line(&missing_id));
+
+        // Other malformed commands or valid non-answer_tool_call commands do NOT bypass.
+        let other_bad = rpc::parse_line(r#"{"id":"4","type":"prompt"}"#);
+        assert!(other_bad.is_err());
+        assert!(!is_answer_tool_call_line(&other_bad));
+        let steer = rpc::parse_line(r#"{"id":"5","type":"steer","text":"hi"}"#);
+        assert!(!is_answer_tool_call_line(&steer));
     }
 }

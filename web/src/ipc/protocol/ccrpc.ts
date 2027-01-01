@@ -144,7 +144,14 @@ export interface BtwEvent {
 
 /** What waits for an answer, as ccrpc reports it: one card each, by `request_id`, until its `request_end`. */
 export type RequestEvent =
-  PermissionRequestEvent | QuestionEvent | ChoiceEvent | RewindRequest | DialogEvent | UnrecognizedEvent | BtwEvent;
+  | PermissionRequestEvent
+  | QuestionEvent
+  | ChoiceEvent
+  | RewindRequest
+  | DialogEvent
+  | UnrecognizedEvent
+  | BtwEvent
+  | ToolCallRequestEvent;
 
 /** A request ccrpc reported is over (answered here or in the terminal, its tool ran, its screen went…). */
 export interface RequestEndEvent {
@@ -230,6 +237,34 @@ export interface HookEvent {
   request_id: string | null;
   blocking: boolean;
   input: Record<string, unknown>;
+}
+
+export interface ToolDef {
+  name: string;
+  description?: string;
+  input_schema?: Record<string, unknown>;
+}
+
+export interface ToolsStateData {
+  enabled: boolean;
+  tools: ToolDef[];
+}
+
+export interface AnswerToolCallData {
+  state: StateName;
+}
+
+export interface ToolCallRequestEvent {
+  type: "tool_call_request";
+  request_id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface ToolCallCancelledEvent {
+  type: "tool_call_cancelled";
+  request_id: string;
+  reason: string | null;
 }
 
 export interface TurnEndEvent {
@@ -409,6 +444,7 @@ export type EventMsg =
   | { type: "fatal"; message: string }
   | ForkEvent
   | HookEvent
+  | ToolCallCancelledEvent
   | { type: "session_exit" };
 
 export type StartFailedCode = "untrusted" | "exited" | "no_claude";

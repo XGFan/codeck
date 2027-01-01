@@ -188,7 +188,18 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
         }
         None => None,
     };
-    let mut claude_args = opts.build_claude_args()?;
+    let mcp_bridge = if opts.mcp_bridge_enabled() {
+        let exe = std::env::current_exe().context("找不到当前 ccrpc 可执行文件路径")?;
+        Some(crate::mcp::McpBridgeServer::start(
+            &hook::state_dir(),
+            &exe,
+            opts.custom_tools.clone(),
+        )?)
+    } else {
+        None
+    };
+    let mut claude_args =
+        opts.build_claude_args_with_bridge(mcp_bridge.as_ref().map(|b| b.config_path()))?;
     let sub_names: Vec<String> = opts
         .subscribe_hooks
         .iter()
@@ -257,6 +268,9 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
     e.set_initial_limits(opts.max_turns, opts.max_budget_usd);
     e.set_initial_hooks(opts.subscribe_hooks, extra_registered);
+    if let Some(bridge) = mcp_bridge {
+        e.set_mcp_bridge(bridge);
+    }
     e.starting_marker = starting_marker;
     e.made_pane = fork.is_none();
     e.launch_prompt_due = fork.is_none();

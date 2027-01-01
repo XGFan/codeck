@@ -7,6 +7,7 @@ pub mod launch;
 pub mod layout;
 pub mod locate;
 pub mod log;
+pub mod mcp;
 pub mod plugin;
 pub mod procfile;
 pub mod pty;

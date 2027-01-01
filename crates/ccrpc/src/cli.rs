@@ -21,7 +21,8 @@ const USAGE: &str = "用法：ccrpc [--toh-state-dir DIR] [--claude-config-dir D
             [--allowed-tools LIST] [--disallowed-tools LIST] [--tools LIST]
             [--add-dir DIR]… [--mcp-config PATH|JSON]… [--strict-mcp-config]
             [--setting-sources LIST] [--agents JSON|@FILE]
-            [--max-turns N] [--max-budget-usd USD] [--subscribe-hooks LIST] [-- claude 参数…]
+            [--max-turns N] [--max-budget-usd USD] [--subscribe-hooks LIST]
+            [--mcp-bridge] [--tool JSON|@FILE]… [--tool-file FILE]… [-- claude 参数…]
   ccrpc new … --fork <sessionId> [--fork-at <uuid>] [--fork-restore conversation|both] [--fork-title 标题] [-- claude 参数…]
   ccrpc attach [--log FILE] <Holder ID | sessionId>
   ccrpc ls [--json [--watch]]
@@ -62,6 +63,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
             crate::hook::run_hook(&args[1..]);
             Ok(())
         }
+        Some("mcp-bridge") => crate::mcp::run_stdio_bridge(&args[1..]),
         Some("plugin") => crate::plugin::cmd(&roots, &args[1..]),
         Some("ls") => cmd_ls(&roots, &args[1..]),
         Some(c @ ("hide" | "show")) => cmd_place(&roots, c, &args[1..]),
