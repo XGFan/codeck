@@ -272,7 +272,7 @@ impl Engine {
     }
 
     pub(super) fn send_prompt(&mut self, text: &str) -> CmdResult {
-        self.send_prompt_with(text, &[], false)
+        self.send_prompt_with(text, &[], false, None)
     }
 
     /// Image paths made absolute (Claude Code resolves a relative one against its own cwd); each
@@ -365,12 +365,21 @@ impl Engine {
     }
 
     /// `prompt`: `text` after `images`, or `parts` in order.
-    pub(super) fn send_input(&mut self, input: &rpc::Input, keep_draft: bool) -> CmdResult {
+    pub(super) fn send_input(
+        &mut self,
+        input: &rpc::Input,
+        keep_draft: bool,
+        output_schema: Option<&crate::structured::CompiledSchema>,
+    ) -> CmdResult {
         match input {
-            rpc::Input::Text { text, images } => self.send_prompt_with(text, images, keep_draft),
+            rpc::Input::Text { text, images } => {
+                self.send_prompt_with(text, images, keep_draft, output_schema)
+            }
             rpc::Input::Parts(_) => match Self::checked_input(input)? {
-                rpc::Input::Parts(parts) => self.send_parts(&parts, keep_draft),
-                rpc::Input::Text { text, .. } => self.send_prompt_with(&text, &[], keep_draft),
+                rpc::Input::Parts(parts) => self.send_parts(&parts, keep_draft, output_schema),
+                rpc::Input::Text { text, .. } => {
+                    self.send_prompt_with(&text, &[], keep_draft, output_schema)
+                }
             },
         }
     }
@@ -394,6 +403,7 @@ impl Engine {
         text: &str,
         images: &[String],
         keep_draft: bool,
+        output_schema: Option<&crate::structured::CompiledSchema>,
     ) -> CmdResult {
         self.require_prompt_ready()?;
         self.guardrails.check_before_input(false)?;
@@ -401,43 +411,77 @@ impl Engine {
         // A `!` command (`!` first, as in the TUI): run in its shell mode, the output going to
         // the model.
         if let Some(cmd) = clean.strip_prefix('!') {
+            if output_schema.is_some() {
+                return err("bad_request", "! 命令不支持 output_schema");
+            }
             if !images.is_empty() {
                 return err("bad_request", "! 命令不能带图片");
             }
             return self.send_bang(cmd.trim(), keep_draft);
         }
         if btw::is_btw(&clean) {
+            if output_schema.is_some() {
+                return err("bad_request", "/btw 不支持 output_schema");
+            }
             return self.send_btw(&clean, images, keep_draft);
         }
         let paths = Self::image_paths(images)?;
         self.prepare_input(keep_draft)?;
+        // Only activate/swap structured output AFTER all pre-send checks (not_idle, guardrails,
+        // input validation, draft check) have succeeded.
+        self.begin_structured_turn(output_schema)?;
         self.pending_images = Some(paths.clone());
-        self.paste_images(&paths)?;
+        if let Err(e) = self.paste_images(&paths) {
+            self.rollback_structured_turn();
+            return Err(e);
+        }
         let before = self.marks.seq;
         let hook_before = self.hook_seq;
-        self.paste_and_submit(&clean)?;
+        if let Err(e) = self.paste_and_submit(&clean) {
+            self.rollback_structured_turn();
+            return Err(e);
+        }
         // A one-line `/name …` may be a command that leaves no record (a panel).
         let slash = paths.is_empty() && is_slash_command(&clean);
-        self.confirm_prompt(
+        let res = self.confirm_prompt(
             &Typed::plain(clean, paths.len()),
             before,
             hook_before,
             slash,
-        )
+        );
+        if !matches!(&res, Ok(v) if v["delivered_as"] == "prompt") {
+            self.rollback_structured_turn();
+        }
+        res
     }
 
     /// Checked `parts` with images, pasted one by one, then Enter.
-    fn send_parts(&mut self, parts: &[rpc::Part], keep_draft: bool) -> CmdResult {
+    fn send_parts(
+        &mut self,
+        parts: &[rpc::Part],
+        keep_draft: bool,
+        output_schema: Option<&crate::structured::CompiledSchema>,
+    ) -> CmdResult {
         self.require_prompt_ready()?;
         self.guardrails.check_before_input(false)?;
         self.prepare_input(keep_draft)?;
+        self.begin_structured_turn(output_schema)?;
         self.pending_images = Some(Self::part_images(parts));
         let before = self.marks.seq;
         let hook_before = self.hook_seq;
-        self.paste_parts(parts)?;
-        self.input_box_now()?;
-        self.keys(key::ENTER)?;
-        self.confirm_prompt(&Typed::parts(parts), before, hook_before, false)
+        if let Err(e) = self
+            .paste_parts(parts)
+            .and_then(|()| self.input_box_now().map(|_| ()))
+            .and_then(|()| self.keys(key::ENTER))
+        {
+            self.rollback_structured_turn();
+            return Err(e);
+        }
+        let res = self.confirm_prompt(&Typed::parts(parts), before, hook_before, false);
+        if !matches!(&res, Ok(v) if v["delivered_as"] == "prompt") {
+            self.rollback_structured_turn();
+        }
+        res
     }
 
     /// After Enter: waits for the transcript to record `typed` (markers after `before`, hook
@@ -719,11 +763,12 @@ impl Engine {
         input: &rpc::Input,
         if_busy: Option<rpc::IfBusy>,
         keep_draft: bool,
+        output_schema: Option<&crate::structured::CompiledSchema>,
     ) -> CmdResult {
         match (if_busy, &self.state) {
             (Some(rpc::IfBusy::Steer), State::Busy) => self.steer_input(input),
             (Some(rpc::IfBusy::Steer), State::Waiting { .. }) => err("not_idle", "有请求在等作答"),
-            _ => self.send_input(input, keep_draft),
+            _ => self.send_input(input, keep_draft, output_schema),
         }
     }
 
@@ -1014,7 +1059,7 @@ impl Engine {
             let sent = if self.state == State::Busy {
                 self.steer_input(input)
             } else {
-                self.send_input(input, false)
+                self.send_input(input, false, None)
             };
             let sent = sent.map_err(|(code, msg)| (code, format!("{msg}（{id} 没有放回）")))?;
             if let Some(q) = sent["queue_id"].as_str() {
@@ -1556,7 +1601,7 @@ mod tests {
         let mut h = fake_holder(box_screen("half typed draft"), false);
         let err = h
             .engine
-            .prompt_cmd(&Input::text("continue"), None, true)
+            .prompt_cmd(&Input::text("continue"), None, true, None)
             .unwrap_err();
         assert_eq!(err, ("has_draft", "输入框里有未发送的内容".into()));
         assert!(h.inputs.lock().unwrap().is_empty());
@@ -1568,7 +1613,7 @@ mod tests {
             Part::Image(img.display().to_string()),
             Part::Text(" look".into()),
         ]);
-        let err = h.engine.prompt_cmd(&parts, None, true).unwrap_err();
+        let err = h.engine.prompt_cmd(&parts, None, true, None).unwrap_err();
         assert_eq!(err, ("has_draft", "输入框里有未发送的内容".into()));
         assert!(h.inputs.lock().unwrap().is_empty());
         h.engine.conn.detach();
@@ -1579,7 +1624,7 @@ mod tests {
         let mut h = fake_holder(btw.into(), false);
         let err = h
             .engine
-            .prompt_cmd(&Input::text("continue"), None, true)
+            .prompt_cmd(&Input::text("continue"), None, true, None)
             .unwrap_err();
         assert_eq!(err.0, "btw_open");
         assert!(h.inputs.lock().unwrap().is_empty());
@@ -1589,7 +1634,7 @@ mod tests {
         let mut h = fake_holder("\x1b[2J\x1b[Hjust some text\r\n".into(), false);
         let err = h
             .engine
-            .prompt_cmd(&Input::text("continue"), None, true)
+            .prompt_cmd(&Input::text("continue"), None, true, None)
             .unwrap_err();
         assert_eq!(err.0, "unrecognized_screen");
         assert!(h.inputs.lock().unwrap().is_empty());
@@ -1602,7 +1647,7 @@ mod tests {
         let mut h = fake_holder(box_screen("\x1b[0;2mTry \"edit\"\x1b[0m"), true);
         let res = h
             .engine
-            .prompt_cmd(&Input::text("continue"), None, true)
+            .prompt_cmd(&Input::text("continue"), None, true, None)
             .unwrap();
         assert_eq!(res["delivered_as"], "prompt");
         assert_eq!(res["uuid"], "u-sent");
@@ -1618,7 +1663,12 @@ mod tests {
         h.engine.state = State::Busy;
         let res = h
             .engine
-            .prompt_cmd(&Input::text("steer now"), Some(rpc::IfBusy::Steer), true)
+            .prompt_cmd(
+                &Input::text("steer now"),
+                Some(rpc::IfBusy::Steer),
+                true,
+                None,
+            )
             .unwrap();
         assert_eq!(res["delivered_as"], "prompt");
         let sent = h.inputs.lock().unwrap().clone();
@@ -1629,6 +1679,87 @@ mod tests {
                 b"\x1b[200~steer now\x1b[201~".to_vec(),
                 key::ENTER.to_vec(),
             ]
+        );
+        h.engine.conn.detach();
+    }
+
+    #[test]
+    fn rejected_prompt_preserves_inflight_schema_and_previous_structured_output() {
+        let schema_a = crate::structured::CompiledSchema::compile(json!({
+            "type": "object",
+            "properties": { "a": { "type": "integer" } },
+            "required": ["a"],
+            "additionalProperties": false
+        }))
+        .unwrap();
+        let schema_b = crate::structured::CompiledSchema::compile(json!({
+            "type": "object",
+            "properties": { "b": { "type": "string" } },
+            "required": ["b"],
+            "additionalProperties": false
+        }))
+        .unwrap();
+
+        let mut h = fake_holder(box_screen("draft"), false);
+        h.engine.set_initial_output_schema(Some(schema_a.clone()));
+        // Complete one turn so `last_output` is populated.
+        h.engine.structured.begin_turn(None);
+        h.engine.structured.on_tool_call(json!({"a": 10})).unwrap();
+        let mut turn1 =
+            json!({"type": "turn_end", "last_text": "done", "aborted": false, "error": null});
+        h.engine.finish_structured_turn(&mut turn1);
+        assert_eq!(turn1["structured_output"], json!({"a": 10}));
+
+        // Start an in-flight turn with schema_a and mark session Busy.
+        h.engine.structured.begin_turn(None);
+        h.engine.state = State::Busy;
+
+        // 1) `not_idle` prompt with schema_b must NOT touch active schema or last_output.
+        let err = h
+            .engine
+            .prompt_cmd(&Input::text("second"), None, false, Some(&schema_b))
+            .unwrap_err();
+        assert_eq!(err.0, "not_idle");
+        assert_eq!(h.engine.structured.active_schema(), Some(&schema_a));
+        assert_eq!(
+            h.engine.structured.status_json(false)["last_output"],
+            json!({"a": 10})
+        );
+        // In-flight turn still accepts schema_a and rejects schema_b.
+        assert!(h.engine.structured.on_tool_call(json!({"b": "x"})).is_err());
+        assert!(h.engine.structured.on_tool_call(json!({"a": 20})).is_ok());
+
+        // Finish in-flight turn and verify schema_a output arrived intact.
+        let mut turn2 =
+            json!({"type": "turn_end", "last_text": "done", "aborted": false, "error": null});
+        h.engine.finish_structured_turn(&mut turn2);
+        assert_eq!(turn2["structured_output"], json!({"a": 20}));
+
+        // 2) `has_draft` rejection while idle must NOT touch active schema or last_output.
+        h.engine.state = State::Idle;
+        let err = h
+            .engine
+            .prompt_cmd(&Input::text("third"), None, true, Some(&schema_b))
+            .unwrap_err();
+        assert_eq!(err.0, "has_draft");
+        assert_eq!(h.engine.structured.active_schema(), Some(&schema_a));
+        assert_eq!(
+            h.engine.structured.status_json(false)["last_output"],
+            json!({"a": 20})
+        );
+
+        // 3) `guardrail_reached` rejection must NOT touch active schema or last_output.
+        h.engine.set_initial_limits(Some(1), None);
+        h.engine.guardrails.record_turn_end();
+        let err = h
+            .engine
+            .prompt_cmd(&Input::text("fourth"), None, false, Some(&schema_b))
+            .unwrap_err();
+        assert_eq!(err.0, "guardrail_reached");
+        assert_eq!(h.engine.structured.active_schema(), Some(&schema_a));
+        assert_eq!(
+            h.engine.structured.status_json(false)["last_output"],
+            json!({"a": 20})
         );
         h.engine.conn.detach();
     }

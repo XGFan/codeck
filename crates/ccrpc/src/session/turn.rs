@@ -1015,6 +1015,7 @@ impl Engine {
             match o {
                 // Idle until now is not this turn's: count afresh.
                 TurnOut::Opened => {
+                    self.structured.ensure_turn_started();
                     if self.idle_at.is_some() {
                         self.idle_at = Some(Instant::now());
                     }
@@ -1033,6 +1034,7 @@ impl Engine {
                     if let Some(reason) = self.guardrails.record_turn_end() {
                         v["stop_reason"] = json!(reason.as_str());
                     }
+                    self.finish_structured_turn(&mut v);
                     self.settle_armed = true;
                     self.emit(v)
                 }

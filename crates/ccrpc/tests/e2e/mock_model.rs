@@ -293,6 +293,47 @@ pub(crate) fn mock_model() -> String {
                         }
                     }
                 }
+                const STRUCTURED_MCP: &str = "mcp__ccrpc__structured_output";
+                if tool.is_none() && has_tool(STRUCTURED_MCP) {
+                    if asked("MOCK-STRUCTURED-COEXIST") > 0 {
+                        let lookup_mcp = "mcp__ccrpc__lookup";
+                        if called(lookup_mcp) == 0 && has_tool(lookup_mcp) {
+                            tool = Some((lookup_mcp.into(), json!({"query": "item"})));
+                        } else if called(STRUCTURED_MCP) == 0 {
+                            tool = Some((
+                                STRUCTURED_MCP.into(),
+                                json!({"answer": "from-lookup", "confidence": 0.8}),
+                            ));
+                        }
+                    } else if asked("MOCK-STRUCTURED-RETRY") > 0 {
+                        match called(STRUCTURED_MCP) {
+                            0 => {
+                                tool = Some((STRUCTURED_MCP.into(), json!({"answer": 123})));
+                            }
+                            1 => {
+                                tool = Some((
+                                    STRUCTURED_MCP.into(),
+                                    json!({"answer": "fixed", "confidence": 1.0}),
+                                ));
+                            }
+                            _ => {}
+                        }
+                    } else if asked("MOCK-STRUCTURED-SLOW") > 0
+                        && asked("MOCK-STRUCTURED-SLOW") + asked("MOCK-STRUCTURED-OK")
+                            > called(STRUCTURED_MCP)
+                    {
+                        std::thread::sleep(Duration::from_secs(3));
+                        tool = Some((
+                            STRUCTURED_MCP.into(),
+                            json!({"answer": "slow-ok", "confidence": 0.5}),
+                        ));
+                    } else if asked("MOCK-STRUCTURED-OK") > called(STRUCTURED_MCP) {
+                        tool = Some((
+                            STRUCTURED_MCP.into(),
+                            json!({"answer": "forty-two", "confidence": 0.95}),
+                        ));
+                    }
+                }
                 let mcp_result_reply = if tool.is_none()
                     && (asked("MOCK-MCP-CALL") > 0 || asked("MOCK-MCP-CJK") > 0)
                     && let Some(last_tr) = user.iter().rev().find(|b| b["type"] == "tool_result")
@@ -5161,5 +5202,193 @@ fn mock_model_custom_tool_cleared_after_disconnect() {
     assert!(
         text.contains("No such tool available") || text.contains("MCP-TOOL-MISSING"),
         "expected tool to be removed after disconnect, got: {t2}"
+    );
+}
+
+/// Step 5: `--output-schema` exposes the internal `mcp__ccrpc__structured_output` tool, validates
+/// the payload with `jsonschema`, and emits `turn_end.structured_output` without surfacing any
+/// `tool_call_request` event.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_structured_output_happy_path() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let schema = r#"{"type":"object","properties":{"answer":{"type":"string"},"confidence":{"type":"number"}},"required":["answer","confidence"],"additionalProperties":false}"#;
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--output-schema", schema]);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    // Internal structured_output tool is hidden from user custom tool state.
+    let tools = rpc.call("t1", json!({"type": "set_tools"}));
+    assert_eq!(tools["enabled"], true, "{tools}");
+    assert_eq!(tools["tools"], json!([]), "{tools}");
+
+    rpc.forget();
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-STRUCTURED-OK"}),
+    );
+    let t = rpc.event("turn_end", Duration::from_secs(60));
+    assert_eq!(t["aborted"], false, "{t}");
+    assert_eq!(
+        t["structured_output"],
+        json!({"answer": "forty-two", "confidence": 0.95}),
+        "{t}"
+    );
+    assert!(t.get("structured_output_error").is_none(), "{t}");
+    assert!(
+        !rpc.seen.iter().any(|v| v["type"] == "tool_call_request"),
+        "internal structured_output call must not emit tool_call_request"
+    );
+
+    let st = rpc.call("s1", json!({"type": "set_output_schema"}));
+    assert_eq!(
+        st["last_output"],
+        json!({"answer": "forty-two", "confidence": 0.95}),
+        "{st}"
+    );
+}
+
+/// Step 5: invalid `structured_output` payload returns `isError: true` with validation errors so
+/// Claude retries within the same turn and succeeds.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_structured_output_validation_retry() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let schema = r#"{"type":"object","properties":{"answer":{"type":"string"},"confidence":{"type":"number"}},"required":["answer","confidence"],"additionalProperties":false}"#;
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--output-schema", schema]);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.forget();
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-STRUCTURED-RETRY"}),
+    );
+    let t = rpc.event("turn_end", Duration::from_secs(60));
+    assert_eq!(t["aborted"], false, "{t}");
+    assert_eq!(
+        t["structured_output"],
+        json!({"answer": "fixed", "confidence": 1.0}),
+        "{t}"
+    );
+    assert!(t.get("structured_output_error").is_none(), "{t}");
+}
+
+/// Step 5: a rejected `prompt` (`not_idle`) with a different `output_schema` must leave the
+/// in-flight turn's active schema and previous `last_output` completely untouched.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_structured_output_not_idle_preserves_inflight() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let schema = r#"{"type":"object","properties":{"answer":{"type":"string"},"confidence":{"type":"number"}},"required":["answer","confidence"],"additionalProperties":false}"#;
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--output-schema", schema]);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    // First turn populates last_output.
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-STRUCTURED-OK"}),
+    );
+    let t1 = rpc.event("turn_end", Duration::from_secs(60));
+    assert_eq!(
+        t1["structured_output"],
+        json!({"answer": "forty-two", "confidence": 0.95}),
+        "{t1}"
+    );
+    until_idle(&mut rpc);
+
+    // Second turn is slow; while busy, send a prompt with a different schema (rejected as not_idle).
+    rpc.forget();
+    rpc.call(
+        "p2",
+        json!({"type": "prompt", "text": "MOCK-STRUCTURED-SLOW"}),
+    );
+    rpc.send(json!({
+        "id": "p3",
+        "type": "prompt",
+        "text": "should fail",
+        "output_schema": {"type": "object", "properties": {"other": {"type": "integer"}}, "required": ["other"]}
+    }));
+    let r = rpc.until("响应 p3", Duration::from_secs(20), |v| {
+        v["type"] == "response" && v["id"] == "p3"
+    });
+    assert_eq!(r["error"]["code"], "not_idle", "{r}");
+
+    // During the busy turn, last_output is still the first turn's output and active_schema is intact.
+    let st = rpc.call("s1", json!({"type": "set_output_schema"}));
+    assert_eq!(
+        st["last_output"],
+        json!({"answer": "forty-two", "confidence": 0.95}),
+        "{st}"
+    );
+    assert_eq!(
+        st["active_schema"]["required"],
+        json!(["answer", "confidence"]),
+        "{st}"
+    );
+
+    let t2 = rpc.event("turn_end", Duration::from_secs(60));
+    assert_eq!(
+        t2["structured_output"],
+        json!({"answer": "slow-ok", "confidence": 0.5}),
+        "{t2}"
+    );
+}
+
+/// Step 5: structured output coexists cleanly with user custom tools (`--tool`) on the same MCP
+/// bridge; user tools emit `tool_call_request`, while `structured_output` is handled internally.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_structured_output_coexists_with_custom_tool() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let tool_spec = r#"{"name":"lookup","description":"Lookup item","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}"#;
+    let schema = r#"{"type":"object","properties":{"answer":{"type":"string"},"confidence":{"type":"number"}},"required":["answer","confidence"],"additionalProperties":false}"#;
+    let mut rpc = Rpc::start_in(
+        &env,
+        &env.work,
+        &["--tool", tool_spec, "--output-schema", schema],
+    );
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.forget();
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-STRUCTURED-COEXIST"}),
+    );
+    let req = loop {
+        let ev = rpc.until(
+            "tool_call_request or permission",
+            Duration::from_secs(60),
+            |v| v["type"] == "tool_call_request" || v["type"] == "permission_request",
+        );
+        if ev["type"] == "permission_request" {
+            rpc.call(
+                "ap1",
+                json!({"type": "answer_permission", "request_id": ev["request_id"], "decision": "allow"}),
+            );
+            continue;
+        }
+        break ev;
+    };
+    assert_eq!(req["tool_name"], "lookup", "{req}");
+    let rid = req["request_id"].as_str().unwrap().to_string();
+    rpc.call(
+        "at1",
+        json!({"type": "answer_tool_call", "request_id": rid, "text": "lookup-data"}),
+    );
+    let t = rpc.event("turn_end", Duration::from_secs(60));
+    assert_eq!(t["aborted"], false, "{t}");
+    assert_eq!(
+        t["structured_output"],
+        json!({"answer": "from-lookup", "confidence": 0.8}),
+        "{t}"
+    );
+    assert!(
+        !rpc.seen
+            .iter()
+            .any(|v| v["type"] == "tool_call_request" && v["tool_name"] == "structured_output"),
+        "structured_output must never emit tool_call_request"
     );
 }

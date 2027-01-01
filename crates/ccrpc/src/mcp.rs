@@ -32,6 +32,13 @@ use crate::wake::Wake;
 /// MCP server name registered in the private `--mcp-config` JSON.
 pub const MCP_SERVER_NAME: &str = "ccrpc";
 
+/// Reserved internal tool name used by `ccrpc` structured output capture.
+/// User custom tools cannot register, overwrite, or unregister this name.
+pub const STRUCTURED_OUTPUT_TOOL_NAME: &str = "structured_output";
+
+/// Full Claude Code MCP tool name for the reserved structured output tool.
+pub const STRUCTURED_OUTPUT_MCP_TOOL: &str = "mcp__ccrpc__structured_output";
+
 /// Default MCP protocol version advertised by the bridge.
 pub const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -78,9 +85,10 @@ pub struct ToolDef {
 }
 
 impl ToolDef {
-    /// Validates a tool definition (`name` identifier and object `input_schema`).
+    /// Validates a user custom tool definition (`name` identifier, not reserved, and object
+    /// `input_schema`).
     pub fn validate(&self) -> Result<(), String> {
-        validate_tool_name(&self.name)?;
+        validate_user_tool_name(&self.name)?;
         let Some(obj) = self.input_schema.as_object() else {
             return Err(format!(
                 "工具 {} 的 input_schema 必须是 JSON 对象",
@@ -187,6 +195,15 @@ pub fn validate_tool_name(name: &str) -> Result<(), String> {
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
         return Err(format!("工具名只能包含字母、数字、_、-：{name:?}"));
+    }
+    Ok(())
+}
+
+/// Validates a user-facing custom tool name, additionally rejecting reserved internal tool names.
+pub fn validate_user_tool_name(name: &str) -> Result<(), String> {
+    validate_tool_name(name)?;
+    if name == STRUCTURED_OUTPUT_TOOL_NAME {
+        return Err(format!("工具名 {name} 为结构化输出保留，不能注册或注销"));
     }
     Ok(())
 }
@@ -312,19 +329,43 @@ pub fn check_tool_result_size(
 pub struct McpBridgeServer {
     socket_path: PathBuf,
     config_path: PathBuf,
-    tools: Arc<RwLock<Vec<ToolDef>>>,
+    /// User-registered custom tools (`--tool`, `register_tools`, `set_tools`, `unregister_tools`).
+    user_tools: Arc<RwLock<Vec<ToolDef>>>,
+    /// Reserved internal tool (e.g. `structured_output`), isolated from user tool mutations.
+    internal_tool: Arc<RwLock<Option<ToolDef>>>,
     clients: Arc<Mutex<HashMap<u64, BridgeClient>>>,
     rx: Receiver<BridgeEvent>,
     wake: Arc<RwLock<Option<Arc<Wake>>>>,
     shutdown: Arc<AtomicBool>,
 }
 
+fn combine_tools(user: &[ToolDef], internal: Option<&ToolDef>) -> Vec<ToolDef> {
+    let mut out = Vec::with_capacity(user.len() + usize::from(internal.is_some()));
+    out.extend(user.iter().cloned());
+    if let Some(t) = internal {
+        out.push(t.clone());
+    }
+    out
+}
+
 impl McpBridgeServer {
     /// Binds a private Unix socket under `<state_dir>/s/` and writes the private MCP config JSON.
     pub fn start(state_dir: &Path, exe: &Path, initial_tools: Vec<ToolDef>) -> Result<Self> {
+        Self::start_with_internal(state_dir, exe, initial_tools, None)
+    }
+
+    /// Binds a private Unix socket with both user custom tools and an optional reserved internal
+    /// tool (such as `structured_output`).
+    pub fn start_with_internal(
+        state_dir: &Path,
+        exe: &Path,
+        initial_tools: Vec<ToolDef>,
+        initial_internal_tool: Option<ToolDef>,
+    ) -> Result<Self> {
         use std::os::unix::fs::PermissionsExt;
 
-        check_tools_sync_size(&initial_tools).map_err(anyhow::Error::msg)?;
+        let combined = combine_tools(&initial_tools, initial_internal_tool.as_ref());
+        check_tools_sync_size(&combined).map_err(anyhow::Error::msg)?;
 
         let sock_dir = state_dir.join("s");
         crate::hook::private_dir(&sock_dir)?;
@@ -356,13 +397,15 @@ impl McpBridgeServer {
         }))?;
         crate::hook::write_private(&config_path, &config_bytes)?;
 
-        let tools = Arc::new(RwLock::new(initial_tools));
+        let user_tools = Arc::new(RwLock::new(initial_tools));
+        let internal_tool = Arc::new(RwLock::new(initial_internal_tool));
         let clients: Arc<Mutex<HashMap<u64, BridgeClient>>> = Arc::new(Mutex::new(HashMap::new()));
         let (ev_tx, ev_rx) = mpsc::channel();
         let wake: Arc<RwLock<Option<Arc<Wake>>>> = Arc::new(RwLock::new(None));
         let shutdown = Arc::new(AtomicBool::new(false));
 
-        let accept_tools = tools.clone();
+        let accept_user_tools = user_tools.clone();
+        let accept_internal_tool = internal_tool.clone();
         let accept_clients = clients.clone();
         let accept_wake = wake.clone();
         let accept_shutdown = shutdown.clone();
@@ -379,10 +422,18 @@ impl McpBridgeServer {
                     continue;
                 };
                 let (c_tx, c_rx) = mpsc::channel::<Vec<u8>>();
-                // Hold `clients` lock before snapshotting `tools`, enqueuing initial sync, and
+                // Hold `clients` lock before snapshotting tools, enqueuing initial sync, and
                 // registering the client so no concurrent tool update can slip through the gap.
                 if let Ok(mut guard) = accept_clients.lock() {
-                    let snapshot = accept_tools.read().map(|g| g.clone()).unwrap_or_default();
+                    let u = accept_user_tools
+                        .read()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let i = accept_internal_tool
+                        .read()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let snapshot = combine_tools(&u, i.as_ref());
                     if let Ok(bytes) = encode_from_engine(&BridgeFromEngine::ToolsSync {
                         tools: snapshot,
                         notify: false,
@@ -464,7 +515,8 @@ impl McpBridgeServer {
         Ok(Self {
             socket_path,
             config_path,
-            tools,
+            user_tools,
+            internal_tool,
             clients,
             rx: ev_rx,
             wake,
@@ -495,15 +547,49 @@ impl McpBridgeServer {
         self.rx.try_recv().ok()
     }
 
-    /// Returns a snapshot of the currently registered tools.
+    /// Returns a snapshot of the currently registered user custom tools (excluding internal tools).
     pub fn tools(&self) -> Vec<ToolDef> {
-        self.tools.read().map(|g| g.clone()).unwrap_or_default()
+        self.user_tools
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
-    /// Replaces the tool list; broadcasts `ToolsSync { notify: true }` if it changed.
+    /// Updates the reserved internal tool (e.g. `structured_output`); broadcasts `ToolsSync` if
+    /// it changed without affecting user custom tools.
+    pub fn set_internal_tool(&self, next: Option<ToolDef>) -> Result<(), String> {
+        let user = self
+            .user_tools
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let combined = combine_tools(&user, next.as_ref());
+        check_tools_sync_size(&combined)?;
+        let changed = if let Ok(mut guard) = self.internal_tool.write() {
+            let changed = *guard != next;
+            if changed {
+                *guard = next;
+            }
+            changed
+        } else {
+            false
+        };
+        if changed {
+            self.broadcast_tools(combined);
+        }
+        Ok(())
+    }
+
+    /// Replaces the user tool list; broadcasts `ToolsSync { notify: true }` if it changed.
     pub fn set_tools(&self, next: Vec<ToolDef>) -> Result<Vec<ToolDef>, String> {
-        check_tools_sync_size(&next)?;
-        let changed = if let Ok(mut guard) = self.tools.write() {
+        let internal = self
+            .internal_tool
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let combined = combine_tools(&next, internal.as_ref());
+        check_tools_sync_size(&combined)?;
+        let changed = if let Ok(mut guard) = self.user_tools.write() {
             let changed = *guard != next;
             if changed {
                 *guard = next.clone();
@@ -513,14 +599,20 @@ impl McpBridgeServer {
             false
         };
         if changed {
-            self.broadcast_tools(next.clone());
+            self.broadcast_tools(combined);
         }
         Ok(next)
     }
 
-    /// Adds or updates tools by name; broadcasts `ToolsSync { notify: true }` if anything changed.
+    /// Adds or updates user tools by name; broadcasts `ToolsSync { notify: true }` if anything
+    /// changed.
     pub fn register_tools(&self, additions: Vec<ToolDef>) -> Result<Vec<ToolDef>, String> {
-        let (snapshot, changed) = if let Ok(mut guard) = self.tools.write() {
+        let internal = self
+            .internal_tool
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let (snapshot, combined, changed) = if let Ok(mut guard) = self.user_tools.write() {
             let mut candidate = guard.clone();
             let mut changed = false;
             for tool in additions {
@@ -534,31 +626,39 @@ impl McpBridgeServer {
                     changed = true;
                 }
             }
-            check_tools_sync_size(&candidate)?;
+            let combined = combine_tools(&candidate, internal.as_ref());
+            check_tools_sync_size(&combined)?;
             if changed {
                 *guard = candidate.clone();
             }
-            (candidate, changed)
+            (candidate, combined, changed)
         } else {
-            (Vec::new(), false)
+            (Vec::new(), Vec::new(), false)
         };
         if changed {
-            self.broadcast_tools(snapshot.clone());
+            self.broadcast_tools(combined);
         }
         Ok(snapshot)
     }
 
-    /// Removes tools by name; broadcasts `ToolsSync { notify: true }` if any tool was removed.
+    /// Removes user tools by name; broadcasts `ToolsSync { notify: true }` if any tool was removed.
     pub fn unregister_tools(&self, names: &[String]) -> Vec<ToolDef> {
-        let (snapshot, changed) = if let Ok(mut guard) = self.tools.write() {
+        let internal = self
+            .internal_tool
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let (snapshot, combined, changed) = if let Ok(mut guard) = self.user_tools.write() {
             let before = guard.len();
             guard.retain(|t| !names.iter().any(|n| n == &t.name));
-            (guard.clone(), guard.len() != before)
+            let snapshot = guard.clone();
+            let combined = combine_tools(&snapshot, internal.as_ref());
+            (snapshot, combined, guard.len() != before)
         } else {
-            (Vec::new(), false)
+            (Vec::new(), Vec::new(), false)
         };
         if changed {
-            self.broadcast_tools(snapshot.clone());
+            self.broadcast_tools(combined);
         }
         snapshot
     }
@@ -1857,5 +1957,86 @@ mod tests {
         assert!(validate_tool_name("x.y").is_err());
         assert!(validate_tool_name(&"a".repeat(117)).is_err());
         assert!(validate_tool_name("bad name").is_err());
+        assert!(validate_user_tool_name(STRUCTURED_OUTPUT_TOOL_NAME).is_err());
+        assert!(
+            ToolDef::from_json_value(&json!({"name": STRUCTURED_OUTPUT_TOOL_NAME}), "test")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn internal_structured_output_tool_is_isolated_from_user_tools() {
+        let mut h = BridgeHarness::start(vec![sample_tool("user_a")], Duration::from_secs(5));
+        h.initialize();
+
+        let internal = ToolDef {
+            name: STRUCTURED_OUTPUT_TOOL_NAME.into(),
+            description: Some("Return structured output".into()),
+            input_schema: default_input_schema(),
+        };
+        h.server.set_internal_tool(Some(internal)).unwrap();
+        let notif = h.recv();
+        assert_eq!(notif["method"], "notifications/tools/list_changed");
+
+        // `tools()` only exposes user tools, never the internal structured_output tool.
+        assert_eq!(
+            h.server
+                .tools()
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["user_a"]
+        );
+
+        // `tools/list` on the MCP bridge exposes both user tools and structured_output.
+        h.send(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}));
+        let list = h.recv();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["user_a", STRUCTURED_OUTPUT_TOOL_NAME]);
+
+        // User tool mutations (register, set, unregister) never drop or overwrite internal_tool.
+        h.server
+            .register_tools(vec![sample_tool("user_b")])
+            .unwrap();
+        let _ = h.recv(); // list_changed
+        h.server.set_tools(vec![sample_tool("user_c")]).unwrap();
+        let _ = h.recv(); // list_changed
+        h.server.unregister_tools(&["user_c".to_string()]);
+        let _ = h.recv(); // list_changed
+        assert!(h.server.tools().is_empty());
+
+        h.send(json!({"jsonrpc": "2.0", "id": 11, "method": "tools/list"}));
+        let list = h.recv();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, vec![STRUCTURED_OUTPUT_TOOL_NAME]);
+
+        // Clearing internal_tool removes only structured_output, leaving user tools intact.
+        h.server
+            .register_tools(vec![sample_tool("user_d")])
+            .unwrap();
+        let _ = h.recv(); // list_changed
+        h.server.set_internal_tool(None).unwrap();
+        let _ = h.recv(); // list_changed
+        h.send(json!({"jsonrpc": "2.0", "id": 12, "method": "tools/list"}));
+        let list = h.recv();
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["user_d"]);
+
+        h.close();
     }
 }

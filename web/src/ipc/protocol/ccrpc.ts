@@ -267,6 +267,13 @@ export interface ToolCallCancelledEvent {
   reason: string | null;
 }
 
+export interface OutputSchemaData {
+  schema: Record<string, unknown> | null;
+  active_schema: Record<string, unknown> | null;
+  last_output: unknown;
+  bridge_enabled: boolean;
+}
+
 export interface TurnEndEvent {
   type: "turn_end";
   prompt_id: string | null;
@@ -285,6 +292,10 @@ export interface TurnEndEvent {
   api_cost: number | null;
   /** Present only when a turn or budget guardrail stopped or capped this turn. */
   stop_reason?: TurnStopReason;
+  /** Validated structured output value for this turn, when an output schema was active and satisfied. */
+  structured_output?: unknown;
+  /** Present only when an output schema was active for this turn and validation failed or no output was produced. */
+  structured_output_error?: string | null;
 }
 
 /** `id`: the last main-line assistant message's model id (null right after `/model`); `name`: what to show. */

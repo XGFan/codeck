@@ -43,6 +43,7 @@ mod reported;
 mod requests;
 mod rewind;
 mod startup;
+mod structured;
 mod tasks;
 mod turn;
 
@@ -227,6 +228,8 @@ pub struct Engine {
     mcp_bridge: Option<crate::mcp::McpBridgeServer>,
     /// In-flight custom tool calls awaiting `answer_tool_call`.
     pending_tool_calls: mcp::PendingToolCalls,
+    /// Structured output JSON Schema & per-turn capture state.
+    structured: structured::StructuredOutputState,
     /// Monotonic counter incremented when a blocking `UserPromptSubmit` hook blocks a prompt.
     blocked_prompt_seq: u64,
     /// Something typed by hand was in the input box as that prompt was blocked: Claude Code adds the
@@ -465,6 +468,7 @@ fn serves_in_wait(c: &Command) -> bool {
             | Command::UnregisterTools { .. }
             | Command::SetTools { .. }
             | Command::AnswerToolCall { .. }
+            | Command::SetOutputSchema { .. }
     )
 }
 
@@ -526,6 +530,7 @@ impl Engine {
             pending_hook_seq: 0,
             mcp_bridge: None,
             pending_tool_calls: mcp::PendingToolCalls::default(),
+            structured: structured::StructuredOutputState::default(),
             blocked_prompt_seq: 0,
             blocked_over_draft: false,
             pre_tools: VecDeque::new(),
@@ -955,6 +960,8 @@ impl Engine {
                 self.info_sent = None;
                 self.clear_pending_hooks();
                 self.clear_pending_tool_calls();
+                let restored_tool = self.structured.on_session_changed();
+                let _ = self.sync_structured_tool(restored_tool);
                 self.reported.clear();
                 self.announced = None;
                 self.tasks_sent = None;
@@ -1719,7 +1726,8 @@ impl Engine {
                 input,
                 if_busy,
                 keep_draft,
-            } => self.prompt_cmd(input, *if_busy, *keep_draft),
+                output_schema,
+            } => self.prompt_cmd(input, *if_busy, *keep_draft, output_schema.as_ref()),
             Command::SetMode { mode } => self.set_mode(*mode),
             Command::GetTasks => Ok(json!({"tasks": self.tasks()})),
             Command::StopTask { task_id } => self.stop_task(task_id),
@@ -1791,6 +1799,7 @@ impl Engine {
                 content,
                 is_error,
             } => self.answer_tool_call(request_id, content, *is_error),
+            Command::SetOutputSchema { schema } => self.set_output_schema(schema),
             Command::AnswerQuestion {
                 request_id,
                 answers,

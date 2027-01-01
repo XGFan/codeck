@@ -962,6 +962,9 @@
         },
         {
           "$ref": "#/$defs/commands/answer_tool_call"
+        },
+        {
+          "$ref": "#/$defs/commands/set_output_schema"
         }
       ]
     },
@@ -1010,6 +1013,13 @@
             "type": "boolean",
             "default": false,
             "description": "为 true 时，发送前输入框里有未发送的内容就不按任何键，报 has_draft；读不出输入框（/btw 面板开着、屏幕认不出）时照常报错，同样不按任何键。if_busy 为 steer 走插话路径时不受影响。"
+          },
+          "output_schema": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "仅对本轮生效的 JSON Schema 覆盖：对象表示使用该 schema，null 表示本轮禁用结构化输出，省略沿用 Session 默认 schema。与 if_busy: steer 互斥；无效 schema 直接报 bad_request 且不改动任何状态。"
           }
         },
         "required": [
@@ -2036,6 +2046,30 @@
           "request_id"
         ],
         "additionalProperties": false
+      },
+      "set_output_schema": {
+        "title": "set_output_schema",
+        "description": "设置（传 schema 对象）、清除（传 schema: null）或查询（省略 schema）Session 默认结构化输出 JSON Schema。编译失败报 bad_request 且不改动原状态；非 idle 时不会改动当前进行中轮次的 active_schema。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "set_output_schema"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "schema": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "JSON Schema 对象；null 清除默认 schema；省略为查询当前状态。"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
       }
     },
     "response_data": {
@@ -2646,6 +2680,40 @@
         "required": [
           "state"
         ]
+      },
+      "output_schema_state": {
+        "title": "output_schema_state",
+        "description": "当前结构化输出 schema 与最近一次校验结果。",
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Session 默认 JSON Schema，未配置为 null。"
+          },
+          "active_schema": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "当前进行中轮次生效的 JSON Schema；未在结构化轮次中为 null。"
+          },
+          "last_output": {
+            "description": "最近一次校验通过的结构化输出值，尚无则为 null。"
+          },
+          "bridge_enabled": {
+            "type": "boolean",
+            "description": "Session 启动时是否启用了 MCP 桥接（含内部 structured_output 工具）。"
+          }
+        },
+        "required": [
+          "schema",
+          "active_schema",
+          "last_output",
+          "bridge_enabled"
+        ]
       }
     },
     "response_success": {
@@ -3042,6 +3110,16 @@
             },
             "data": {
               "$ref": "#/$defs/response_data/answer_tool_call"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "set_output_schema"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/output_schema_state"
             }
           }
         }
@@ -3445,6 +3523,16 @@
               "budget_unknown_pricing"
             ],
             "description": "触发轮次或 Cost 上限而结束或中止本轮时的原因；未触发上限时不出现。"
+          },
+          "structured_output": {
+            "description": "本轮配置了结构化输出 schema 且校验通过时的 JSON 值；未启用或校验失败时不出现。"
+          },
+          "structured_output_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "本轮配置了结构化输出 schema 但未产生合法输出时的错误说明；未启用或校验通过时不出现。"
           },
           "background_tasks": {
             "type": "array",

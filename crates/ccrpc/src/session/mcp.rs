@@ -110,6 +110,10 @@ impl Engine {
                     name,
                     arguments,
                 } => {
+                    if name == crate::mcp::STRUCTURED_OUTPUT_TOOL_NAME {
+                        self.handle_structured_output_tool_call(client_id, call_id, arguments);
+                        continue;
+                    }
                     let request_id = self
                         .pending_tool_calls
                         .push(client_id, call_id.clone())
