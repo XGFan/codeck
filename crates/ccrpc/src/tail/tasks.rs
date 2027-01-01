@@ -55,7 +55,7 @@ pub struct BgTask {
     pub agent_id: Option<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Tasks {
     /// In start order.
     list: Vec<BgTask>,

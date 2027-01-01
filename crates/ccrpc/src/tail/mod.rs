@@ -126,7 +126,7 @@ pub enum TxEvent {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct SubFile {
     path: PathBuf,
     offset: u64,
@@ -169,7 +169,7 @@ impl Origin<'_> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Tailer {
     main: PathBuf,
     offset: u64,
@@ -295,6 +295,17 @@ impl Tailer {
     /// Keeps the byte offset of every main-file entry (for paging the history).
     pub fn keep_offsets(&mut self) {
         self.keep_offsets = true;
+    }
+
+    /// Clones this tailer's post-drain state for [`crate::history::History`], transferring the
+    /// collected UUID offset map to the clone and disabling `keep_offsets` on `self`.
+    pub fn clone_for_history(&mut self) -> Tailer {
+        let offsets = std::mem::take(&mut self.offsets);
+        self.keep_offsets = false;
+        let mut h = self.clone();
+        h.offsets = offsets;
+        h.keep_offsets = true;
+        h
     }
 
     /// Byte offset of the main-file entry `uuid` (with `keep_offsets`).

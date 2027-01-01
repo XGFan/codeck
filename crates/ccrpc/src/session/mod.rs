@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::analysis_records::{self, Outcome, Record};
 use crate::analyze::{self, Analyzer};
-use crate::history::{self, HistoryWorker};
+use crate::history::{self, History, HistoryWorker};
 use crate::hook::{self, HookMsg, HookServer};
 use crate::layout::{self, Layout, LayoutKind, Library, Meaning, Select};
 use crate::locate::{self, Roots};
@@ -875,32 +875,55 @@ impl Engine {
         self.title_len = None;
         self.title = None;
         let mut t = Tailer::new(path);
+        let seed_history = history && copied.is_empty();
         t.copied_from(copied);
+        if seed_history {
+            t.keep_offsets();
+        }
+        let mut hist_main = Vec::new();
+        let mut hist_subs = Vec::new();
         if history {
             // The first Session's history counts toward the limits (`attach`, `--resume`; not what
             // a Fork copied). One switched to later continues the ledger as it is.
             let seed_ledger = prev.is_none();
             loop {
-                for ev in t.poll() {
+                let before_off = t.read_to();
+                let evs = t.poll();
+                if seed_history && t.read_to() < before_off {
+                    hist_main.clear();
+                }
+                for ev in evs {
                     match ev {
                         TxEvent::UserPrompt { uuid, text, images } => {
                             self.guardrails.seed_prompt();
                             self.marks.prompt(uuid, text, images)
                         }
-                        TxEvent::Block(b)
-                            if seed_ledger
-                                && b.agent_id.is_none()
-                                && b.kind == BlockKind::User
-                                && b.text
-                                    .as_deref()
-                                    .is_some_and(transcript::assemble::prompt::is_interruption) =>
-                        {
-                            self.guardrails.seed_interruption();
+                        TxEvent::Block(b) => {
+                            if b.agent_id.is_none() {
+                                if seed_ledger
+                                    && b.kind == BlockKind::User
+                                    && b.text
+                                        .as_deref()
+                                        .is_some_and(transcript::assemble::prompt::is_interruption)
+                                {
+                                    self.guardrails.seed_interruption();
+                                }
+                                if b.kind == BlockKind::Text {
+                                    self.turns.note_history_text(b.text.clone());
+                                }
+                            }
+                            if seed_history {
+                                if b.agent_id.is_some() {
+                                    hist_subs.push(*b);
+                                } else {
+                                    hist_main.push(*b);
+                                }
+                            }
+                        }
+                        TxEvent::Branch { at_uuid } if seed_history => {
+                            history::apply_branch(&mut hist_main, at_uuid.as_deref());
                         }
                         TxEvent::Enqueued { id, content } => self.marks.enqueue(id, content),
-                        TxEvent::Block(b) if b.agent_id.is_none() && b.kind == BlockKind::Text => {
-                            self.turns.note_history_text(b.text.clone());
-                        }
                         TxEvent::TurnEnd { .. } if seed_ledger => {
                             self.guardrails.seed_turn_end();
                         }
@@ -933,8 +956,18 @@ impl Engine {
                 }
             }
         }
-        // `get_messages` reads the history on its own thread: start now.
-        self.history.warm(path);
+        // `get_messages` reads the history on its own thread: seed it from the drain above when
+        // possible so the transcript is not parsed a second time.
+        if seed_history {
+            let len = std::fs::metadata(path)
+                .map(|m| m.len())
+                .unwrap_or_else(|_| t.read_to());
+            let hist_tailer = t.clone_for_history();
+            self.history
+                .seed(History::from_seeded(hist_tailer, hist_main, hist_subs, len));
+        } else {
+            self.history.warm(path);
+        }
         self.set_queue(t.queue());
         self.tailer = Some(t);
     }
@@ -954,10 +987,14 @@ impl Engine {
             return;
         }
         crate::clog!("transcript moved to {}", path.display());
+        let from = self.tailer.as_ref().map(|t| t.main_path().to_path_buf());
         if let Some(t) = self.tailer.as_mut() {
             t.moved_to(&path);
         }
-        self.history.warm(&path);
+        match from {
+            Some(from) => self.history.moved(&from, &path),
+            None => self.history.warm(&path),
+        }
     }
 
     pub fn tick(&mut self) {
@@ -2325,5 +2362,103 @@ mod tests {
             ]
         );
         assert_eq!(view[1].images, Some(vec!["/tmp/a.png".to_owned()]));
+    }
+
+    /// A Fork or `follow_moved` transcript with non-empty `copied` excludes copied entries from
+    /// `GuardrailLedger` and `Marks`, while `HistoryWorker::warm` still serves every block
+    /// including copied entries.
+    #[test]
+    fn copied_entries_excluded_from_guardrails_but_present_in_history() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("fork.jsonl");
+        let lines = [
+            json!({"type": "user", "uuid": "u0", "parentUuid": null, "sessionId": "s",
+                "message": {"role": "user", "content": "copied prompt"}}),
+            json!({"type": "assistant", "uuid": "a0", "parentUuid": "u0", "sessionId": "s",
+                "message": {"id": "m0", "role": "assistant", "model": "claude-sonnet-4-6",
+                    "usage": {"input_tokens": 100, "output_tokens": 50},
+                    "content": [{"type": "text", "text": "copied reply"}]}}),
+            json!({"type": "system", "subtype": "turn_duration", "uuid": "td0", "parentUuid": "a0",
+                "sessionId": "s", "durationMs": 100}),
+            json!({"type": "user", "uuid": "u1", "parentUuid": "td0", "sessionId": "s",
+                "message": {"role": "user", "content": "new prompt"}}),
+            json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "sessionId": "s",
+                "message": {"id": "m1", "role": "assistant", "model": "claude-sonnet-4-6",
+                    "usage": {"input_tokens": 200, "output_tokens": 80},
+                    "content": [{"type": "text", "text": "new reply"}]}}),
+            json!({"type": "system", "subtype": "turn_duration", "uuid": "td1", "parentUuid": "a1",
+                "sessionId": "s", "durationMs": 200}),
+        ];
+        {
+            let mut f = std::fs::File::create(&p).unwrap();
+            for l in &lines {
+                f.write_all((l.to_string() + "\n").as_bytes()).unwrap();
+            }
+        }
+
+        let copied: HashSet<String> = ["u0", "a0", "td0"].into_iter().map(String::from).collect();
+        let seed_history = copied.is_empty();
+        assert!(!seed_history);
+
+        let mut t = Tailer::new(&p);
+        t.copied_from(copied);
+        let mut guardrails = GuardrailLedger::new();
+        let mut marks = Marks::default();
+        loop {
+            for ev in t.poll() {
+                match ev {
+                    TxEvent::UserPrompt { uuid, text, images } => {
+                        guardrails.seed_prompt();
+                        marks.prompt(uuid, text, images);
+                    }
+                    TxEvent::TurnEnd { .. } => guardrails.seed_turn_end(),
+                    TxEvent::Usage {
+                        main,
+                        model,
+                        usage,
+                        logged_cost,
+                        ..
+                    } => guardrails.record_usage(main, model.as_deref(), &usage, logged_cost),
+                    _ => {}
+                }
+            }
+            if !t.behind() {
+                break;
+            }
+        }
+
+        // Only the non-copied turn (u1/a1/td1) was counted in guardrails.
+        let status = guardrails.set_limits(rpc::LimitUpdate::Keep, rpc::LimitUpdate::Keep);
+        assert_eq!(status["turns_used"], 1);
+
+        // HistoryWorker falls back to warm(&p) when `copied` is non-empty and returns all blocks
+        // including the copied ones.
+        let worker = HistoryWorker::start(Wake::new());
+        worker.warm(&p);
+        let page = worker
+            .page(
+                &p,
+                history::Query {
+                    since: 0,
+                    before: None,
+                    limit: None,
+                    subagents: false,
+                },
+            )
+            .recv()
+            .unwrap();
+        let texts: Vec<&str> = page["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["text"].as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            ["copied prompt", "copied reply", "new prompt", "new reply"]
+        );
+        let (fresh, _) = tail::main_blocks(&p, 0);
+        assert_eq!(page["blocks"], json!(fresh));
     }
 }

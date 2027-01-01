@@ -91,7 +91,7 @@ fn image_slot(text: &str) -> Option<Vec<String>> {
 /// Unconfirmed `dequeue` guesses kept ([`Queue::settle_delivered`]).
 const MAX_GUESSES: usize = 8;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Queue {
     /// What waits, oldest first, task notifications included.
     items: Vec<Queued>,

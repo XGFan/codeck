@@ -11,14 +11,14 @@ use transcript::layout;
 use super::TxEvent;
 
 /// What was last seen of a Workflow Run's files.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct WorkflowSeen {
     sig: Vec<(u64, Option<SystemTime>)>,
     tool_use_id: Option<String>,
     last: Option<Value>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Workflows {
     /// Workflow Run id → its `Workflow` tool_use id (from the tool result's `runId`).
     run_tools: HashMap<String, String>,

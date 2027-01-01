@@ -264,7 +264,7 @@ impl Default for Teammate {
 }
 
 /// Teammates by the Agent call that spawned them; a name reused after a shutdown is a new one.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Teammates {
     by_tool: HashMap<String, Teammate>,
     /// Name → tool_use id of its latest spawn.

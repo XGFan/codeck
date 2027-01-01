@@ -21,7 +21,7 @@ enum Emitted {
     Other,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Branches {
     /// Main-file entries that produced blocks, in order.
     emitted: Vec<(String, Emitted)>,
