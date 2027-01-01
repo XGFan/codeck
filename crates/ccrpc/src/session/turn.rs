@@ -1015,7 +1015,6 @@ impl Engine {
             match o {
                 // Idle until now is not this turn's: count afresh.
                 TurnOut::Opened => {
-                    self.structured.ensure_turn_started();
                     if self.idle_at.is_some() {
                         self.idle_at = Some(Instant::now());
                     }
@@ -1172,15 +1171,20 @@ impl Engine {
         }
         // Not held open during the initial quiet settle, nor when it came just before its
         // subscription was dropped.
-        let held = !self.quiet
+        let user_blocking = !self.quiet
             && self
                 .hook_subs
                 .read()
-                .is_ok_and(|g| g.is_blocking(&m.event, &m.input));
+                .is_ok_and(|g| g.is_user_blocking(&m.event, &m.input));
+        let internal_stop = !self.quiet
+            && m.event == "Stop"
+            && m.input["agent_id"].is_null()
+            && self.structured.is_enabled();
+        let held = user_blocking || internal_stop;
         if !held && let Some(r) = m.reply.take() {
             let _ = hook::send_reply(r, None);
         }
-        let blocking = m.reply.is_some();
+        let blocking = user_blocking && m.reply.is_some();
         let subscribed = blocking
             || self
                 .hook_subs
@@ -1204,8 +1208,14 @@ impl Engine {
                 }
             }
             "Stop" => {
-                if !blocking || !i["agent_id"].is_null() {
-                    self.apply_stop("Stop", &m.input.clone(), busy);
+                if !blocking {
+                    if i["agent_id"].is_null()
+                        && let Some(r) = m.reply.take()
+                    {
+                        self.resolve_allowed_stop(r, None, &m.input.clone(), busy);
+                    } else {
+                        self.apply_stop("Stop", &m.input.clone(), busy);
+                    }
                 }
             }
             "StopFailure" => {

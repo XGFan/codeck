@@ -863,11 +863,19 @@ mod tests {
         let alias = LaunchOptions::parse_new(&s(&["--json-schema", &at_arg])).unwrap();
         assert!(alias.output_schema.is_some());
 
-        // Invalid schemas, external $ref, and reserved tool name are rejected immediately.
+        // Invalid schemas, non-object roots, external $ref, and reserved tool name are rejected immediately.
         for bad in [
             &["--output-schema", "not-json"][..],
             &["--output-schema", "[]"][..],
             &["--output-schema", r#"{"type":"bogus"}"#][..],
+            &[
+                "--output-schema",
+                r#"{"type":"array","items":{"type":"string"}}"#,
+            ][..],
+            &[
+                "--output-schema",
+                r##"{"$ref":"#/$defs/A","$defs":{"A":{"type":"object"}}}"##,
+            ][..],
             &["--output-schema", r#"{"$ref":"file:///etc/passwd"}"#][..],
             &[
                 "--output-schema",

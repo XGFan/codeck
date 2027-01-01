@@ -112,24 +112,6 @@ impl<T> LimitUpdate<T> {
     }
 }
 
-/// Update for `set_output_schema`: omitted queries current state, `null` clears the session
-/// schema, and a schema object compiles and sets it.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SchemaUpdate {
-    Query,
-    Clear,
-    Set(crate::structured::CompiledSchema),
-}
-
-/// Per-turn structured output override on `prompt`: omitted inherits the session schema,
-/// `null` disables structured output for that turn, and a schema object overrides it for that turn.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PromptOutputSchema {
-    Inherit,
-    Disable,
-    Set(crate::structured::CompiledSchema),
-}
-
 /// Decision for `answer_hook`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookDecision {
@@ -158,7 +140,6 @@ pub enum Command {
         input: Input,
         if_busy: Option<IfBusy>,
         keep_draft: bool,
-        output_schema: PromptOutputSchema,
     },
     Steer {
         input: Input,
@@ -296,10 +277,6 @@ pub enum Command {
         request_id: String,
         content: Vec<Value>,
         is_error: bool,
-    },
-    /// Sets, clears, or queries the session-wide structured output JSON Schema.
-    SetOutputSchema {
-        schema: SchemaUpdate,
     },
 }
 
@@ -702,33 +679,17 @@ fn parse_key(item: &Value, index: usize) -> Result<Key, String> {
 
 fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String> {
     match kind {
-        "prompt" => {
-            let input = parse_input(obj, kind)?;
-            let if_busy = match obj.get("if_busy") {
+        "prompt" => Ok(Command::Prompt {
+            input: parse_input(obj, kind)?,
+            if_busy: match obj.get("if_busy") {
                 None | Some(Value::Null) => None,
                 Some(v) => Some(match v.as_str() {
                     Some("steer") => IfBusy::Steer,
                     _ => return Err("prompt 的 if_busy 只能是 steer".into()),
                 }),
-            };
-            let keep_draft = opt_bool(obj, kind, "keep_draft")?;
-            let output_schema = match obj.get("output_schema") {
-                None => PromptOutputSchema::Inherit,
-                Some(Value::Null) => PromptOutputSchema::Disable,
-                Some(v) => {
-                    PromptOutputSchema::Set(crate::structured::CompiledSchema::compile(v.clone())?)
-                }
-            };
-            if output_schema != PromptOutputSchema::Inherit && if_busy.is_some() {
-                return Err("prompt 带 output_schema 时不能同时用 if_busy".into());
-            }
-            Ok(Command::Prompt {
-                input,
-                if_busy,
-                keep_draft,
-                output_schema,
-            })
-        }
+            },
+            keep_draft: opt_bool(obj, kind, "keep_draft")?,
+        }),
         "set_mode" => {
             let m = req_text(obj, kind, "mode")?;
             let mode = PermissionMode::CYCLE
@@ -1219,16 +1180,6 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                 is_error,
             })
         }
-        "set_output_schema" => {
-            let schema = match obj.get("schema") {
-                None => SchemaUpdate::Query,
-                Some(Value::Null) => SchemaUpdate::Clear,
-                Some(v) => {
-                    SchemaUpdate::Set(crate::structured::CompiledSchema::compile(v.clone())?)
-                }
-            };
-            Ok(Command::SetOutputSchema { schema })
-        }
         other => Err(format!("unknown::{other}")),
     }
 }
@@ -1316,7 +1267,6 @@ pub fn command_name(c: &Command) -> &'static str {
         Command::UnregisterTools { .. } => "unregister_tools",
         Command::SetTools { .. } => "set_tools",
         Command::AnswerToolCall { .. } => "answer_tool_call",
-        Command::SetOutputSchema { .. } => "set_output_schema",
         Command::Exit { .. } => "exit",
     }
 }
@@ -1473,7 +1423,6 @@ mod tests {
                 input: want.clone(),
                 if_busy: None,
                 keep_draft: false,
-                output_schema: PromptOutputSchema::Inherit,
             }
         );
         assert_eq!(want.typed_text(), "AAA ");
@@ -1501,7 +1450,6 @@ mod tests {
                 },
                 if_busy: None,
                 keep_draft: false,
-                output_schema: PromptOutputSchema::Inherit,
             }
         );
         // Not both forms, at least one item, each item exactly one of text / image.
@@ -1532,7 +1480,6 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: None,
                     keep_draft: false,
-                    output_schema: PromptOutputSchema::Inherit,
                 },
             }
         );
@@ -1543,7 +1490,6 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: want,
                     keep_draft: false,
-                    output_schema: PromptOutputSchema::Inherit,
                 }
             );
         }
@@ -1561,7 +1507,6 @@ mod tests {
                     input: Input::text("hi"),
                     if_busy: None,
                     keep_draft: want,
-                    output_schema: PromptOutputSchema::Inherit,
                 }
             );
         }
@@ -2075,11 +2020,6 @@ mod tests {
             "set_limits",
             "subscribe_hooks",
             "answer_hook",
-            "register_tools",
-            "unregister_tools",
-            "set_tools",
-            "answer_tool_call",
-            "set_output_schema",
             "exit",
         ] {
             assert!(
@@ -2448,79 +2388,6 @@ mod tests {
             r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"image","mimeType":"image/png"}]}"#,
             r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"audio","data":"BBBB"}]}"#,
             r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"audio","mimeType":"audio/wav"}]}"#,
-        ] {
-            assert_eq!(parse_line(bad).unwrap_err().code, "bad_request", "{bad}");
-        }
-    }
-
-    #[test]
-    fn parses_structured_output_commands_and_rejects_reserved_tool_name() {
-        assert_eq!(
-            parse_line(r#"{"type":"set_output_schema"}"#)
-                .unwrap()
-                .command,
-            Command::SetOutputSchema {
-                schema: SchemaUpdate::Query
-            }
-        );
-        assert_eq!(
-            parse_line(r#"{"type":"set_output_schema","schema":null}"#)
-                .unwrap()
-                .command,
-            Command::SetOutputSchema {
-                schema: SchemaUpdate::Clear
-            }
-        );
-        let set = parse_line(
-            r#"{"type":"set_output_schema","schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            set.command,
-            Command::SetOutputSchema {
-                schema: SchemaUpdate::Set(_)
-            }
-        ));
-
-        let p_inherit = parse_line(r#"{"type":"prompt","text":"hi"}"#).unwrap();
-        assert!(matches!(
-            p_inherit.command,
-            Command::Prompt {
-                output_schema: PromptOutputSchema::Inherit,
-                ..
-            }
-        ));
-
-        let p_disable =
-            parse_line(r#"{"type":"prompt","text":"hi","output_schema":null}"#).unwrap();
-        assert!(matches!(
-            p_disable.command,
-            Command::Prompt {
-                output_schema: PromptOutputSchema::Disable,
-                ..
-            }
-        ));
-
-        let p = parse_line(
-            r#"{"type":"prompt","text":"hi","output_schema":{"type":"object","properties":{"n":{"type":"integer"}}}}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            p.command,
-            Command::Prompt {
-                output_schema: PromptOutputSchema::Set(_),
-                ..
-            }
-        ));
-
-        for bad in [
-            r#"{"type":"set_output_schema","schema":"not-an-object"}"#,
-            r#"{"type":"set_output_schema","schema":{"type":"not-a-valid-type"}}"#,
-            r#"{"type":"set_output_schema","schema":{"$ref":"file:///etc/passwd"}}"#,
-            r#"{"type":"set_output_schema","schema":{"$ref":"https://example.invalid/a.json"}}"#,
-            r#"{"type":"prompt","text":"hi","output_schema":{"type":"bogus"}}"#,
-            r#"{"type":"prompt","text":"hi","if_busy":"steer","output_schema":{"type":"object"}}"#,
-            r#"{"type":"prompt","text":"hi","if_busy":"steer","output_schema":null}"#,
             r#"{"type":"register_tools","tools":[{"name":"structured_output"}]}"#,
             r#"{"type":"set_tools","tools":[{"name":"structured_output"}]}"#,
             r#"{"type":"unregister_tools","names":["structured_output"]}"#,

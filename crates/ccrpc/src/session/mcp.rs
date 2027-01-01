@@ -109,9 +109,15 @@ impl Engine {
                     call_id,
                     name,
                     arguments,
+                    tool_use_id,
                 } => {
                     if name == crate::mcp::STRUCTURED_OUTPUT_TOOL_NAME {
-                        self.handle_structured_output_tool_call(client_id, call_id, arguments);
+                        self.handle_structured_output_tool_call(
+                            client_id,
+                            call_id,
+                            tool_use_id.as_deref(),
+                            arguments,
+                        );
                         continue;
                     }
                     let request_id = self

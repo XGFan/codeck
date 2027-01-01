@@ -267,13 +267,6 @@ export interface ToolCallCancelledEvent {
   reason: string | null;
 }
 
-export interface OutputSchemaData {
-  schema: Record<string, unknown> | null;
-  active_schema: Record<string, unknown> | null;
-  last_output: unknown;
-  bridge_enabled: boolean;
-}
-
 export interface TurnEndEvent {
   type: "turn_end";
   prompt_id: string | null;
