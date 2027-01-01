@@ -455,11 +455,22 @@ impl Engine {
         let found = |e: &Engine| e.marks.typed_after(before, typed).map(str::to_string);
         // Claude Code may have started a turn just before Enter: then the prompt waits in its queue.
         let queued = |e: &Engine| e.marks.typed_enqueued_after(before, typed);
+        let hook_prompt = |e: &Engine| {
+            e.hook_prompts
+                .iter()
+                .rev()
+                .find(|(seq, _, t)| *seq > hook_before && typed.hook_matches(t))
+                .map(|(_, p, _)| p.clone())
+        };
+        let prompt_ended = |e: &Engine| hook_prompt(e).is_some_and(|p| e.turns.prompt_ended(&p));
+        let blocked_before = self.blocked_prompt_seq;
         let mut left_since: Option<Instant> = None;
         let ok = self.wait_after_keys(Duration::from_secs(30), |e| {
-            if found(e).is_some()
+            if e.blocked_prompt_seq > blocked_before
+                || found(e).is_some()
                 || queued(e).is_some()
                 || e.marks.blank_enqueues_after(before).next().is_some()
+                || prompt_ended(e)
             {
                 return true;
             }
@@ -470,6 +481,21 @@ impl Engine {
         });
         if !ok {
             return err("timeout", "30 秒内没在 transcript 里看到这条提示词");
+        }
+        if self.blocked_prompt_seq > blocked_before {
+            self.clear_blocked_prompt();
+            return err("hook_blocked", "UserPromptSubmit hook 拦截了这条提示词");
+        }
+        if found(self).is_none()
+            && queued(self).is_none()
+            && self.marks.blank_enqueues_after(before).next().is_none()
+            && prompt_ended(self)
+        {
+            return Ok(json!({
+                "uuid": null,
+                "prompt_id": hook_prompt(self),
+                "delivered_as": "prompt"
+            }));
         }
         if slash
             && found(self).is_none()
@@ -506,18 +532,44 @@ impl Engine {
             );
         }
         // The plugin saw it submitted, normally before it reached the transcript.
-        let hook_prompt = |e: &Engine| {
-            e.hook_prompts
-                .iter()
-                .rev()
-                .find(|(seq, _, t)| *seq > hook_before && typed.hook_matches(t))
-                .map(|(_, p, _)| p.clone())
-        };
         if hook_prompt(self).is_none() {
             self.wait_after_keys(Duration::from_secs(1), |e| hook_prompt(e).is_some());
         }
         let prompt_id = hook_prompt(self);
         Ok(json!({"uuid": found(self), "prompt_id": prompt_id, "delivered_as": "prompt"}))
+    }
+
+    /// After a blocking `UserPromptSubmit` hook blocks a prompt, Claude Code puts the rejected
+    /// text back into the input box and returns to idle. Wait for the box to settle and clear
+    /// that restored draft so subsequent commands do not concatenate onto it. Added to a draft
+    /// typed by hand, both stay.
+    fn clear_blocked_prompt(&mut self) {
+        let mut idle_since: Option<Instant> = None;
+        self.wait_screen(Duration::from_secs(2), |e, s| {
+            let has_text = recognize::input_text(s).is_some_and(|t| !t.is_empty());
+            if e.state == State::Idle {
+                if has_text {
+                    return Some(());
+                }
+                if idle_since.get_or_insert_with(Instant::now).elapsed()
+                    >= Duration::from_millis(600)
+                {
+                    return Some(());
+                }
+            } else {
+                idle_since = None;
+            }
+            None
+        });
+        if !self.blocked_over_draft
+            && self
+                .screen()
+                .ok()
+                .and_then(|s| recognize::input_text(&s))
+                .is_some_and(|t| !t.is_empty())
+        {
+            let _ = self.clear_input();
+        }
     }
 
     /// Whether `typed` has been out of the input box for [`COMMAND_QUIET`], polled with the time
@@ -809,6 +861,12 @@ impl Engine {
         self.require(self.state == State::Busy, "not_busy")?;
         if self.queue.is_empty() {
             return err("bad_request", "队列里没有要发的内容");
+        }
+        if self.has_pending_blocking_hook("Stop") {
+            return err(
+                "unsupported",
+                "有挂起的 Stop hook，请先通过 answer_hook 处理",
+            );
         }
         self.keys(key::CTRL_ENTER)?;
         let out = self.turns.send_now();
@@ -1422,6 +1480,77 @@ mod tests {
     }
 
     #[test]
+    fn after_idle_only_a_prompt_among_the_arguments_is_the_launch_prompt() {
+        for (text, launch) in [("fix it", true), ("typed by hand", false)] {
+            let mut h = fake_holder(box_screen(""), false);
+            let e = &mut h.engine;
+            e.launch_prompt_due = true;
+            e.launch_args = vec!["--resume".into(), "s1".into(), "fix it".into()];
+            e.see_launch_prompt();
+            assert!(e.launch_prompt_due, "idle as it starts");
+            e.apply_user_prompt_submit(&json!({"prompt_id": "p1", "prompt": text}), false);
+            e.see_launch_prompt();
+            assert_eq!(e.launch_turn, launch, "{text}");
+            assert!(!e.launch_prompt_due);
+            e.conn.detach();
+        }
+    }
+
+    #[test]
+    fn a_hook_queued_before_its_subscription_was_dropped_is_not_held() {
+        let mut h = fake_holder(box_screen(""), false);
+        h.engine.quiet = false;
+        let (reply, claude) = std::os::unix::net::UnixStream::pair().unwrap();
+        h.engine.on_hook(crate::hook::HookMsg {
+            event: "Stop".into(),
+            input: json!({"hook_event_name": "Stop"}),
+            reply: Some(reply),
+        });
+        assert!(h.engine.pending_hooks.is_empty());
+        let mut answer = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(claude), &mut answer).unwrap();
+        assert_eq!(answer.trim(), r#"{"output":null}"#, "let go");
+        h.engine.conn.detach();
+    }
+
+    #[test]
+    fn a_blocked_prompt_put_back_is_cleared_but_not_a_draft_typed_by_hand() {
+        let block = |h: &mut FakeHolder| {
+            let (reply, _claude) = std::os::unix::net::UnixStream::pair().unwrap();
+            h.engine
+                .pending_hooks
+                .push(crate::session::hooks::PendingHook {
+                    id: "hook:1".into(),
+                    event: "UserPromptSubmit".into(),
+                    input: json!({"prompt": "hello"}),
+                    reply,
+                    busy: false,
+                });
+            let no = rpc::HookDecision::Block;
+            h.engine
+                .answer_hook("hook:1", no, Some("no"), None, None, None, None, None)
+                .unwrap();
+        };
+        // Typed while the hook was held: still there, no key pressed.
+        let mut h = fake_holder(box_screen("my draft"), false);
+        block(&mut h);
+        h.engine.clear_blocked_prompt();
+        assert!(h.inputs.lock().unwrap().is_empty());
+        h.engine.conn.detach();
+
+        // The box was empty: what it shows afterwards is the blocked prompt.
+        let mut h = fake_holder(box_screen(""), true);
+        block(&mut h);
+        h.engine.paste("hello").unwrap();
+        h.engine.wait_screen(Duration::from_secs(2), |_, s| {
+            recognize::input_text(s).filter(|t| t == "hello")
+        });
+        h.engine.clear_blocked_prompt();
+        assert_eq!(h.inputs.lock().unwrap().last().unwrap(), key::CTRL_U);
+        h.engine.conn.detach();
+    }
+
+    #[test]
     fn keep_draft_refuses_without_pressing_keys_when_box_has_text_or_cannot_be_read() {
         // Text input with a draft in the box: refused, zero keys written.
         let mut h = fake_holder(box_screen("half typed draft"), false);
@@ -1501,6 +1630,73 @@ mod tests {
                 key::ENTER.to_vec(),
             ]
         );
+        h.engine.conn.detach();
+    }
+
+    #[test]
+    fn answer_permission_interrupt_false_without_hook_returns_unsupported() {
+        let mut h = fake_holder(box_screen(""), false);
+        h.engine.state = State::Waiting {
+            kind: WaitKind::Permission,
+            waiting_for: "permission prompt".into(),
+        };
+        h.engine.announced = Some(Announced::Request("toolu_1".into()));
+        h.engine.requests.push(HookRequest {
+            id: "toolu_1".into(),
+            tool_name: "Bash".into(),
+            input: json!({"command": "echo hi"}),
+            agent_id: None,
+            at: Instant::now(),
+            away_since: None,
+            reply: None,
+            in_tool: false,
+        });
+        let err = h
+            .engine
+            .answer_permission("toolu_1", &Decision::Deny, None, Some(false), None, None)
+            .unwrap_err();
+        assert_eq!(err.0, "unsupported");
+        assert!(h.inputs.lock().unwrap().is_empty());
+        h.engine.conn.detach();
+    }
+
+    #[test]
+    fn serve_input_answers_malformed_answer_hook_ahead_of_deferred_commands() {
+        let mut h = fake_holder(box_screen(""), false);
+        let buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        struct SharedBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for SharedBuf {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        h.engine.out = Out::new(Box::new(SharedBuf(buf.clone())));
+        let (tx, rx) = mpsc::channel();
+        h.engine.input = Some(rx);
+        // Simulate a deferred command already queued behind an in-flight command.
+        h.engine
+            .deferred
+            .push_back(r#"{"id":"s1","type":"steer","text":"next"}"#.into());
+        // Send a malformed answer_hook (misspelled decision) while deferred is non-empty.
+        tx.send(
+            r#"{"id":"ah-bad","type":"answer_hook","request_id":"hook:1","decision":"alow"}"#
+                .into(),
+        )
+        .unwrap();
+        h.engine.serve_input();
+
+        let emitted = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let resp: Value = serde_json::from_str(emitted.trim()).unwrap();
+        assert_eq!(resp["id"], "ah-bad");
+        assert_eq!(resp["command"], "answer_hook");
+        assert_eq!(resp["success"], false);
+        assert_eq!(resp["error"]["code"], "bad_request");
+        // The deferred command remains queued in order.
+        assert_eq!(h.engine.deferred.len(), 1);
         h.engine.conn.detach();
     }
 }

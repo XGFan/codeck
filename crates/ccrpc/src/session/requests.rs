@@ -218,7 +218,35 @@ pub(super) struct PreTool {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) input: Value,
+    /// Original tool_input before a `PreToolUse` hook rewrote it via `updated_input`.
+    pub(super) original_input: Option<Value>,
     pub(super) agent_id: Option<String>,
+}
+
+impl PreTool {
+    /// Matches a `PermissionRequest`'s `tool_input` against this `PreToolUse` call, accounting
+    /// for `PreToolUse` `updatedInput` rewrites (both full replacement and shallow object merge).
+    pub(super) fn matches_input(&self, input: &Value) -> bool {
+        if self.input == *input {
+            return true;
+        }
+        let Some(orig) = &self.original_input else {
+            return false;
+        };
+        if orig == input {
+            return true;
+        }
+        if let (Some(orig_obj), Some(upd_obj)) = (orig.as_object(), self.input.as_object()) {
+            let mut merged = orig_obj.clone();
+            for (k, v) in upd_obj {
+                merged.insert(k.clone(), v.clone());
+            }
+            if Value::Object(merged) == *input {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// A permission request (or AskUserQuestion) the plugin reported and that is not over yet.
@@ -268,7 +296,7 @@ impl Engine {
             .rev()
             .find(|p| {
                 p.name == name
-                    && p.input == input
+                    && p.matches_input(&input)
                     && p.agent_id == agent_id
                     && !taken.contains(p.id.as_str())
                     && !self.resolved.contains(&p.id)
@@ -564,6 +592,9 @@ impl Engine {
         request_id: &str,
         decision: &Decision,
         message: Option<&str>,
+        interrupt: Option<bool>,
+        updated_input: Option<&Value>,
+        updated_permissions: Option<&[Value]>,
     ) -> CmdResult {
         self.check_request(WaitKind::Permission, request_id)?;
         // A message that cannot be sent is refused before the decision goes out.
@@ -585,6 +616,16 @@ impl Engine {
         {
             self.requests[idx].reply = None;
         }
+        if self.requests[idx].reply.is_none()
+            && (updated_input.is_some()
+                || updated_permissions.is_some()
+                || interrupt == Some(false))
+        {
+            return err(
+                "unsupported",
+                "这个权限请求没有挂起的 hook，无法改写输入、权限规则或设置 interrupt=false",
+            );
+        }
         // "Always allow" is the dialog's own option: the rule it adds (`python3 *`) is not the
         // suggestion the hook gets (the exact command). The held hook is let go after the key.
         if *decision == Decision::AllowAlways && self.requests[idx].reply.is_some() {
@@ -599,15 +640,26 @@ impl Engine {
         }
         if self.requests[idx].reply.is_some() {
             let output = match decision {
-                Decision::Allow | Decision::AllowAlways => hook::allow_output(None, None),
-                Decision::Deny => hook::deny_output(message),
+                Decision::Allow | Decision::AllowAlways => hook::allow_output(
+                    updated_permissions.map(|p| Value::Array(p.to_vec())),
+                    updated_input.cloned(),
+                ),
+                Decision::Deny => hook::deny_output_with(message, interrupt),
             };
             let stream = self.requests[idx].reply.take().expect("held");
             if hook::send_reply(stream, Some(output)).is_ok() {
                 self.answered(request_id);
                 return self.wait_leave_request(request_id);
             }
-            // The hook was gone after all: the dialog is still there for keys.
+            // The hook was gone after all: if rewrites or interrupt=false were requested, refuse
+            // rather than silently falling back to screen keys without applying them.
+            if updated_input.is_some() || updated_permissions.is_some() || interrupt == Some(false)
+            {
+                return err(
+                    "unsupported",
+                    "权限请求的 hook 已断开，无法改写输入、权限规则或设置 interrupt=false",
+                );
+            }
         }
         self.answer_permission_on_screen(request_id, decision, message)
     }
@@ -1501,5 +1553,26 @@ mod tests {
         let e =
             question_answers(&qs, &[None, Some(Answer::Options(vec!["nope".into()]))]).unwrap_err();
         assert!(e.contains("第 2 题"), "{e}");
+    }
+
+    #[test]
+    fn pretool_matches_original_replaced_and_merged_input() {
+        let mut pt = PreTool {
+            id: "toolu_1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "echo old", "description": "orig"}),
+            original_input: None,
+            agent_id: None,
+        };
+        assert!(pt.matches_input(&json!({"command": "echo old", "description": "orig"})));
+        assert!(!pt.matches_input(&json!({"command": "echo new"})));
+
+        // Simulate PreToolUse answer_hook rewriting input with partial or full updated_input.
+        pt.original_input = Some(pt.input.clone());
+        pt.input = json!({"command": "echo new"});
+        assert!(pt.matches_input(&json!({"command": "echo new"})));
+        assert!(pt.matches_input(&json!({"command": "echo old", "description": "orig"})));
+        assert!(pt.matches_input(&json!({"command": "echo new", "description": "orig"})));
+        assert!(!pt.matches_input(&json!({"command": "echo other"})));
     }
 }

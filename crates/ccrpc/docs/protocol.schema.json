@@ -438,6 +438,9 @@
         },
         {
           "$ref": "#/$defs/events/btw"
+        },
+        {
+          "$ref": "#/$defs/events/hook_event"
         }
       ]
     },
@@ -614,7 +617,8 @@
         "ambiguous",
         "tasks_running",
         "not_in_picker",
-        "guardrail_reached"
+        "guardrail_reached",
+        "hook_blocked"
       ]
     },
     "choice_option": {
@@ -937,6 +941,12 @@
         },
         {
           "$ref": "#/$defs/commands/set_limits"
+        },
+        {
+          "$ref": "#/$defs/commands/subscribe_hooks"
+        },
+        {
+          "$ref": "#/$defs/commands/answer_hook"
         }
       ]
     },
@@ -1212,6 +1222,22 @@
           "message": {
             "type": "string",
             "description": "只能配 deny。经插件作答时作为反馈交给模型、本轮继续；按屏幕作答时（后台 Subagent 等）在拒绝、回到 idle 后作为 prompt 发出。"
+          },
+          "interrupt": {
+            "type": "boolean",
+            "description": "只能配 deny。经插件作答时显式控制是否中断本轮（true 中断，false 仅拒绝本次工具调用）。"
+          },
+          "updated_input": {
+            "type": "object",
+            "description": "只能配 allow。经插件作答时改写工具调用的输入对象；没有挂起 hook 时报 unsupported。"
+          },
+          "updated_permissions": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/permission_update"
+            },
+            "description": "只能配 allow。经插件作答时附加权限规则更新（不允许 setMode）；没有挂起 hook 时报 unsupported。"
           }
         },
         "required": [
@@ -1799,6 +1825,87 @@
           "type"
         ],
         "additionalProperties": false
+      },
+      "subscribe_hooks": {
+        "title": "subscribe_hooks",
+        "description": "设置、清空或查询当前 Session 的 opt-in hook 订阅。省略 events 为查询，传 [] 为清空订阅。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "subscribe_hooks"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/hook_subscription"
+            },
+            "description": "要订阅的 hook 列表；省略为查询当前订阅，空数组清空。"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "answer_hook": {
+        "title": "answer_hook",
+        "description": "回复挂起的阻塞式 hook_event；不受其他等待中的命令阻塞。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "answer_hook"
+          },
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "hook_event 携带的 request_id。"
+          },
+          "decision": {
+            "enum": [
+              "pass",
+              "allow",
+              "deny",
+              "ask",
+              "block"
+            ],
+            "description": "钩子决策：省略或 pass 放行；PreToolUse 可用 pass/allow/deny/ask；UserPromptSubmit/Stop/SubagentStop/PostToolUse 可用 pass/allow/block。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "决策理由（如 block/deny 的说明）。"
+          },
+          "updated_input": {
+            "type": "object",
+            "description": "仅适用于 PreToolUse（非 deny）：改写工具调用输入。"
+          },
+          "additional_context": {
+            "type": "string",
+            "description": "注入给模型的附加上下文（PreToolUse / UserPromptSubmit / PostToolUse）。"
+          },
+          "continue": {
+            "type": "boolean",
+            "description": "是否继续执行（传给 Claude Code hook 输出的 continue 字段）。"
+          },
+          "stop_reason": {
+            "type": "string",
+            "description": "配合 continue: false 使用的停止原因（stopReason）。"
+          },
+          "system_message": {
+            "type": "string",
+            "description": "附加给用户的系统提示（systemMessage）。"
+          }
+        },
+        "required": [
+          "type",
+          "request_id"
+        ],
+        "additionalProperties": false
       }
     },
     "response_data": {
@@ -2339,6 +2446,43 @@
           "subagent_cost_usd",
           "unknown_pricing_model"
         ]
+      },
+      "subscribe_hooks": {
+        "title": "subscribe_hooks",
+        "description": "当前生效的 hook 订阅及需在启动时注册的额外事件。",
+        "type": "object",
+        "properties": {
+          "subscriptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/hook_subscription"
+            }
+          },
+          "restart_required": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "不在默认核心插件且启动时未通过 --subscribe-hooks 注册的事件名。"
+          }
+        },
+        "required": [
+          "subscriptions",
+          "restart_required"
+        ]
+      },
+      "answer_hook": {
+        "title": "answer_hook",
+        "description": "已将回复发回挂起的 hook。",
+        "type": "object",
+        "properties": {
+          "state": {
+            "$ref": "#/$defs/state"
+          }
+        },
+        "required": [
+          "state"
+        ]
       }
     },
     "response_success": {
@@ -2675,6 +2819,26 @@
             },
             "data": {
               "$ref": "#/$defs/response_data/set_limits"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "subscribe_hooks"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/subscribe_hooks"
+            }
+          }
+        },
+        {
+          "properties": {
+            "command": {
+              "const": "answer_hook"
+            },
+            "data": {
+              "$ref": "#/$defs/response_data/answer_hook"
             }
           }
         }
@@ -4103,6 +4267,42 @@
           "type",
           "draft"
         ]
+      },
+      "hook_event": {
+        "title": "hook_event",
+        "description": "已订阅的 Claude Code hook 事件。blocking 为 true 时携带非空 request_id，等待 answer_hook 回复（结束后发 request_end）；为 false 时仅观察，request_id 为 null。",
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "hook_event"
+          },
+          "event": {
+            "type": "string",
+            "description": "Claude Code hook 事件名。"
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "阻塞式订阅的请求 id（hook:N），非阻塞为 null。"
+          },
+          "blocking": {
+            "type": "boolean",
+            "description": "是否为阻塞式拦截。"
+          },
+          "input": {
+            "type": "object",
+            "description": "Claude Code 传给 hook 的原始 JSON 载荷。"
+          }
+        },
+        "required": [
+          "type",
+          "event",
+          "request_id",
+          "blocking",
+          "input"
+        ]
       }
     },
     "event": {
@@ -4212,6 +4412,9 @@
         },
         {
           "$ref": "#/$defs/events/feedback_draft"
+        },
+        {
+          "$ref": "#/$defs/events/hook_event"
         }
       ]
     },
@@ -4270,6 +4473,126 @@
         "tool_use_id",
         "input"
       ]
+    },
+    "permission_rule": {
+      "type": "object",
+      "properties": {
+        "toolName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ruleContent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "toolName"
+      ],
+      "additionalProperties": false
+    },
+    "permission_update": {
+      "description": "answer_permission 的 updated_permissions 条目（不支持 setMode）。",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "enum": [
+                "addRules",
+                "replaceRules",
+                "removeRules"
+              ]
+            },
+            "rules": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/permission_rule"
+              }
+            },
+            "behavior": {
+              "enum": [
+                "allow",
+                "deny",
+                "ask"
+              ]
+            },
+            "destination": {
+              "enum": [
+                "userSettings",
+                "projectSettings",
+                "localSettings",
+                "session",
+                "cliArg"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "rules",
+            "behavior",
+            "destination"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "enum": [
+                "addDirectories",
+                "removeDirectories"
+              ]
+            },
+            "directories": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "destination": {
+              "enum": [
+                "userSettings",
+                "projectSettings",
+                "localSettings",
+                "session",
+                "cliArg"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "directories",
+            "destination"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "hook_subscription": {
+      "description": "一条 opt-in hook 订阅。",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string",
+          "minLength": 1
+        },
+        "blocking": {
+          "type": "boolean"
+        },
+        "matcher": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event"
+      ],
+      "additionalProperties": false
     }
   }
 }

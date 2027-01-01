@@ -443,6 +443,19 @@ impl TurnTracker {
         self.active && self.stop_pending.is_none()
     }
 
+    /// Whether the turn for `prompt_id` has already ended.
+    pub(super) fn prompt_ended(&self, prompt_id: &str) -> bool {
+        !prompt_id.is_empty() && self.ended_prompts.contains(prompt_id)
+    }
+
+    /// Drops an unconfirmed provisional turn (e.g. a launch prompt blocked by `UserPromptSubmit`).
+    pub(super) fn drop_provisional(&mut self) {
+        if self.active && self.stats.provisional {
+            self.active = false;
+            self.stats = TurnStats::default();
+        }
+    }
+
     /// A turn already running at connect: its Stop (whatever its prompt id) ends it.
     pub(super) fn adopt_running(&mut self) {
         // Its Stop was already read in the first look: it ends as any stopped turn.
@@ -578,6 +591,15 @@ impl TurnTracker {
 
     fn stop(&mut self, stop: Stop, now: Instant) -> Vec<TurnOut> {
         let pid = &stop.prompt_id;
+        // A late Stop for a turn that already ended (e.g. killed by abort while a queued turn
+        // opened provisionally) must be dropped unless a new turn is explicitly running under
+        // that same prompt_id (such as a teammate continuation).
+        if let Some(id) = pid
+            && self.ended_prompts.contains(id)
+            && !(self.active && self.stats.prompt_id.as_deref() == Some(id.as_str()))
+        {
+            return Vec::new();
+        }
         if let Some(pending) = &mut self.stop_pending {
             if pid.is_none() || pending.prompt_id == *pid || self.stats.prompt_id == *pid {
                 if stop.failure && !pending.failure && pid.is_some() {
@@ -1020,25 +1042,32 @@ impl Engine {
 
     /// `new -- "prompt"`: claude takes the prompt as it starts, often before its hook finds ccrpc's
     /// socket. Found working before it was ever idle, it is on that prompt: its turn opens here, so
-    /// that the limits hold for it.
+    /// that the limits hold for it. Idle first (claude says so for a moment as it starts), anyone may
+    /// have typed what comes next: it is that prompt when its hook has one of claude's arguments.
     pub(super) fn see_launch_prompt(&mut self) {
-        if !self.launch_prompt_due {
+        if !self.launch_prompt_due || self.has_pending_blocking_hook("UserPromptSubmit") {
             return;
         }
-        if self.turns.active() {
-            self.launch_turn = true;
-        } else if matches!(
+        let working = matches!(
             self.state,
             State::Busy
                 | State::Waiting {
                     kind: WaitKind::Permission | WaitKind::Question,
                     ..
                 }
-        ) {
+        );
+        if self.turns.active() {
+            self.launch_turn = !self.launch_idle
+                || self
+                    .hook_prompts
+                    .back()
+                    .is_some_and(|(_, _, t)| self.launch_args.iter().any(|a| a.trim() == t.trim()));
+        } else if working && !self.launch_idle {
             self.launch_turn = true;
             let out = self.turns.launched();
             self.apply_turns(out);
-        } else if self.state != State::Idle {
+        } else {
+            self.launch_idle |= self.state == State::Idle;
             return;
         }
         self.launch_prompt_due = false;
@@ -1053,7 +1082,54 @@ impl Engine {
         shows_prompt(&shown, &prompt).then_some(prompt)
     }
 
-    pub(super) fn on_hook(&mut self, m: HookMsg) {
+    /// Applies built-in `UserPromptSubmit` tracking (task notifications, `hook_prompts`, and
+    /// `TurnTracker`). Called immediately when unblocked, or after `answer_hook` allows it.
+    pub(super) fn apply_user_prompt_submit(&mut self, i: &Value, busy: bool) {
+        let s = |k: &str| i[k].as_str().map(str::to_string);
+        let pid = s("prompt_id").unwrap_or_default();
+        let text = transcript::assemble::prompt::unwrap_pasted(&s("prompt").unwrap_or_default());
+        if let Some((id, status)) = tail::task_notification(&text) {
+            self.set_task_status(&id, &status);
+        }
+        self.hook_seq += 1;
+        self.hook_prompts.push_back((self.hook_seq, pid, text));
+        if self.hook_prompts.len() > 64 {
+            self.hook_prompts.pop_front();
+        }
+        let msg = HookMsg {
+            event: "UserPromptSubmit".into(),
+            input: i.clone(),
+            reply: None,
+        };
+        let out = self.turns.on_hook(&msg, Instant::now(), busy);
+        self.apply_turns(out);
+    }
+
+    /// Applies built-in `Stop` / `StopFailure` turn tracking. Called immediately when unblocked,
+    /// or after `answer_hook` allows a blocking `Stop`.
+    pub(super) fn apply_stop(&mut self, event: &str, i: &Value, busy: bool) {
+        let msg = HookMsg {
+            event: event.to_string(),
+            input: i.clone(),
+            reply: None,
+        };
+        let out = self.turns.on_hook(&msg, Instant::now(), busy);
+        self.apply_turns(out);
+    }
+
+    /// Applies built-in `SubagentStop` tracking (transcript rediscovery and marking the subagent
+    /// task completed/idle). Called immediately when unblocked, or after `answer_hook` allows a
+    /// blocking `SubagentStop`.
+    pub(super) fn apply_subagent_stop(&mut self, i: &Value) {
+        if let Some(t) = self.tailer.as_mut() {
+            t.rediscover();
+        }
+        if let Some(id) = i["agent_id"].as_str() {
+            self.note_subagent(id, true);
+        }
+    }
+
+    pub(super) fn on_hook(&mut self, mut m: HookMsg) {
         let busy = matches!(self.state, State::Busy | State::Waiting { .. });
         let i = &m.input;
         // MessageDisplay comes for every few lines of text shown: not logged.
@@ -1088,6 +1164,27 @@ impl Engine {
         {
             self.emit(ev);
         }
+        if m.event == "PermissionRequest" {
+            self.on_permission_request(m);
+            return;
+        }
+        // Not held open during the initial quiet settle, nor when it came just before its
+        // subscription was dropped.
+        let held = !self.quiet
+            && self
+                .hook_subs
+                .read()
+                .is_ok_and(|g| g.is_blocking(&m.event, &m.input));
+        if !held && let Some(r) = m.reply.take() {
+            let _ = hook::send_reply(r, None);
+        }
+        let blocking = m.reply.is_some();
+        let subscribed = blocking
+            || self
+                .hook_subs
+                .read()
+                .is_ok_and(|g| g.matches(&m.event, &m.input));
+
         match m.event.as_str() {
             "SessionStart" => {
                 self.note_start_model(i["model"].as_str());
@@ -1100,23 +1197,17 @@ impl Engine {
                 }
             }
             "UserPromptSubmit" => {
-                let pid = s("prompt_id").unwrap_or_default();
-                let text =
-                    transcript::assemble::prompt::unwrap_pasted(&s("prompt").unwrap_or_default());
-                if let Some((id, status)) = tail::task_notification(&text) {
-                    self.set_task_status(&id, &status);
+                if !blocking {
+                    self.apply_user_prompt_submit(&m.input.clone(), busy);
                 }
-                self.hook_seq += 1;
-                self.hook_prompts.push_back((self.hook_seq, pid, text));
-                if self.hook_prompts.len() > 64 {
-                    self.hook_prompts.pop_front();
-                }
-                let out = self.turns.on_hook(&m, Instant::now(), busy);
-                self.apply_turns(out);
             }
-            "Stop" | "StopFailure" => {
-                let out = self.turns.on_hook(&m, Instant::now(), busy);
-                self.apply_turns(out);
+            "Stop" => {
+                if !blocking || !i["agent_id"].is_null() {
+                    self.apply_stop("Stop", &m.input.clone(), busy);
+                }
+            }
+            "StopFailure" => {
+                self.apply_stop("StopFailure", &m.input.clone(), busy);
             }
             "PreToolUse" => {
                 let out = self.turns.on_hook(&m, Instant::now(), busy);
@@ -1126,6 +1217,7 @@ impl Engine {
                         id,
                         name: s("tool_name").unwrap_or_default(),
                         input: i["tool_input"].clone(),
+                        original_input: None,
                         agent_id: s("agent_id"),
                     });
                     if self.pre_tools.len() > 64 {
@@ -1133,7 +1225,6 @@ impl Engine {
                     }
                 }
             }
-            "PermissionRequest" => self.on_permission_request(m),
             "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" => {
                 if let Some(id) = s("tool_use_id") {
                     if m.event == "PostToolUse" {
@@ -1153,16 +1244,25 @@ impl Engine {
             "PreCompact" if i["agent_id"].is_null() => {
                 self.emit(json!({"type": "compaction_start", "trigger": s("trigger")}));
             }
-            "SubagentStart" | "SubagentStop" => {
-                // Its Subagent Run file appears / is complete: look for it now.
+            "SubagentStart" => {
+                // Its Subagent Run file appears: look for it now.
                 if let Some(t) = self.tailer.as_mut() {
                     t.rediscover();
                 }
                 if let Some(id) = s("agent_id") {
-                    self.note_subagent(&id, m.event == "SubagentStop");
+                    self.note_subagent(&id, false);
                 }
             }
+            "SubagentStop" if !blocking => {
+                self.apply_subagent_stop(&m.input.clone());
+            }
             _ => {}
+        }
+
+        if subscribed {
+            self.emit_hook_event(m.event, m.input, m.reply, busy);
+        } else if let Some(r) = m.reply {
+            let _ = hook::send_reply(r, None);
         }
     }
 
@@ -2217,5 +2317,30 @@ mod tests {
             m.typed_enqueued_after(0, &Typed::plain("look".into(), 0)),
             None
         );
+    }
+
+    #[test]
+    fn late_stop_after_abort_into_queue_does_not_close_queued_turn() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        submit(&mut t, now, "pA", "first");
+        submit(&mut t, now, "pA", "queued steer");
+        // Abort ends turn A and opens a provisional turn for the queued steer.
+        let out = t.abort_into_queue();
+        assert_eq!(ends(&out).len(), 1);
+        assert_eq!(ends(&out)[0]["prompt_id"], "pA");
+        assert_eq!(ends(&out)[0]["aborted"], true);
+        assert!(t.active());
+        // A late/killed Stop for pA must be dropped rather than closing the queued turn.
+        assert!(stop(&mut t, now, "pA", "late A").is_empty());
+        assert!(t.active());
+        // Turn B's own Stop closes the queued turn once.
+        stop(&mut t, now, "pB", "STEER-TURN");
+        let m = marker(&mut t, now, 12);
+        let ended = ends(&m);
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0]["prompt_id"], "pB");
+        assert_eq!(ended[0]["aborted"], false);
+        assert_eq!(ended[0]["last_text"], "STEER-TURN");
+        assert!(!t.active());
     }
 }

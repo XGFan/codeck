@@ -13,8 +13,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -165,6 +165,62 @@ fn record_ask(state: &Path, claude_pid: u32, event: &str, input: &Value) {
     }
 }
 
+/// Marker file created by `ccrpc new --subscribe-hooks` before launching `claude` and removed as
+/// soon as `HookServer` binds (or `Engine` drops), so early hooks wait for the socket only during
+/// startup when subscriptions are configured.
+pub struct StartingMarker(PathBuf);
+
+impl StartingMarker {
+    pub fn create(state: &Path) -> Result<Self> {
+        let path = state
+            .join("s")
+            .join(format!("starting.{}", std::process::id()));
+        write_private(&path, b"1")?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for StartingMarker {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// How long an early hook from `ccrpc new --subscribe-hooks` waits for `HookServer` to bind.
+const WAIT_SOCKET_MAX: Duration = Duration::from_secs(5);
+
+/// Marker file listing active blocking hook subscriptions for `claude_pid`.
+/// Absent when no blocking hooks are subscribed, so unsubscribed hooks exit immediately after
+/// writing to the socket without waiting for the server.
+pub fn blocking_marker_path(state: &Path, claude_pid: u32) -> PathBuf {
+    socket_path(state, claude_pid).with_extension("blocking")
+}
+
+fn sync_blocking_marker(path: &Path, subs: &HookSubscriptions) -> Result<()> {
+    let blocking: Vec<&HookSub> = subs
+        .list()
+        .iter()
+        .filter(|s| s.blocking && is_interceptable_hook(&s.event))
+        .collect();
+    if !blocking.is_empty() {
+        return write_private(path, &serde_json::to_vec(&blocking)?);
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+fn blocking_marker_matches(marker: &Path, event: &str, input: &Value) -> bool {
+    let Ok(bytes) = std::fs::read(marker) else {
+        return false;
+    };
+    let Ok(subs) = serde_json::from_slice::<Vec<HookSub>>(&bytes) else {
+        return false;
+    };
+    subs.iter().any(|s| s.blocking && s.matches(event, input))
+}
+
 /// Another ccrpc listens on the Session's hook socket.
 pub fn socket_in_use(state: &Path, claude_pid: u32) -> bool {
     UnixStream::connect(socket_path(state, claude_pid)).is_ok()
@@ -186,6 +242,10 @@ pub struct CheckIn {
     /// The model the Session had then, when SessionStart said (Claude Code may leave it out).
     #[serde(default)]
     pub model: Option<String>,
+    /// Extra opt-in hook events registered via `--plugin-dir` when `ccrpc new --subscribe-hooks`
+    /// started this Claude Code process (preserved across `ccrpc attach` reconnects).
+    #[serde(default)]
+    pub extra_hooks: Vec<String>,
     /// Unix seconds.
     pub at: u64,
 }
@@ -326,6 +386,16 @@ pub fn run_hook(args: &[String]) {
             source: input["source"].as_str().unwrap_or_default().into(),
             cwd: input["cwd"].as_str().unwrap_or_default().into(),
             model: input["model"].as_str().map(str::to_string),
+            extra_hooks: std::env::var("CCRPC_EXTRA_HOOKS")
+                .ok()
+                .map(|v| {
+                    v.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
             at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -343,25 +413,374 @@ pub fn run_hook(args: &[String]) {
     }
 }
 
-/// Sends the event to the listening ccrpc; for a PermissionRequest waits for its reply and
-/// returns the hook output to print (none when ccrpc passes or goes away).
+/// Hook events already registered by the default ccrpc plugin (zero extra plugin overhead).
+pub const CORE_HOOK_EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionDenied",
+    "Stop",
+    "StopFailure",
+    "SubagentStart",
+    "SubagentStop",
+    "PreCompact",
+];
+
+/// Extra opt-in hook events registered only when requested via `--subscribe-hooks`.
+pub const EXTRA_HOOK_EVENTS: &[&str] = &[
+    "Notification",
+    "SessionEnd",
+    "PostCompact",
+    "TeammateIdle",
+    "TaskCompleted",
+];
+
+/// Hook events that may block and return a decision / output to Claude Code.
+pub const INTERCEPTABLE_HOOK_EVENTS: &[&str] = &[
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "UserPromptSubmit",
+    "Stop",
+    "SubagentStop",
+];
+
+/// Whether `event` is a known subscribable hook event (excludes `PermissionRequest` and
+/// `MessageDisplay`, which have dedicated ccrpc mechanisms).
+pub fn is_subscribable_hook(event: &str) -> bool {
+    CORE_HOOK_EVENTS.contains(&event) || EXTRA_HOOK_EVENTS.contains(&event)
+}
+
+/// Whether `event` supports blocking interception (`answer_hook`).
+pub fn is_interceptable_hook(event: &str) -> bool {
+    INTERCEPTABLE_HOOK_EVENTS.contains(&event)
+}
+
+/// Whether `event` carries a `tool_name` that `matcher` can filter on.
+pub fn is_tool_hook(event: &str) -> bool {
+    matches!(event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure")
+}
+
+/// One active hook subscription entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookSub {
+    pub event: String,
+    pub blocking: bool,
+    pub matcher: Option<String>,
+}
+
+impl HookSub {
+    /// Whether this subscription matches `event` and `input` (for tool hooks, `matcher` filters
+    /// by `tool_name` when present).
+    pub fn matches(&self, event: &str, input: &Value) -> bool {
+        if self.event != event {
+            return false;
+        }
+        let Some(m) = self.matcher.as_deref() else {
+            return true;
+        };
+        if m == "*" {
+            return true;
+        }
+        input["tool_name"].as_str().is_some_and(|name| name == m)
+    }
+}
+
+/// Active opt-in hook subscriptions shared between `Engine` and `HookServer`.
+#[derive(Debug, Default, Clone)]
+pub struct HookSubscriptions {
+    subs: Vec<HookSub>,
+}
+
+impl HookSubscriptions {
+    pub fn new(subs: Vec<HookSub>) -> Self {
+        Self { subs }
+    }
+
+    pub fn list(&self) -> &[HookSub] {
+        &self.subs
+    }
+
+    pub fn set(&mut self, subs: Vec<HookSub>) {
+        self.subs = subs;
+    }
+
+    /// Whether any subscription matches `(event, input)`.
+    pub fn matches(&self, event: &str, input: &Value) -> bool {
+        self.subs.iter().any(|s| s.matches(event, input))
+    }
+
+    /// Whether `(event, input)` should hold the hook socket waiting for a reply.
+    pub fn is_blocking(&self, event: &str, input: &Value) -> bool {
+        is_interceptable_hook(event)
+            && self
+                .subs
+                .iter()
+                .any(|s| s.blocking && s.matches(event, input))
+    }
+}
+
+const VALID_PERMISSION_BEHAVIORS: &[&str] = &["allow", "deny", "ask"];
+const VALID_PERMISSION_DESTINATIONS: &[&str] = &[
+    "userSettings",
+    "projectSettings",
+    "localSettings",
+    "session",
+    "cliArg",
+];
+
+/// Strictly validates `updated_permissions` entries for `answer_permission`.
+/// Rejects `setMode`, missing/unknown `type`, invalid or missing fields, and unknown keys.
+pub fn validate_permission_updates(entries: &[Value]) -> std::result::Result<(), String> {
+    if entries.is_empty() {
+        return Err("answer_permission 的 updated_permissions 不能为空".into());
+    }
+    for (i, entry) in entries.iter().enumerate() {
+        let Some(obj) = entry.as_object() else {
+            return Err(format!(
+                "answer_permission 的 updated_permissions[{i}] 必须是对象"
+            ));
+        };
+        let Some(ty) = obj.get("type").and_then(Value::as_str) else {
+            return Err(format!(
+                "answer_permission 的 updated_permissions[{i}] 缺少字符串字段 type"
+            ));
+        };
+        let Some(dest) = obj.get("destination").and_then(Value::as_str) else {
+            return Err(format!(
+                "answer_permission 的 updated_permissions[{i}] 缺少字符串字段 destination"
+            ));
+        };
+        if !VALID_PERMISSION_DESTINATIONS.contains(&dest) {
+            return Err(format!(
+                "answer_permission 的 updated_permissions[{i}].destination 不合法"
+            ));
+        }
+        match ty {
+            "setMode" => {
+                return Err(format!(
+                    "answer_permission 的 updated_permissions[{i}] 不支持 setMode，请使用 set_mode 命令"
+                ));
+            }
+            "addRules" | "replaceRules" | "removeRules" => {
+                if obj
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "type" | "rules" | "behavior" | "destination"))
+                {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 含有不支持的字段"
+                    ));
+                }
+                let Some(behavior) = obj.get("behavior").and_then(Value::as_str) else {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 缺少 behavior"
+                    ));
+                };
+                if !VALID_PERMISSION_BEHAVIORS.contains(&behavior) {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}].behavior 只能是 allow / deny / ask"
+                    ));
+                }
+                let Some(rules) = obj.get("rules").and_then(Value::as_array) else {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 缺少 rules 数组"
+                    ));
+                };
+                if rules.is_empty() {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}].rules 不能为空"
+                    ));
+                }
+                for (j, rule) in rules.iter().enumerate() {
+                    let Some(ro) = rule.as_object() else {
+                        return Err(format!(
+                            "answer_permission 的 updated_permissions[{i}].rules[{j}] 必须是对象"
+                        ));
+                    };
+                    if ro
+                        .keys()
+                        .any(|k| !matches!(k.as_str(), "toolName" | "ruleContent"))
+                    {
+                        return Err(format!(
+                            "answer_permission 的 updated_permissions[{i}].rules[{j}] 含有不支持的字段"
+                        ));
+                    }
+                    let valid_tool = ro
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !valid_tool {
+                        return Err(format!(
+                            "answer_permission 的 updated_permissions[{i}].rules[{j}] 缺少非空字符串 toolName"
+                        ));
+                    }
+                    if let Some(rc) = ro.get("ruleContent")
+                        && !rc.is_string()
+                    {
+                        return Err(format!(
+                            "answer_permission 的 updated_permissions[{i}].rules[{j}].ruleContent 必须是字符串"
+                        ));
+                    }
+                }
+            }
+            "addDirectories" | "removeDirectories" => {
+                if obj
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "type" | "directories" | "destination"))
+                {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 含有不支持的字段"
+                    ));
+                }
+                let Some(dirs) = obj.get("directories").and_then(Value::as_array) else {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}] 缺少 directories 数组"
+                    ));
+                };
+                if dirs.is_empty() {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}].directories 不能为空"
+                    ));
+                }
+                if dirs
+                    .iter()
+                    .any(|d| d.as_str().is_none_or(|s| s.trim().is_empty()))
+                {
+                    return Err(format!(
+                        "answer_permission 的 updated_permissions[{i}].directories 必须都是非空字符串"
+                    ));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "answer_permission 的 updated_permissions[{i}] 不支持 type: {other}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Connects to `sock`, waiting up to [`WAIT_SOCKET_MAX`] only when `CCRPC_WAIT_SOCKET` names a
+/// live `ccrpc new --subscribe-hooks` process whose startup marker still exists.
+fn connect_hook_socket(sock: &Path) -> Option<UnixStream> {
+    if let Ok(s) = UnixStream::connect(sock) {
+        return Some(s);
+    }
+    let pid: u32 = std::env::var("CCRPC_WAIT_SOCKET")
+        .ok()
+        .and_then(|v| v.parse().ok())?;
+    let marker = sock.parent()?.join(format!("starting.{pid}"));
+    if !marker.exists() || !transcript::live::pid_exists(pid) {
+        return None;
+    }
+    let deadline = std::time::Instant::now() + WAIT_SOCKET_MAX;
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        if let Ok(s) = UnixStream::connect(sock) {
+            return Some(s);
+        }
+        if !marker.exists() || !transcript::live::pid_exists(pid) {
+            return UnixStream::connect(sock).ok();
+        }
+    }
+    UnixStream::connect(sock).ok()
+}
+
+/// Sends the event to the listening ccrpc; waits for a reply only for `PermissionRequest` or when
+/// the private blocking-subscription marker matches `(event, input)`. Unsubscribed hooks return
+/// immediately after writing without waiting for the server.
 fn forward(sock: &Path, event: &str, input: Value) -> Option<String> {
     // Only a socket in this user's private directory speaks for ccrpc.
     if !dir_is_private(sock.parent()?) {
         return None;
     }
-    let mut s = UnixStream::connect(sock).ok()?;
+    let mut s = connect_hook_socket(sock)?;
     let line = serde_json::to_string(&json!({"v": HOOK_PROTOCOL, "input": input})).ok()?;
     s.write_all(line.as_bytes()).ok()?;
     s.write_all(b"\n").ok()?;
-    if event != "PermissionRequest" {
+    let wait = event == "PermissionRequest"
+        || (is_interceptable_hook(event)
+            && blocking_marker_matches(&sock.with_extension("blocking"), event, &input));
+    if !wait {
         return None;
     }
     let mut reply = String::new();
-    BufReader::new(s).read_line(&mut reply).ok()?;
+    let n = BufReader::new(s).read_line(&mut reply).ok()?;
+    if n == 0 {
+        return None;
+    }
     let v: Value = serde_json::from_str(reply.trim()).ok()?;
     let out = v.get("output").filter(|o| !o.is_null())?;
-    serde_json::to_string(&checked_decision(out)?).ok()
+    let checked = if event == "PermissionRequest" {
+        checked_decision(out)?
+    } else {
+        checked_hook_output(event, out)?
+    };
+    serde_json::to_string(&checked).ok()
+}
+
+/// Validates and rebuilds a non-PermissionRequest hook output from only allowed Claude Code hook
+/// fields for `event`.
+fn checked_hook_output(event: &str, out: &Value) -> Option<Value> {
+    let obj = out.as_object()?;
+    let mut clean = serde_json::Map::new();
+    if let Some(c) = obj.get("continue").and_then(Value::as_bool) {
+        clean.insert("continue".into(), Value::Bool(c));
+    }
+    if let Some(sr) = obj.get("stopReason").and_then(Value::as_str) {
+        clean.insert("stopReason".into(), Value::String(sr.into()));
+    }
+    if let Some(sm) = obj.get("systemMessage").and_then(Value::as_str) {
+        clean.insert("systemMessage".into(), Value::String(sm.into()));
+    }
+    if matches!(
+        event,
+        "Stop" | "SubagentStop" | "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure"
+    ) && let Some(dec) = obj.get("decision").and_then(Value::as_str)
+        && dec == "block"
+    {
+        clean.insert("decision".into(), Value::String("block".into()));
+        if let Some(r) = obj.get("reason").and_then(Value::as_str) {
+            clean.insert("reason".into(), Value::String(r.into()));
+        }
+    }
+    if let Some(hso) = obj.get("hookSpecificOutput").and_then(Value::as_object)
+        && hso.get("hookEventName").and_then(Value::as_str) == Some(event)
+    {
+        let mut h = serde_json::Map::new();
+        h.insert("hookEventName".into(), Value::String(event.into()));
+        match event {
+            "PreToolUse" => {
+                if let Some(pd) = hso.get("permissionDecision").and_then(Value::as_str)
+                    && matches!(pd, "allow" | "deny" | "ask")
+                {
+                    h.insert("permissionDecision".into(), Value::String(pd.into()));
+                }
+                if let Some(r) = hso.get("permissionDecisionReason").and_then(Value::as_str) {
+                    h.insert("permissionDecisionReason".into(), Value::String(r.into()));
+                }
+                if let Some(ui) = hso.get("updatedInput").filter(|v| v.is_object()) {
+                    h.insert("updatedInput".into(), ui.clone());
+                }
+                if let Some(ac) = hso.get("additionalContext").and_then(Value::as_str) {
+                    h.insert("additionalContext".into(), Value::String(ac.into()));
+                }
+            }
+            "PostToolUse" | "PostToolUseFailure" | "UserPromptSubmit" => {
+                if let Some(ac) = hso.get("additionalContext").and_then(Value::as_str) {
+                    h.insert("additionalContext".into(), Value::String(ac.into()));
+                }
+            }
+            _ => {}
+        }
+        if h.len() > 1 {
+            clean.insert("hookSpecificOutput".into(), Value::Object(h));
+        }
+    }
+    (!clean.is_empty()).then_some(Value::Object(clean))
 }
 
 /// The PermissionRequest output rebuilt from only the fields ccrpc ever sends: allow (with an
@@ -386,12 +805,8 @@ fn checked_decision(out: &Value) -> Option<Value> {
         }
         "deny" => {
             let msg = d.get("message").and_then(Value::as_str);
-            let interrupt = d.get("interrupt").and_then(Value::as_bool).unwrap_or(false);
-            let mut o = deny_output(msg);
-            if msg.is_some() && interrupt {
-                o["hookSpecificOutput"]["decision"]["interrupt"] = json!(true);
-            }
-            Some(o)
+            let interrupt = d.get("interrupt").and_then(Value::as_bool);
+            Some(deny_output_with(msg, interrupt))
         }
         _ => None,
     }
@@ -478,11 +893,29 @@ pub fn allow_output(updated_permissions: Option<Value>, updated_input: Option<Va
 /// PermissionRequest output denying the call. Without a message it interrupts the turn, as the
 /// dialog's No does; with one the model gets it as feedback and goes on.
 pub fn deny_output(message: Option<&str>) -> Value {
-    let d = match message {
-        Some(m) => json!({"behavior": "deny", "message": m}),
-        None => json!({"behavior": "deny", "interrupt": true}),
-    };
-    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": d}})
+    deny_output_with(message, None)
+}
+
+/// PermissionRequest output denying the call with optional explicit `interrupt`.
+pub fn deny_output_with(message: Option<&str>, interrupt: Option<bool>) -> Value {
+    let mut d = serde_json::Map::new();
+    d.insert("behavior".into(), json!("deny"));
+    if let Some(m) = message {
+        d.insert("message".into(), json!(m));
+    }
+    match interrupt {
+        Some(true) => {
+            d.insert("interrupt".into(), json!(true));
+        }
+        Some(false) => {
+            d.insert("interrupt".into(), json!(false));
+        }
+        None if message.is_none() => {
+            d.insert("interrupt".into(), json!(true));
+        }
+        None => {}
+    }
+    json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": Value::Object(d)}})
 }
 
 /// Another ccrpc holds `claude_pid`'s lock (it is connected to that claude, or followed its
@@ -509,6 +942,22 @@ pub struct HookServer {
 impl HookServer {
     /// Binds `<state>/s/<claude pid>.sock`; fails when another ccrpc already listens there.
     pub fn bind(state: &Path, claude_pid: u32, wake: Arc<Wake>) -> Result<HookServer> {
+        Self::bind_with_subs(
+            state,
+            claude_pid,
+            wake,
+            Arc::new(RwLock::new(HookSubscriptions::default())),
+        )
+    }
+
+    /// Binds `<state>/s/<claude pid>.sock` with shared opt-in hook subscriptions.
+    /// Unsubscribed hooks get immediate EOF (zero waiting / zero polling).
+    pub fn bind_with_subs(
+        state: &Path,
+        claude_pid: u32,
+        wake: Arc<Wake>,
+        subs: Arc<RwLock<HookSubscriptions>>,
+    ) -> Result<HookServer> {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::OpenOptionsExt;
         let path = socket_path(state, claude_pid);
@@ -530,6 +979,10 @@ impl HookServer {
             bail!("已有 ccrpc 连着这个 Session（{}）", path.display());
         }
         let _ = std::fs::remove_file(&path);
+        let marker_path = path.with_extension("blocking");
+        if let Ok(guard) = subs.read() {
+            sync_blocking_marker(&marker_path, &guard)?;
+        }
         prune_checkins(state);
         let listener =
             UnixListener::bind(&path).with_context(|| format!("监听不了 {}", path.display()))?;
@@ -542,7 +995,7 @@ impl HookServer {
                     break;
                 }
                 let Ok(mut s) = conn else { continue };
-                let (tx, wake) = (tx.clone(), wake.clone());
+                let (tx, wake, subs) = (tx.clone(), wake.clone(), subs.clone());
                 // Each connection on its own: a slow one cannot hold up the others.
                 std::thread::spawn(move || {
                     let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
@@ -553,7 +1006,12 @@ impl HookServer {
                         .as_str()
                         .unwrap_or_default()
                         .to_string();
-                    let reply = (event == "PermissionRequest").then(|| {
+                    let hold = event == "PermissionRequest"
+                        || subs
+                            .read()
+                            .ok()
+                            .is_some_and(|sub| sub.is_blocking(&event, &input));
+                    let reply = hold.then(|| {
                         let _ = s.set_read_timeout(None);
                         s
                     });
@@ -582,6 +1040,11 @@ impl HookServer {
         self.rx.try_recv().ok()
     }
 
+    /// Updates the private blocking-subscription marker file after subscriptions change.
+    pub fn sync_subscriptions(&self, subs: &HookSubscriptions) -> Result<()> {
+        sync_blocking_marker(&self.path.with_extension("blocking"), subs)
+    }
+
     /// Stops listening but keeps the lock: no other ccrpc can take this claude meanwhile.
     pub fn into_lock(mut self) -> Option<std::fs::File> {
         self.lock.take()
@@ -594,6 +1057,7 @@ impl Drop for HookServer {
         // Wakes the listener thread, which then ends (and closes the socket).
         let _ = UnixStream::connect(&self.path);
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("blocking"));
     }
 }
 
@@ -655,6 +1119,7 @@ mod tests {
                 source: "startup".into(),
                 cwd: String::new(),
                 model: None,
+                extra_hooks: Vec::new(),
                 at: 0,
             };
             write_private(
@@ -779,6 +1244,7 @@ mod tests {
             source: "startup".into(),
             cwd: "/w".into(),
             model: None,
+            extra_hooks: Vec::new(),
             at: 0,
         };
         assert!(checkin_problem(None, None).is_some());
@@ -934,5 +1400,283 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("no hook message");
+    }
+
+    #[test]
+    fn validate_permission_updates_strictly_checks_entries() {
+        assert!(
+            validate_permission_updates(&[json!({
+                "type": "addRules",
+                "rules": [{"toolName": "Bash", "ruleContent": "echo *"}],
+                "behavior": "allow",
+                "destination": "session"
+            })])
+            .is_ok()
+        );
+        assert!(
+            validate_permission_updates(&[json!({
+                "type": "addDirectories",
+                "directories": ["/tmp/work"],
+                "destination": "localSettings"
+            })])
+            .is_ok()
+        );
+        for bad in [
+            vec![],
+            vec![json!("not-an-object")],
+            vec![json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"})],
+            vec![
+                json!({"rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session"}),
+            ],
+            vec![json!({"type": "unknownOp", "destination": "session"})],
+            vec![
+                json!({"type": "addRules", "rules": [], "behavior": "allow", "destination": "session"}),
+            ],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": ""}], "behavior": "allow", "destination": "session"}),
+            ],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": "Bash", "extra": 1}], "behavior": "allow", "destination": "session"}),
+            ],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "nope", "destination": "session"}),
+            ],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "badDest"}),
+            ],
+            vec![json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow"})],
+            vec![json!({"type": "addDirectories", "directories": ["/tmp/work"]})],
+            vec![
+                json!({"type": "addRules", "rules": [{"toolName": "Bash"}], "behavior": "allow", "destination": "session", "extra": true}),
+            ],
+            vec![json!({"type": "addDirectories", "directories": [], "destination": "session"})],
+            vec![json!({"type": "addDirectories", "directories": [""], "destination": "session"})],
+        ] {
+            assert!(
+                validate_permission_updates(&bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deny_output_with_preserves_explicit_interrupt() {
+        let def_msg = deny_output_with(Some("no"), None);
+        assert!(
+            def_msg["hookSpecificOutput"]["decision"]
+                .get("interrupt")
+                .is_none()
+        );
+        let def_empty = deny_output_with(None, None);
+        assert_eq!(
+            def_empty["hookSpecificOutput"]["decision"]["interrupt"],
+            json!(true)
+        );
+        let hard = deny_output_with(Some("stop"), Some(true));
+        assert_eq!(
+            hard["hookSpecificOutput"]["decision"]["interrupt"],
+            json!(true)
+        );
+        let soft = deny_output_with(None, Some(false));
+        assert_eq!(
+            soft["hookSpecificOutput"]["decision"]["interrupt"],
+            json!(false)
+        );
+        // checked_decision must preserve explicit interrupt: false
+        let checked = checked_decision(&soft).unwrap();
+        assert_eq!(
+            checked["hookSpecificOutput"]["decision"]["interrupt"],
+            json!(false)
+        );
+    }
+
+    #[test]
+    fn hook_server_respects_blocking_subscriptions_and_unsubscribed_zero_overhead() {
+        let dir = tempfile::tempdir().unwrap();
+        let subs = Arc::new(RwLock::new(HookSubscriptions::default()));
+        let server =
+            HookServer::bind_with_subs(dir.path(), 7777, Wake::new(), subs.clone()).unwrap();
+        let sock = socket_path(dir.path(), 7777);
+
+        // Unsubscribed interceptable hook: immediate EOF (None), server receives reply: None.
+        assert_eq!(
+            forward(
+                &sock,
+                "Stop",
+                json!({"hook_event_name": "Stop", "prompt_id": "p1"})
+            ),
+            None
+        );
+        let m = recv(&server);
+        assert_eq!(m.event, "Stop");
+        assert!(m.reply.is_none());
+
+        // Subscribe to PreToolUse (blocking, matcher="Bash") and Stop (observe).
+        let new_subs = HookSubscriptions::new(vec![
+            HookSub {
+                event: "PreToolUse".into(),
+                blocking: true,
+                matcher: Some("Bash".into()),
+            },
+            HookSub {
+                event: "Stop".into(),
+                blocking: false,
+                matcher: None,
+            },
+        ]);
+        *subs.write().unwrap() = new_subs.clone();
+        server.sync_subscriptions(&new_subs).unwrap();
+
+        // Observe-only Stop: immediate EOF on client, reply: None on server.
+        assert_eq!(
+            forward(
+                &sock,
+                "Stop",
+                json!({"hook_event_name": "Stop", "prompt_id": "p2"})
+            ),
+            None
+        );
+        let m = recv(&server);
+        assert!(m.reply.is_none());
+
+        // Non-matching PreToolUse ("Read"): immediate EOF, reply: None.
+        assert_eq!(
+            forward(
+                &sock,
+                "PreToolUse",
+                json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {}})
+            ),
+            None
+        );
+        let m = recv(&server);
+        assert!(m.reply.is_none());
+
+        // Matching PreToolUse ("Bash"): held open until reply is written.
+        let sock2 = sock.clone();
+        let h = std::thread::spawn(move || {
+            forward(
+                &sock2,
+                "PreToolUse",
+                json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+            )
+        });
+        let m = recv(&server);
+        assert_eq!(m.event, "PreToolUse");
+        let reply_json = json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {"command": "ls -la"}
+            }
+        });
+        send_reply(m.reply.unwrap(), Some(reply_json.clone())).unwrap();
+        let out = h.join().unwrap().unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), reply_json);
+    }
+
+    #[test]
+    fn unsubscribed_interceptable_hook_exits_immediately_even_if_server_hangs() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock_dir = dir.path().join("s");
+        private_dir(&sock_dir).unwrap();
+        let sock = socket_path(dir.path(), 8888);
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        // A server that accepts and holds the connection open without ever closing or replying.
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let srv = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for _ in 0..2 {
+                if let Ok((s, _)) = listener.accept() {
+                    held.push(s);
+                }
+            }
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            drop(held);
+        });
+
+        // No `.blocking` marker exists: Stop and PreToolUse must return None immediately.
+        let start = std::time::Instant::now();
+        assert_eq!(
+            forward(
+                &sock,
+                "Stop",
+                json!({"hook_event_name": "Stop", "prompt_id": "p1"})
+            ),
+            None
+        );
+        assert_eq!(
+            forward(
+                &sock,
+                "PreToolUse",
+                json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {}})
+            ),
+            None
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "unsubscribed hook blocked waiting for server: {:?}",
+            start.elapsed()
+        );
+        let _ = done_tx.send(());
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn checkin_deserializes_with_and_without_extra_hooks() {
+        let legacy = json!({
+            "hook_protocol": HOOK_PROTOCOL,
+            "plugin_version": "0.1.0",
+            "claude_pid": 1,
+            "holder_id": "h1",
+            "session_id": "s1",
+            "transcript_path": "/t.jsonl",
+            "source": "startup",
+            "cwd": "/w",
+            "at": 0
+        });
+        let c: CheckIn = serde_json::from_value(legacy).unwrap();
+        assert!(c.extra_hooks.is_empty());
+
+        let with_extra = json!({
+            "hook_protocol": HOOK_PROTOCOL,
+            "plugin_version": "0.1.0",
+            "claude_pid": 1,
+            "holder_id": "h1",
+            "session_id": "s1",
+            "transcript_path": "/t.jsonl",
+            "source": "startup",
+            "cwd": "/w",
+            "extra_hooks": ["SessionEnd", "Notification"],
+            "at": 0
+        });
+        let c2: CheckIn = serde_json::from_value(with_extra).unwrap();
+        assert_eq!(c2.extra_hooks, vec!["SessionEnd", "Notification"]);
+    }
+
+    #[test]
+    fn a_marker_that_cannot_be_written_or_removed_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let server = HookServer::bind(dir.path(), 8889, Wake::new()).unwrap();
+        let stop = HookSubscriptions::new(vec![HookSub {
+            event: "Stop".into(),
+            blocking: true,
+            matcher: None,
+        }]);
+        let none = HookSubscriptions::default();
+        let sock_dir = socket_path(dir.path(), 8889).parent().unwrap().to_owned();
+        let mode = |m| {
+            std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        // Nothing to remove is fine.
+        server.sync_subscriptions(&none).unwrap();
+        mode(0o500);
+        assert!(server.sync_subscriptions(&stop).is_err());
+        mode(0o700);
+        server.sync_subscriptions(&stop).unwrap();
+        mode(0o500);
+        assert!(server.sync_subscriptions(&none).is_err());
+        mode(0o700);
     }
 }

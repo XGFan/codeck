@@ -47,6 +47,8 @@ pub struct LaunchOptions {
     // ccrpc-enforced guardrails (never forwarded to `claude`, never `-p`)
     pub max_turns: Option<u64>,
     pub max_budget_usd: Option<f64>,
+    // Opt-in hook subscriptions (`--subscribe-hooks`)
+    pub subscribe_hooks: Vec<crate::hook::HookSub>,
     // Extra passthrough arguments after `--`
     pub extra_claude_args: Vec<String>,
 }
@@ -80,6 +82,7 @@ impl Default for LaunchOptions {
             agents: None,
             max_turns: None,
             max_budget_usd: None,
+            subscribe_hooks: Vec::new(),
             extra_claude_args: Vec::new(),
         }
     }
@@ -245,9 +248,62 @@ pub fn parse_shared_flag<'a>(
             }
             opts.max_budget_usd = Some(usd);
         }
+        "--subscribe-hooks" => {
+            let raw = it.next().context("--subscribe-hooks 需要事件列表")?;
+            parse_subscribe_hooks_arg(raw, &mut opts.subscribe_hooks)?;
+        }
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+/// Parses a comma-separated `--subscribe-hooks` argument (`Event[:observe|:intercept]`).
+pub fn parse_subscribe_hooks_arg(raw: &str, out: &mut Vec<crate::hook::HookSub>) -> Result<()> {
+    let mut added = 0;
+    for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (event, mode) = match part.split_once(':') {
+            Some((e, m)) => (e.trim(), Some(m.trim())),
+            None => (part, None),
+        };
+        if event == "PermissionRequest" {
+            bail!(
+                "--subscribe-hooks 不支持 PermissionRequest（请用 permission_request / answer_permission）"
+            );
+        }
+        if !crate::hook::is_subscribable_hook(event) {
+            bail!("--subscribe-hooks 不支持事件 {event}");
+        }
+        let interceptable = crate::hook::is_interceptable_hook(event);
+        let blocking = match mode {
+            None => interceptable,
+            Some("observe") => false,
+            Some("intercept") if interceptable => true,
+            Some("intercept") => {
+                bail!("--subscribe-hooks 的事件 {event} 只支持 observe，不支持 intercept")
+            }
+            Some(other) => {
+                bail!("--subscribe-hooks 的模式只能是 observe 或 intercept，收到 {other}")
+            }
+        };
+        let sub = crate::hook::HookSub {
+            event: event.to_string(),
+            blocking,
+            matcher: None,
+        };
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|s| s.event == sub.event && s.matcher == sub.matcher)
+        {
+            existing.blocking = sub.blocking;
+        } else {
+            out.push(sub);
+        }
+        added += 1;
+    }
+    if added == 0 {
+        bail!("--subscribe-hooks 不能为空");
+    }
+    Ok(())
 }
 
 impl LaunchOptions {
@@ -536,6 +592,49 @@ mod tests {
             &["--max-budget-usd", "-0.1"][..],
             &["--max-budget-usd", "NaN"][..],
             &["--max-budget-usd", "inf"][..],
+        ] {
+            assert!(
+                LaunchOptions::parse_new(&s(bad)).is_err(),
+                "expected {bad:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_subscribe_hooks_flag_without_forwarding_to_claude() {
+        let opts = LaunchOptions::parse_new(&s(&[
+            "--subscribe-hooks",
+            "PreToolUse:intercept,Stop:observe,Notification",
+        ]))
+        .unwrap();
+        assert_eq!(
+            opts.subscribe_hooks,
+            vec![
+                crate::hook::HookSub {
+                    event: "PreToolUse".into(),
+                    blocking: true,
+                    matcher: None,
+                },
+                crate::hook::HookSub {
+                    event: "Stop".into(),
+                    blocking: false,
+                    matcher: None,
+                },
+                crate::hook::HookSub {
+                    event: "Notification".into(),
+                    blocking: false,
+                    matcher: None,
+                },
+            ]
+        );
+        assert!(opts.build_claude_args().unwrap().is_empty());
+
+        for bad in [
+            &["--subscribe-hooks", ""][..],
+            &["--subscribe-hooks", "UnknownEvent"][..],
+            &["--subscribe-hooks", "PermissionRequest:intercept"][..],
+            &["--subscribe-hooks", "Notification:intercept"][..],
+            &["--subscribe-hooks", "Stop:badmode"][..],
         ] {
             assert!(
                 LaunchOptions::parse_new(&s(bad)).is_err(),

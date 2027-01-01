@@ -189,6 +189,18 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
         None => None,
     };
     let mut claude_args = opts.build_claude_args()?;
+    let sub_names: Vec<String> = opts
+        .subscribe_hooks
+        .iter()
+        .map(|s| s.event.clone())
+        .collect();
+    let extra_events: Vec<&str> = crate::plugin::extra_events(&sub_names);
+    let extra_registered: Vec<String> = extra_events.iter().map(|s| (*s).to_string()).collect();
+    if !extra_events.is_empty() {
+        let exe = std::env::current_exe().context("找不到当前 ccrpc 可执行文件路径")?;
+        let plugin_dir = prepare_extra_plugin_dir(&hook::state_dir(), &exe, &extra_events)?;
+        claude_args.extend(["--plugin-dir".to_string(), plugin_dir.display().to_string()]);
+    }
     if let Some(f) = &fork {
         claude_args.extend([
             "--resume".to_string(),
@@ -226,6 +238,15 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     if let Some(d) = std::env::var_os("CCRPC_STATE_DIR").filter(|v| !v.is_empty()) {
         env.push(format!("CCRPC_STATE_DIR={}", PathBuf::from(d).display()));
     }
+    if !extra_registered.is_empty() {
+        env.push(format!("CCRPC_EXTRA_HOOKS={}", extra_registered.join(",")));
+    }
+    let starting_marker = if !opts.subscribe_hooks.is_empty() {
+        env.push(format!("CCRPC_WAIT_SOCKET={}", std::process::id()));
+        Some(hook::StartingMarker::create(&hook::state_dir())?)
+    } else {
+        None
+    };
     if !env.is_empty() {
         toh_args.push("env".into());
         toh_args.extend(env);
@@ -235,8 +256,11 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     let pane = toh::new_pane(roots, &toh_args)?;
     let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
     e.set_initial_limits(opts.max_turns, opts.max_budget_usd);
+    e.set_initial_hooks(opts.subscribe_hooks, extra_registered);
+    e.starting_marker = starting_marker;
     e.made_pane = fork.is_none();
     e.launch_prompt_due = fork.is_none();
+    e.launch_args = claude_args;
     e.fork = fork;
     run_engine(e)
 }
@@ -290,4 +314,43 @@ fn fork_job(
         restore.unwrap_or(RewindOption::Conversation),
         title,
     ))
+}
+
+/// Generates the companion opt-in plugin for `extra_events` under `state_dir` and returns the
+/// plugin directory path to pass to `claude --plugin-dir`.
+fn prepare_extra_plugin_dir(
+    state_dir: &Path,
+    exe: &Path,
+    extra_events: &[&str],
+) -> Result<PathBuf> {
+    let dir = state_dir
+        .join("opt-in-plugins")
+        .join(extra_events.join("-"));
+    crate::plugin::generate_extra_hooks(&dir, exe, extra_events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_extra_plugin_dir_returns_direct_plugin_root() {
+        let state = tempfile::tempdir().unwrap();
+        let plugin_dir = prepare_extra_plugin_dir(
+            state.path(),
+            Path::new("/x/ccrpc"),
+            &["Notification", "SessionEnd"],
+        )
+        .unwrap();
+        assert!(plugin_dir.join(".claude-plugin/plugin.json").is_file());
+        assert!(plugin_dir.join("hooks/hooks.json").is_file());
+        assert!(
+            !plugin_dir
+                .parent()
+                .unwrap()
+                .join(".claude-plugin/plugin.json")
+                .exists(),
+            "--plugin-dir must point at the returned plugin directory, not its parent"
+        );
+    }
 }
