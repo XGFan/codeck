@@ -8,7 +8,6 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 
 use crate::known;
@@ -114,7 +113,7 @@ pub struct AgyToolCall {
 
 #[derive(Deserialize)]
 struct RawStep {
-    #[serde(default, deserialize_with = "lenient_u64")]
+    #[serde(default, deserialize_with = "lenient::u64")]
     step_index: Option<u64>,
     #[serde(rename = "type", default, deserialize_with = "lenient::string")]
     step_type: Option<String>,
@@ -126,16 +125,16 @@ struct RawStep {
     created_at: Option<String>,
     #[serde(default, deserialize_with = "lenient::string")]
     model: Option<String>,
-    #[serde(default, deserialize_with = "lenient_u64")]
+    #[serde(default, deserialize_with = "lenient::u64")]
     input_tokens: Option<u64>,
-    #[serde(default, deserialize_with = "lenient_u64")]
+    #[serde(default, deserialize_with = "lenient::u64")]
     output_tokens: Option<u64>,
-    #[serde(default, deserialize_with = "lenient_u64")]
+    #[serde(default, deserialize_with = "lenient::u64")]
     cache_read_tokens: Option<u64>,
     #[serde(default, deserialize_with = "lenient::string")]
     thinking: Option<String>,
-    #[serde(default, deserialize_with = "lenient_tool_calls")]
-    tool_calls: Vec<AgyToolCall>,
+    #[serde(default, deserialize_with = "lenient::object_vec")]
+    tool_calls: Vec<RawToolCall>,
     #[serde(default, deserialize_with = "lenient::string")]
     content: Option<String>,
     #[serde(default, deserialize_with = "lenient::string")]
@@ -187,7 +186,14 @@ pub fn parse(buf: &[u8]) -> AgyFile {
                         output_tokens: raw.output_tokens,
                         cache_read_tokens: raw.cache_read_tokens,
                         thinking: raw.thinking,
-                        tool_calls: raw.tool_calls,
+                        tool_calls: raw
+                            .tool_calls
+                            .into_iter()
+                            .map(|r| AgyToolCall {
+                                name: r.name,
+                                args: r.args,
+                            })
+                            .collect(),
                         content: raw.content,
                         error: raw.error,
                     }),
@@ -600,107 +606,4 @@ fn translate_tool(raw_name: &str, raw_args: Option<&Value>) -> (String, Value) {
 /// Deterministic UUID (version 5 / RFC 4122 layout) derived from `(conv_id, step_index, sub)`.
 fn make_uuid(conv_id: &str, step_index: u64, sub: u32) -> String {
     crate::foreign::derived_uuid(b"codeck-agy-v1\0", conv_id, step_index, sub)
-}
-
-// ---- lenient deserializers for agy fields ----
-
-fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
-    struct V;
-    impl<'de> Visitor<'de> for V {
-        type Value = Option<u64>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a non-negative integer")
-        }
-        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-            Ok(Some(v))
-        }
-        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
-            Ok(u64::try_from(v).ok())
-        }
-        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
-            d.deserialize_any(self)
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<IgnoredAny>()?.is_some() {}
-            Ok(None)
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-            Ok(None)
-        }
-    }
-    d.deserialize_any(V)
-}
-
-struct LenientToolCall(Option<AgyToolCall>);
-
-impl<'de> Deserialize<'de> for LenientToolCall {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw: Option<RawToolCall> = lenient::object(d)?;
-        Ok(LenientToolCall(raw.map(|r| AgyToolCall {
-            name: r.name,
-            args: r.args,
-        })))
-    }
-}
-
-fn lenient_tool_calls<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<AgyToolCall>, D::Error> {
-    struct V;
-    impl<'de> Visitor<'de> for V {
-        type Value = Vec<AgyToolCall>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a tool_calls array")
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut out = Vec::new();
-            while let Some(LenientToolCall(tc)) = seq.next_element()? {
-                out.extend(tc);
-            }
-            Ok(out)
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-            Ok(Vec::new())
-        }
-        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
-            d.deserialize_any(self)
-        }
-        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-        fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-        fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-        fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-    }
-    d.deserialize_any(V)
 }
