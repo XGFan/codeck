@@ -848,6 +848,17 @@ impl TurnTracker {
         vec![TurnOut::Opened]
     }
 
+    /// The Session works on a prompt whose UserPromptSubmit came before anyone listened.
+    fn launched(&mut self) -> Vec<TurnOut> {
+        self.open_provisional();
+        vec![TurnOut::Opened]
+    }
+
+    /// The running turn is real: interrupted now, it ends with `turn_end`.
+    pub(super) fn confirm(&mut self) {
+        self.stats.provisional = false;
+    }
+
     /// A turn expected to run with no UserPromptSubmit: dropped without `turn_end` if nothing
     /// comes of it.
     fn open_provisional(&mut self) {
@@ -989,6 +1000,7 @@ impl Engine {
                 TurnOut::Started(v) => self.emit(v),
                 TurnOut::Stopped(bg) => self.note_running_tasks(&bg),
                 TurnOut::End(mut v, prompt) => {
+                    self.launch_turn = false;
                     // The transcript has the whole turn.
                     self.pending_texts.end_turn(v["prompt_id"].as_str());
                     let restored = self.restored(&v, prompt);
@@ -1004,6 +1016,32 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// `new -- "prompt"`: claude takes the prompt as it starts, often before its hook finds ccrpc's
+    /// socket. Found working before it was ever idle, it is on that prompt: its turn opens here, so
+    /// that the limits hold for it.
+    pub(super) fn see_launch_prompt(&mut self) {
+        if !self.launch_prompt_due {
+            return;
+        }
+        if self.turns.active() {
+            self.launch_turn = true;
+        } else if matches!(
+            self.state,
+            State::Busy
+                | State::Waiting {
+                    kind: WaitKind::Permission | WaitKind::Question,
+                    ..
+                }
+        ) {
+            self.launch_turn = true;
+            let out = self.turns.launched();
+            self.apply_turns(out);
+        } else if self.state != State::Idle {
+            return;
+        }
+        self.launch_prompt_due = false;
     }
 
     /// An aborted turn's prompt when Claude Code put it back in its input box (Esc before any

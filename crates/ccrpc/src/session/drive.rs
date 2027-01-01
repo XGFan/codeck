@@ -782,7 +782,8 @@ impl Engine {
         }
     }
 
-    /// Aborts the running turn once the budget is reached. Called between commands until it stopped:
+    /// Aborts the running turn once the budget is reached, and that of a prompt among claude's
+    /// arguments when a limit already was before it (`--resume`). Called between commands until it stopped:
     /// the first Esc may close a panel, or start what was queued as the next turn.
     pub(super) fn enforce_budget(&mut self) {
         let working = match &self.state {
@@ -794,10 +795,14 @@ impl Engine {
         if self.exited || self.launch_failed || !working || !self.turns.running() {
             return;
         }
-        let Some(reason) = self.guardrails.budget_reached() else {
+        let refused = self.launch_turn && self.guardrails.check_before_input(false).is_err();
+        if self.guardrails.budget_reached().is_none() && !refused {
             return;
-        };
-        crate::clog!("abort: {}", reason.as_str());
+        }
+        crate::clog!("abort: limit reached");
+        if self.launch_turn {
+            self.turns.confirm();
+        }
         if let Err((code, msg)) = self.abort_within(Duration::from_secs(3)) {
             crate::clog!("abort failed ({code}): {msg}");
         }

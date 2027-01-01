@@ -249,6 +249,7 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     e.set_initial_limits(opts.max_turns, opts.max_budget_usd);
     e.set_initial_hooks(opts.subscribe_hooks, extra_registered);
     e.made_pane = fork.is_none();
+    e.launch_prompt_due = fork.is_none();
     e.fork = fork;
     run_engine(e)
 }

@@ -13,6 +13,12 @@ struct Limits {
     max_budget_usd: Option<f64>,
 }
 
+/// Cost to the millionth, as it is reported and checked: a sum of prices in binary falls just short of
+/// the round number it stands for.
+fn round6(usd: f64) -> f64 {
+    (usd * 1e6).round() / 1e6
+}
+
 /// Which limit is reached (`turn_end.stop_reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardrailStop {
@@ -131,7 +137,7 @@ impl GuardrailLedger {
         let limit = self.limits.max_budget_usd?;
         match self.total_cost_usd() {
             None => Some(GuardrailStop::BudgetUnknownPricing),
-            Some(cost) if cost >= limit => Some(GuardrailStop::MaxBudgetUsd),
+            Some(cost) if round6(cost) >= limit => Some(GuardrailStop::MaxBudgetUsd),
             Some(_) => None,
         }
     }
@@ -172,7 +178,6 @@ impl GuardrailLedger {
     ) -> Value {
         max_turns.apply(&mut self.limits.max_turns);
         max_budget_usd.apply(&mut self.limits.max_budget_usd);
-        let round6 = |c: f64| (c * 1e6).round() / 1e6;
         json!({
             "max_turns": self.limits.max_turns,
             "max_budget_usd": self.limits.max_budget_usd,
@@ -240,6 +245,18 @@ mod tests {
         assert!(l.budget_reached().is_some());
         l.set_limits(LimitUpdate::Keep, LimitUpdate::Set(1.0));
         assert_eq!(l.budget_reached(), None);
+    }
+
+    #[test]
+    fn a_budget_spent_in_small_parts_is_reached_too() {
+        let mut l = ledger(None, Some(1.0));
+        // Ten times $0.1 add up to 0.9999999999999999.
+        for _ in 0..10 {
+            assert_eq!(l.budget_reached(), None);
+            spend(&mut l, true, "claude-test", 10.0);
+        }
+        assert_eq!(status(&mut l)["cost_usd"], 1.0);
+        assert!(refused(&l, false));
     }
 
     #[test]

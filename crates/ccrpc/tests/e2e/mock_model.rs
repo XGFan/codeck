@@ -4236,6 +4236,52 @@ fn mock_model_budget_aborts_running_turns() {
     assert!(!env.work.join("mock-tool.txt").exists());
 }
 
+/// A prompt among claude's arguments goes in before ccrpc listens: the limits hold for its turn too.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_limits_hold_for_the_launch_prompt() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let launch = |limit: [&str; 2], claude: &[&str]| {
+        let mut cmd = ccrpc_cmd(&env);
+        cmd.args(["new", "--cwd"])
+            .arg(&env.work)
+            .args(limit)
+            .arg("--")
+            .args(claude)
+            .arg("--plugin-dir")
+            .arg(&env.plugin_dir);
+        Rpc::spawn(cmd)
+    };
+    let close = |mut rpc: Rpc| {
+        until_idle(&mut rpc);
+        rpc.call("x", json!({"type": "exit", "close_pane": true}));
+    };
+
+    let mut rpc = launch(["--max-budget-usd", "0.000001"], &["MOCK-TOOL please"]);
+    let t = rpc.event("turn_end", Duration::from_secs(40));
+    assert_eq!(t["aborted"], true, "{t}");
+    assert_eq!(t["stop_reason"], "max_budget_usd", "{t}");
+    assert!(!env.work.join("mock-tool.txt").exists());
+    close(rpc);
+
+    // Within the limit it is a turn like any other.
+    let mut rpc = launch(["--max-turns", "1"], &["MOCK-SLOW please"]);
+    let started = rpc.event("started", Duration::from_secs(40));
+    let t = rpc.event("turn_end", Duration::from_secs(40));
+    assert_eq!(t["aborted"], false, "{t}");
+    assert!(t["prompt_id"].is_string(), "{t}");
+    assert_eq!(t["stop_reason"], "max_turns", "{t}");
+    close(rpc);
+
+    // Resumed, its one turn is used up.
+    let sid = started["session_id"].as_str().unwrap();
+    let mut rpc = launch(["--max-turns", "1"], &["--resume", sid, "MOCK-SLOW please"]);
+    let t = rpc.event("turn_end", Duration::from_secs(40));
+    assert_eq!(t["aborted"], true, "{t}");
+    assert_eq!(t["stop_reason"], "max_turns", "{t}");
+    close(rpc);
+}
+
 /// Opt-in blocking `Stop` hook: delaying the reply must not trigger a premature `turn_end`,
 /// and answering `block` keeps the turn alive until a subsequent `Stop` is allowed.
 #[test]
