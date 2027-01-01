@@ -124,7 +124,7 @@ const GROW_SETTLE: Duration = Duration::from_millis(800);
 /// The oldest and newest Claude Code the built-in layouts and the end-to-end tests passed on. What
 /// a version in between showed is still recognized (older wordings are kept). The newest is raised
 /// at the end of an adaptation: docs/adapt-claude.md.
-pub const TESTED_CLAUDE_VERSIONS: (&str, &str) = ("2.1.316", "2.1.357");
+pub const TESTED_CLAUDE_VERSIONS: (&str, &str) = ("2.1.316", "2.1.358");
 
 /// Whether `version` is within [`TESTED_CLAUDE_VERSIONS`].
 pub fn tested_claude(version: &str) -> bool {
