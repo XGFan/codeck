@@ -238,7 +238,8 @@ impl Engine {
         let send_res = hook::send_reply(pending.reply, output);
         self.reported.answered(request_id);
         if send_res.is_err() {
-            // Peer already closed (hook timed out or Claude Code aborted).
+            // Peer already closed: as in [`Self::prune_dead_hooks`].
+            self.finish_allowed_hook(&pending.event, &pending.input, pending.busy);
             return err(
                 "unknown_request",
                 format!("hook 请求 {request_id} 已失效（对端已关闭）"),
@@ -332,7 +333,9 @@ impl Engine {
         }
     }
 
-    /// Drops pending blocking hooks whose peer closed (e.g. Claude Code timed out or aborted).
+    /// Drops pending blocking hooks whose peer closed: nobody answered before Claude Code's timeout,
+    /// or the hook was killed. Claude Code went on as if it had passed, so the turn is tracked so too
+    /// (one the user aborted ends as aborted, like with no hook held).
     pub(super) fn prune_dead_hooks(&mut self) {
         let mut dead = Vec::new();
         let mut i = 0;
@@ -345,6 +348,7 @@ impl Engine {
         }
         for h in dead {
             crate::clog!("hook {} ({}) peer gone", h.id, h.event);
+            self.finish_allowed_hook(&h.event, &h.input, h.busy);
         }
     }
 

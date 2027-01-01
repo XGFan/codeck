@@ -4347,3 +4347,87 @@ fn mock_model_pretool_rewrite_and_permission_rewrite() {
     let content = std::fs::read_to_string(env.work.join("mock-tool.txt")).unwrap();
     assert_eq!(content, "perm-rewritten");
 }
+
+/// A blocking hook nobody answers in time (Claude Code gives up on it) or whose process dies: the prompt and
+/// the end of the turn went ahead, and the turn is reported like any other.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_abandoned_hooks_keep_the_turn() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start(&env);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    for event in ["Stop", "UserPromptSubmit"] {
+        rpc.call(
+            "sub",
+            json!({"type": "subscribe_hooks", "events": [{"event": event, "blocking": true}]}),
+        );
+        rpc.forget();
+        rpc.send(
+            json!({"id": format!("p-{event}"), "type": "prompt", "text": format!("hello {event}")}),
+        );
+        rpc.until(event, Duration::from_secs(30), |v| {
+            v["type"] == "hook_event" && v["event"] == event && v["blocking"] == true
+        });
+        kill_held_hook(&env);
+        let t = rpc.event("turn_end", Duration::from_secs(45));
+        assert_eq!(t["aborted"], false, "{event}: {t}");
+        assert!(t["prompt_id"].is_string(), "{event}: {t}");
+        until_idle(&mut rpc);
+    }
+}
+
+/// Events the default plugin does not register come from the one `--subscribe-hooks` adds, and a blocked
+/// prompt is reported to who sent it, without a turn.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_extra_hook_event_and_blocked_prompt() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let mut rpc = Rpc::start_in(
+        &env,
+        &env.work,
+        &["--subscribe-hooks", "SessionEnd,UserPromptSubmit"],
+    );
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    rpc.forget();
+    rpc.send(json!({"id": "p1", "type": "prompt", "text": "hello"}));
+    let h = rpc.until("UserPromptSubmit", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event" && v["event"] == "UserPromptSubmit"
+    });
+    rpc.call(
+        "a1",
+        json!({"type": "answer_hook", "request_id": h["request_id"], "decision": "block", "reason": "no"}),
+    );
+    let r = rpc.until("p1 response", Duration::from_secs(30), |v| v["id"] == "p1");
+    assert_eq!(r["error"]["code"], "hook_blocked", "{r}");
+    until_idle(&mut rpc);
+    assert!(
+        !rpc.seen
+            .iter()
+            .any(|v| v["type"] == "turn_start" || v["type"] == "turn_end"),
+        "{:?}",
+        rpc.seen
+    );
+
+    rpc.call("s1", json!({"type": "slash", "command": "clear"}));
+    let e = rpc.until("SessionEnd", Duration::from_secs(30), |v| {
+        v["type"] == "hook_event" && v["event"] == "SessionEnd"
+    });
+    assert_eq!(e["blocking"], false, "{e}");
+    assert_eq!(e["input"]["reason"], "clear", "{e}");
+}
+
+/// Kills this test's `ccrpc hook` that waits for an answer.
+fn kill_held_hook(env: &Env) {
+    let script = r#"for p in $(pgrep -f 'hook --protocol'); do
+        ps eww -o command= -p "$p" | grep -q "CCRPC_STATE_DIR=$1" && kill -9 "$p" && echo "$p"; done"#;
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", script, "sh"])
+        .arg(&env.state_dir)
+        .output()
+        .unwrap();
+    assert!(!out.stdout.is_empty(), "no held hook found");
+}

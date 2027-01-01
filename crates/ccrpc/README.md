@@ -61,7 +61,7 @@ ccrpc ls [--json [--watch]]
 ccrpc hide | show <Holder ID>   # 在 Mac 上隐藏 / 显示这个 Pane（toh hide / toh show）
 ```
 
-`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 把 Pane 开在 ToH Mac Client 的隐藏窗口里（iOS 与 web 照常列出）；`--log FILE` 记录排查日志。常用 `claude` 参数、`--max-turns` / `--max-budget-usd`（[ADR-0004](docs/decisions.md)）与 `--subscribe-hooks`（[ADR-0005](docs/decisions.md)）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
+`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 把 Pane 开在 ToH Mac Client 的隐藏窗口里（iOS 与 web 照常列出），尺寸就一直是这个；`--log FILE` 把屏幕、hook、响应与按键记进文件（含提示词开头 60 个字）。常用 `claude` 参数、`--max-turns` / `--max-budget-usd`（[ADR-0004](docs/decisions.md)）与 `--subscribe-hooks`（[ADR-0005](docs/decisions.md)）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
 
 检查依赖与配置（toh、claude 版本、目录、TUI、ccrpc 插件、布局库、分析器），每行 `ok` / `warn` / `fail`：
 
@@ -133,7 +133,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `dismiss_feedback_draft` | 关掉模型起草的反馈卡片（终端里的 `0`）；发送只能在终端里做 |
 | `set_limits {max_turns?, max_budget_usd?}` | 设 / 清（`null`）轮次与 Cost 上限，返回上限与累计用量；到上限后发提示词、斜杠命令、压缩都报 `guardrail_reached` |
 | `subscribe_hooks {events?}` | 设 / 清（`[]`）/ 查 opt-in hook 订阅（`{event, blocking?, matcher?}`）；默认关闭、零开销 |
-| `answer_hook {request_id, decision?, reason?, updated_input?, additional_context?, continue?, stop_reason?, system_message?}` | 回复挂起的阻塞式 `hook_event`（不排队，不阻塞） |
+| `answer_hook {request_id, decision?, reason?, updated_input?, additional_context?, continue?, stop_reason?, system_message?}` | 回复挂起的阻塞式 `hook_event`（不排队）；`UserPromptSubmit` 30 秒、其余 10 分钟没答，claude 按放行继续 |
 | `exit {close_pane?, stop_tasks?}` | 退出 claude；`close_pane` 时连 Pane 一起结束；还有后台任务时只在带 `stop_tasks` 时停掉它们退出，否则报 `tasks_running` |
 
 事件（没有 `id`）：
@@ -153,7 +153,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `question` | 挂起的 AskUserQuestion（`request_id`、`tool_use_id`；`chat`：能否 Chat about this） |
 | `rewind` | 回退的确认页：`code`（`{restores, delta, target}`，认不出为 null）、`code_text`（确认页原句）、`warning`、`options`；`rewind` 命令的响应带同一个对象 |
 | `btw` | `/btw` 面板的问题与答案（面板关了以 `request_end` 结束，`close_btw` 可关闭） |
-| `request_end` | 报过的请求（`permission_request`、`question`、`choice`、`rewind`、`dialog`、`unrecognized`、`btw`、阻塞式 `hook_event`）结束了，带 `request_id` |
+| `request_end` | 报过的请求（`permission_request`、`question`、`choice`、`rewind`、`dialog`、`unrecognized`、`btw`、阻塞式 `hook_event`）结束了，按 `request_id` 删除 |
 | `hook_event` | 已订阅的 hook 事件：`event`、`blocking`、`request_id`（非阻塞为 null）、`input` |
 | `dialog` | 其余对话框与启动界面（带 `request_id`）；认不出的交给分析器期间立即报出、带 `analyzing: true`，结束时按 `request_id` 原地更新或 `request_end` |
 | `unrecognized` | 屏幕认不出，此时不按任何键（带 `request_id`） |
