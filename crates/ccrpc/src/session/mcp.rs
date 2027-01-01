@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::mcp::{BridgeEvent, McpBridgeServer, TextContent, ToolDef};
+use crate::mcp::{BridgeEvent, McpBridgeServer, ToolDef, check_tool_result_size, text_content};
 
 use super::{CmdResult, Engine, err};
 
@@ -15,8 +15,6 @@ pub(super) struct PendingToolCall {
     /// Bridge-local call ID sent over the Unix socket for `client_id`.
     pub(super) bridge_call_id: String,
     pub(super) client_id: u64,
-    pub(super) tool_name: String,
-    pub(super) arguments: Value,
 }
 
 /// Engine-side table of in-flight custom tool calls with monotonic, collision-free `request_id`s
@@ -28,21 +26,13 @@ pub(super) struct PendingToolCalls {
 }
 
 impl PendingToolCalls {
-    pub(super) fn push(
-        &mut self,
-        client_id: u64,
-        bridge_call_id: String,
-        tool_name: String,
-        arguments: Value,
-    ) -> &PendingToolCall {
+    pub(super) fn push(&mut self, client_id: u64, bridge_call_id: String) -> &PendingToolCall {
         self.next_seq += 1;
         let id = format!("mcp:{}", self.next_seq);
         self.calls.push(PendingToolCall {
             id,
             bridge_call_id,
             client_id,
-            tool_name,
-            arguments,
         });
         self.calls.last().expect("just pushed")
     }
@@ -69,6 +59,10 @@ impl PendingToolCalls {
             }
         }
         dropped
+    }
+
+    pub(super) fn get_by_request_id(&self, request_id: &str) -> Option<&PendingToolCall> {
+        self.calls.iter().find(|c| c.id == request_id)
     }
 
     pub(super) fn remove_by_request_id(&mut self, request_id: &str) -> Option<PendingToolCall> {
@@ -118,7 +112,7 @@ impl Engine {
                 } => {
                     let request_id = self
                         .pending_tool_calls
-                        .push(client_id, call_id.clone(), name.clone(), arguments.clone())
+                        .push(client_id, call_id.clone())
                         .id
                         .clone();
                     crate::clog!(
@@ -155,9 +149,8 @@ impl Engine {
                 BridgeEvent::ClientDisconnected { client_id } => {
                     for call in self.pending_tool_calls.remove_by_client(client_id) {
                         crate::clog!(
-                            "mcp client {client_id} disconnected with pending call {} ({})",
-                            call.id,
-                            call.tool_name
+                            "mcp client {client_id} disconnected with pending call {}",
+                            call.id
                         );
                         self.emit(json!({
                             "type": "tool_call_cancelled",
@@ -179,7 +172,9 @@ impl Engine {
                 "当前 Session 未启用 MCP 桥接；启动时请传 --mcp-bridge 或 --tool",
             );
         };
-        let current = bridge.register_tools(tools.to_vec());
+        let current = bridge
+            .register_tools(tools.to_vec())
+            .map_err(|msg| ("bad_request", msg))?;
         Ok(tools_response(true, &current))
     }
 
@@ -201,7 +196,9 @@ impl Engine {
     pub(super) fn set_tools(&mut self, tools: Option<&[ToolDef]>) -> CmdResult {
         match (tools, &self.mcp_bridge) {
             (Some(next), Some(bridge)) => {
-                let current = bridge.set_tools(next.to_vec());
+                let current = bridge
+                    .set_tools(next.to_vec())
+                    .map_err(|msg| ("bad_request", msg))?;
                 Ok(tools_response(true, &current))
             }
             (Some(_), None) => err(
@@ -220,28 +217,37 @@ impl Engine {
         content: &[Value],
         is_error: bool,
     ) -> CmdResult {
-        let Some(call) = self.pending_tool_calls.remove_by_request_id(request_id) else {
+        let Some(call) = self.pending_tool_calls.get_by_request_id(request_id) else {
             return err(
                 "unknown_request",
                 format!("没有挂起的自定义工具调用 {request_id}"),
             );
         };
+        if let Err(msg) = check_tool_result_size(&call.bridge_call_id, content, is_error) {
+            return err("bad_request", msg);
+        }
+        let call = self
+            .pending_tool_calls
+            .remove_by_request_id(request_id)
+            .expect("checked above");
         self.reported.answered(request_id);
-        let sent = self.mcp_bridge.as_ref().is_some_and(|b| {
-            b.send_result(
-                call.client_id,
-                call.bridge_call_id.clone(),
-                content.to_vec(),
-                is_error,
-            )
-        });
+        let sent = match self.mcp_bridge.as_ref() {
+            Some(b) => b
+                .send_result(
+                    call.client_id,
+                    call.bridge_call_id,
+                    content.to_vec(),
+                    is_error,
+                )
+                .map_err(|msg| ("bad_request", msg))?,
+            None => false,
+        };
         if !sent {
             return err(
                 "unknown_request",
                 format!("自定义工具调用 {request_id} 已失效（MCP 桥接已断开）"),
             );
         }
-        let _ = (&call.tool_name, &call.arguments);
         Ok(json!({"state": self.state.name()}))
     }
 
@@ -252,8 +258,7 @@ impl Engine {
         if pending.is_empty() {
             return;
         }
-        let msg = serde_json::to_value(TextContent::new("session ended"))
-            .unwrap_or_else(|_| Value::String("session ended".into()));
+        let msg = text_content("session ended");
         if let Some(bridge) = &self.mcp_bridge {
             for call in pending {
                 let _ = bridge.send_result(
@@ -288,14 +293,8 @@ mod tests {
         let mut reported = Reported::default();
 
         // Two bridge clients both emit bridge-local call_id "mcp:1".
-        let req1 = pending
-            .push(1, "mcp:1".into(), "echo".into(), json!({"q": "from-1"}))
-            .id
-            .clone();
-        let req2 = pending
-            .push(2, "mcp:1".into(), "echo".into(), json!({"q": "from-2"}))
-            .id
-            .clone();
+        let req1 = pending.push(1, "mcp:1".into()).id.clone();
+        let req2 = pending.push(2, "mcp:1".into()).id.clone();
         assert_eq!(req1, "mcp:1");
         assert_eq!(req2, "mcp:2");
 

@@ -1122,10 +1122,7 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                 let Some(t) = obj.get("text").and_then(Value::as_str) else {
                     return Err("answer_tool_call 的 text 必须是字符串".into());
                 };
-                vec![
-                    serde_json::to_value(crate::mcp::TextContent::new(t))
-                        .map_err(|e| format!("序列化 text 失败：{e}"))?,
-                ]
+                vec![crate::mcp::text_content(t)]
             } else {
                 let Some(items) = obj.get("content").and_then(Value::as_array) else {
                     return Err("answer_tool_call 的 content 必须是数组".into());
@@ -1134,15 +1131,47 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                     return Err("answer_tool_call 的 content 不能为空".into());
                 }
                 for (i, item) in items.iter().enumerate() {
-                    let ok = item.as_object().is_some_and(|o| {
-                        o.get("type")
-                            .and_then(Value::as_str)
-                            .is_some_and(|t| !t.trim().is_empty())
-                    });
-                    if !ok {
+                    let Some(o) = item.as_object() else {
+                        return Err(format!("answer_tool_call 的 content[{i}] 必须是对象"));
+                    };
+                    let Some(kind) = o
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .filter(|t| !t.trim().is_empty())
+                    else {
                         return Err(format!(
                             "answer_tool_call 的 content[{i}] 必须是含非空字符串 type 的对象"
                         ));
+                    };
+                    match kind {
+                        "text" => {
+                            if !o.get("text").is_some_and(Value::is_string) {
+                                return Err(format!(
+                                    "answer_tool_call 的 content[{i}] 缺少字符串 text"
+                                ));
+                            }
+                        }
+                        "image" | "audio" => {
+                            if !o
+                                .get("data")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                            {
+                                return Err(format!(
+                                    "answer_tool_call 的 content[{i}] 缺少非空字符串 data"
+                                ));
+                            }
+                            if !o
+                                .get("mimeType")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty())
+                            {
+                                return Err(format!(
+                                    "answer_tool_call 的 content[{i}] 缺少非空字符串 mimeType"
+                                ));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 items.clone()
@@ -2009,15 +2038,18 @@ mod tests {
         use std::collections::BTreeSet;
         use std::path::Path;
 
-        fn sources(dir: &Path, out: &mut Vec<String>) {
+        fn sources(dir: &Path, src_root: &Path, out: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 let name = path.file_name().unwrap().to_str().unwrap().to_owned();
                 if path.is_dir() {
                     if name != "tests" {
-                        sources(&path, out);
+                        sources(&path, src_root, out);
                     }
-                } else if name.ends_with(".rs") && name != "tests.rs" {
+                } else if name.ends_with(".rs")
+                    && name != "tests.rs"
+                    && path != src_root.join("mcp.rs")
+                {
                     let text = std::fs::read_to_string(&path).unwrap();
                     let end = text.find("#[cfg(test)]").unwrap_or(text.len());
                     out.push(text[..end].to_owned());
@@ -2028,10 +2060,8 @@ mod tests {
         // `"type": "x"`, `["type"] = json!("x")` and `insert("type".into(), json!("x"))`.
         let mut emitted = BTreeSet::new();
         let mut texts = Vec::new();
-        sources(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut texts,
-        );
+        let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        sources(&src_root, &src_root, &mut texts);
         for text in &texts {
             for (head, tail) in [
                 ("\"type\"", ":"),
@@ -2334,16 +2364,32 @@ mod tests {
             }
         );
 
+        let a3 = parse_line(
+            r#"{"type":"answer_tool_call","request_id":"mcp:3","content":[{"type":"image","data":"AAAA","mimeType":"image/png"},{"type":"audio","data":"BBBB","mimeType":"audio/wav"}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(a3.command, Command::AnswerToolCall { .. }));
+
         for bad in [
             r#"{"type":"register_tools","tools":[]}"#,
             r#"{"type":"register_tools","tools":[{"name":"a"},{"name":"a"}]}"#,
+            r#"{"type":"register_tools","tools":[{"name":"x.y"}]}"#,
+            r#"{"type":"register_tools","tools":[{"name":"a","input_schema":{}}]}"#,
             r#"{"type":"unregister_tools","names":[]}"#,
             r#"{"type":"unregister_tools","names":["bad name"]}"#,
+            r#"{"type":"unregister_tools","names":["x.y"]}"#,
             r#"{"type":"set_tools","tools":"nope"}"#,
             r#"{"type":"answer_tool_call","request_id":"mcp:1"}"#,
             r#"{"type":"answer_tool_call","request_id":"mcp:1","text":"a","content":[{"type":"text","text":"a"}]}"#,
             r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[]}"#,
             r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"text":"missing-type"}]}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"text"}]}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"text","text":123}]}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"image"}]}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"image","data":"AAAA"}]}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"image","mimeType":"image/png"}]}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"audio","data":"BBBB"}]}"#,
+            r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"audio","mimeType":"audio/wav"}]}"#,
         ] {
             assert_eq!(parse_line(bad).unwrap_err().code, "bad_request", "{bad}");
         }

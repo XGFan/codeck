@@ -61,7 +61,7 @@ ccrpc ls [--json [--watch]]
 ccrpc hide | show <Holder ID>   # 在 Mac 上隐藏 / 显示这个 Pane（toh hide / toh show）
 ```
 
-`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 开在隐藏窗口；`--log FILE` 记屏幕、hook、响应与按键。常用 `claude` 参数、`--max-turns` / `--max-budget-usd`（[ADR-0004](docs/decisions.md)）、`--subscribe-hooks`（[ADR-0005](docs/decisions.md)）与 `--mcp-bridge` / `--tool` / `--tool-file`（[ADR-0006](docs/decisions.md)）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
+`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 开在隐藏窗口；`--log FILE` 记屏幕、hook、响应与按键（含提示词开头 60 个字）。常用 `claude` 参数、`--max-turns` / `--max-budget-usd`（[ADR-0004](docs/decisions.md)）、`--subscribe-hooks`（[ADR-0005](docs/decisions.md)）与 `--mcp-bridge` / `--tool` / `--tool-file`（[ADR-0006](docs/decisions.md)）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
 
 检查依赖与配置（toh、claude 版本、目录、TUI、ccrpc 插件、布局库、分析器），每行 `ok` / `warn` / `fail`：
 
@@ -69,7 +69,7 @@ ccrpc hide | show <Holder ID>   # 在 Mac 上隐藏 / 显示这个 Pane（toh hi
 ccrpc doctor
 ```
 
-认不出的对话框可交给分析器：设 `CCRPC_ANALYZER_API_KEY`（可选 `CCRPC_ANALYZER_BASE_URL`、`CCRPC_ANALYZER_MODEL`），学会的布局存进 `CCRPC_LAYOUT_DIR`（缺省 `~/.local/share/ccrpc/layouts`）并立即生效，`ccrpc layouts list | export <仓库目录>` 管理；分析会发整屏文字与挂起工具输入，记录存 `CCRPC_ANALYSIS_DIR`（留最近 200 条），`ccrpc analyzer records | test` 查看与验通。
+认不出的对话框可交给分析器：设 `CCRPC_ANALYZER_API_KEY`，可选 `CCRPC_ANALYZER_BASE_URL`（缺省 `https://api.deepseek.com/anthropic`）、`CCRPC_ANALYZER_MODEL`（缺省 `deepseek-flash`）。学会的布局存进 `CCRPC_LAYOUT_DIR`（缺省 `~/.local/share/ccrpc/layouts`）并立即生效，`ccrpc layouts list | export <仓库目录>` 管理；分析会发整屏文字与挂起工具输入，记录存 `CCRPC_ANALYSIS_DIR`（留最近 200 条），`ccrpc analyzer records | test` 查看与验通。
 
 Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`），可以在子命令前用 `--claude-config-dir DIR` 指定；`--toh-state-dir DIR`（或 `TOH_STATE_DIR`）只原样交给 `toh`。ccrpc 不读 ToH 状态目录里的文件：Holder 经 `toh ls --json` / `toh new --json` 得到，再按其中的 socket 连上。
 
@@ -133,9 +133,9 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `dismiss_feedback_draft` | 关掉模型起草的反馈卡片（终端里的 `0`）；发送只能在终端里做 |
 | `set_limits {max_turns?, max_budget_usd?}` | 设 / 清（`null`）轮次与 Cost 上限，返回上限与累计用量；到上限后发提示词、斜杠命令、压缩都报 `guardrail_reached` |
 | `subscribe_hooks {events?}` | 设 / 清（`[]`）/ 查 opt-in hook 订阅（`{event, blocking?, matcher?}`）；默认关闭、零开销 |
-| `answer_hook {request_id, decision?, reason?, updated_input?, additional_context?, continue?, stop_reason?, system_message?}` | 回复挂起的阻塞式 `hook_event`（不排队）；超时后 claude 放行继续 |
-| `register_tools {tools}` / `unregister_tools {names}` / `set_tools {tools?}` | 在启用 `--mcp-bridge` / `--tool` 时增删、替换或查询自定义工具，变更通知 `notifications/tools/list_changed` |
-| `answer_tool_call {request_id, text \| content, is_error?}` | 回复挂起的 `tool_call_request`（不排队） |
+| `answer_hook {request_id, decision?, reason?, updated_input?, additional_context?, continue?, stop_reason?, system_message?}` | 回复挂起的阻塞式 `hook_event`（不排队）；`UserPromptSubmit` 30 秒、其余 10 分钟没答，claude 放行继续 |
+| `register_tools {tools}` / `unregister_tools {names}` / `set_tools {tools?}` | 启用 `--mcp-bridge` / `--tool` 时增删、替换或查自定义工具，变更发 `list_changed` |
+| `answer_tool_call {request_id, text \| content, is_error?}` | 回复挂起的 `tool_call_request`（不排队）；10 分钟没答会超时 |
 | `exit {close_pane?, stop_tasks?}` | 退出 claude；`close_pane` 时连 Pane 一起结束；还有后台任务时只在带 `stop_tasks` 时停掉它们退出，否则报 `tasks_running` |
 
 事件（没有 `id`）：
@@ -157,7 +157,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `btw` | `/btw` 面板的问题与答案（面板关了以 `request_end` 结束，`close_btw` 可关闭） |
 | `request_end` | 报过的请求（`permission_request`、`question`、`choice`、`rewind`、`dialog`、`unrecognized`、`btw`、阻塞式 `hook_event`、`tool_call_request`）结束了，按 `request_id` 删除 |
 | `hook_event` | 已订阅的 hook 事件：`event`、`blocking`、`request_id`（非阻塞为 null）、`input` |
-| `tool_call_request` / `tool_call_cancelled` | opt-in MCP 桥接的自定义工具调用请求（带 `request_id`、`tool_name`、`arguments`）/ 取消通知（带 `request_id`、`reason`） |
+| `tool_call_request` / `tool_call_cancelled` | 自定义工具调用请求（`request_id`、`tool_name`、`arguments`）/ 取消通知（`request_id`、`reason`） |
 | `dialog` | 其余对话框与启动界面（带 `request_id`）；认不出的交给分析器期间立即报出、带 `analyzing: true`，结束时按 `request_id` 原地更新或 `request_end` |
 | `unrecognized` | 屏幕认不出，此时不按任何键（带 `request_id`） |
 | `bash_output` | `!` 命令跑完后的输出（stdout、stderr），带它那条记录的 uuid |

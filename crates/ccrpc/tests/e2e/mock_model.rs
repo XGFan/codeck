@@ -279,8 +279,22 @@ pub(crate) fn mock_model() -> String {
                         tool = Some((mcp_name, json!({"query": "hello"})));
                     }
                 }
+                if tool.is_none()
+                    && let Some(rest) = text.split("MOCK-MCP-CJK ").nth(1)
+                {
+                    let mut parts = rest.split_whitespace();
+                    if let (Some(target), Some(pad_s)) = (parts.next(), parts.next())
+                        && let Ok(pad) = pad_s.parse::<usize>()
+                    {
+                        let mcp_name = format!("mcp__ccrpc__{target}");
+                        if asked("MOCK-MCP-CJK") > called(&mcp_name) && has_tool(&mcp_name) {
+                            let payload = format!("{}{}", "a".repeat(pad), "汉".repeat(5000));
+                            tool = Some((mcp_name, json!({"query": payload})));
+                        }
+                    }
+                }
                 let mcp_result_reply = if tool.is_none()
-                    && asked("MOCK-MCP-CALL") > 0
+                    && (asked("MOCK-MCP-CALL") > 0 || asked("MOCK-MCP-CJK") > 0)
                     && let Some(last_tr) = user.iter().rev().find(|b| b["type"] == "tool_result")
                 {
                     let body = match &last_tr["content"] {
@@ -293,7 +307,9 @@ pub(crate) fn mock_model() -> String {
                         _ => String::new(),
                     };
                     Some(format!("MCP-RESULT: {body}"))
-                } else if tool.is_none() && text.contains("MOCK-MCP-CALL ") {
+                } else if tool.is_none()
+                    && (text.contains("MOCK-MCP-CALL ") || text.contains("MOCK-MCP-CJK "))
+                {
                     Some("MCP-TOOL-MISSING".to_string())
                 } else {
                     None
@@ -5013,5 +5029,137 @@ fn mock_model_custom_tool_runtime_register() {
             .unwrap_or("")
             .contains("MCP-RESULT: dynamic-ok"),
         "{t}"
+    );
+}
+
+/// Step 4 (follow-up #1): passing 5,000 Chinese characters prefixed by 0, 1, and 2 ASCII letters
+/// spans 8 KiB BufReader chunks at every UTF-8 byte alignment without disconnecting the bridge.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_custom_tool_cjk_across_8k_chunk() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let tool_spec = r#"{"name":"echo_cjk","description":"Echo CJK text","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}"#;
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--tool", tool_spec]);
+    start_session(&mut rpc, &env);
+    until_idle(&mut rpc);
+
+    let cjk = "汉".repeat(5000);
+    for pad in 0..=2usize {
+        let expected = format!("{}{cjk}", "a".repeat(pad));
+        rpc.forget();
+        rpc.call(
+            &format!("p{pad}"),
+            json!({"type": "prompt", "text": format!("MOCK-MCP-CJK echo_cjk {pad}")}),
+        );
+        let req = loop {
+            let ev = rpc.until(
+                "tool_call_request or permission",
+                Duration::from_secs(60),
+                |v| v["type"] == "tool_call_request" || v["type"] == "permission_request",
+            );
+            if ev["type"] == "permission_request" {
+                rpc.call(
+                    &format!("ap{pad}"),
+                    json!({"type": "answer_permission", "request_id": ev["request_id"], "decision": "allow"}),
+                );
+                continue;
+            }
+            break ev;
+        };
+        assert_eq!(req["tool_name"], "echo_cjk", "{req}");
+        assert_eq!(req["arguments"]["query"], expected, "pad={pad}");
+        let rid = req["request_id"].as_str().unwrap().to_string();
+        let reply = format!("cjk-ok-{pad}");
+        rpc.call(
+            &format!("at{pad}"),
+            json!({"type": "answer_tool_call", "request_id": rid, "text": reply}),
+        );
+        let t = rpc.event("turn_end", Duration::from_secs(30));
+        assert_eq!(t["aborted"], false, "{t}");
+        assert!(
+            t["last_text"]
+                .as_str()
+                .unwrap_or("")
+                .contains(&format!("MCP-RESULT: cjk-ok-{pad}")),
+            "{t}"
+        );
+        until_idle(&mut rpc);
+    }
+}
+
+/// Step 4 (follow-up #6): when ccrpc exits, `mcp-bridge` clears its tools and emits
+/// `notifications/tools/list_changed`, so after re-attaching Claude Code no longer exposes the
+/// dead custom tools.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_custom_tool_cleared_after_disconnect() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let tool_spec = r#"{"name":"ephemeral_tool","description":"Ephemeral custom tool","input_schema":{"type":"object","properties":{"query":{"type":"string"}}}}"#;
+    let mut rpc = Rpc::start_in(&env, &env.work, &["--tool", tool_spec]);
+    let ready = start_session(&mut rpc, &env);
+    let holder = ready["holder_id"].as_str().unwrap().to_string();
+    until_idle(&mut rpc);
+
+    // Confirm the tool works before disconnect.
+    rpc.forget();
+    rpc.call(
+        "p1",
+        json!({"type": "prompt", "text": "MOCK-MCP-CALL ephemeral_tool"}),
+    );
+    let req = loop {
+        let ev = rpc.until(
+            "tool_call_request or permission",
+            Duration::from_secs(60),
+            |v| v["type"] == "tool_call_request" || v["type"] == "permission_request",
+        );
+        if ev["type"] == "permission_request" {
+            rpc.call(
+                "ap1",
+                json!({"type": "answer_permission", "request_id": ev["request_id"], "decision": "allow"}),
+            );
+            continue;
+        }
+        break ev;
+    };
+    let rid = req["request_id"].as_str().unwrap().to_string();
+    rpc.call(
+        "at1",
+        json!({"type": "answer_tool_call", "request_id": rid, "text": "before-disconnect"}),
+    );
+    let t1 = rpc.event("turn_end", Duration::from_secs(30));
+    assert!(
+        t1["last_text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("MCP-RESULT: before-disconnect"),
+        "{t1}"
+    );
+    until_idle(&mut rpc);
+
+    // Disconnect ccrpc (dropping McpBridgeServer), then re-attach.
+    let shell_pid = rpc.shell_pid.take();
+    drop(rpc);
+    std::thread::sleep(Duration::from_millis(500));
+
+    let mut rpc = Rpc::attach(&env, &[&holder]);
+    rpc.shell_pid = shell_pid;
+    rpc.event("ready", Duration::from_secs(20));
+    let state = rpc.call("q1", json!({"type": "set_tools"}));
+    assert_eq!(state["enabled"], false, "{state}");
+    assert_eq!(state["tools"], json!([]), "{state}");
+
+    rpc.forget();
+    rpc.call(
+        "p2",
+        json!({"type": "prompt", "text": "MOCK-MCP-CALL ephemeral_tool"}),
+    );
+    let t2 = rpc.event("turn_end", Duration::from_secs(30));
+    assert_eq!(t2["aborted"], false, "{t2}");
+    assert!(
+        t2["last_text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("MCP-TOOL-MISSING"),
+        "expected tool to be removed after disconnect, got: {t2}"
     );
 }

@@ -1628,6 +1628,7 @@ impl Engine {
             && self.state == State::Idle
             && !self.turns.active()
             && self.pending_hooks.is_empty()
+            && self.pending_tool_calls.is_empty()
             && self.queue.is_empty()
             && self.deferred.is_empty()
     }

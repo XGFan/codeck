@@ -47,54 +47,20 @@ const MAX_LINE_BYTES: usize = 16 << 20;
 
 static SOCKET_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Helper structs serialized via `serde` so non-RPC `"type"` fields never appear as raw string
-/// literals in `json!({...})` (keeping `rpc::tests::schema_covers_every_event` exact).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct DefaultInputSchema {
-    #[serde(rename = "type")]
-    kind: String,
-    properties: Map<String, Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TextContent {
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub text: String,
-}
-
-impl TextContent {
-    pub fn new(text: impl Into<String>) -> Self {
-        Self {
-            kind: "text".into(),
-            text: text.into(),
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-struct McpConfigFile {
-    #[serde(rename = "mcpServers")]
-    mcp_servers: HashMap<String, McpServerEntry>,
-}
-
-#[derive(Debug, Serialize)]
-struct McpServerEntry {
-    #[serde(rename = "type")]
-    transport: &'static str,
-    command: String,
-    args: Vec<String>,
-    #[serde(rename = "alwaysLoad")]
-    always_load: bool,
-}
-
 /// Default empty object schema for a custom tool when `input_schema` is omitted.
 pub fn default_input_schema() -> Value {
-    serde_json::to_value(DefaultInputSchema {
-        kind: "object".into(),
-        properties: Map::new(),
+    json!({
+        "type": "object",
+        "properties": {}
     })
-    .expect("default schema serializes")
+}
+
+/// Builds an MCP text content block `{"type": "text", "text": ...}`.
+pub fn text_content(text: &str) -> Value {
+    json!({
+        "type": "text",
+        "text": text
+    })
 }
 
 /// Definition of one custom tool exposed through the opt-in MCP bridge.
@@ -112,12 +78,36 @@ pub struct ToolDef {
 }
 
 impl ToolDef {
-    /// Validates a tool definition (`name` non-empty identifier, `input_schema` a JSON object).
+    /// Validates a tool definition (`name` identifier and object `input_schema`).
     pub fn validate(&self) -> Result<(), String> {
         validate_tool_name(&self.name)?;
-        if !self.input_schema.is_object() {
+        let Some(obj) = self.input_schema.as_object() else {
             return Err(format!(
                 "工具 {} 的 input_schema 必须是 JSON 对象",
+                self.name
+            ));
+        };
+        if obj.get("type").and_then(Value::as_str) != Some("object") {
+            return Err(format!(
+                "工具 {} 的 input_schema.type 必须是 \"object\"",
+                self.name
+            ));
+        }
+        if let Some(props) = obj.get("properties")
+            && !props.is_object()
+        {
+            return Err(format!(
+                "工具 {} 的 input_schema.properties 必须是 JSON 对象",
+                self.name
+            ));
+        }
+        if let Some(req) = obj.get("required")
+            && !req
+                .as_array()
+                .is_some_and(|a| a.iter().all(Value::is_string))
+        {
+            return Err(format!(
+                "工具 {} 的 input_schema.required 必须是字符串数组",
                 self.name
             ));
         }
@@ -186,16 +176,17 @@ impl ToolDef {
     }
 }
 
-/// Validates a custom tool name: 1..=128 ASCII letters, digits, `_`, `-`, or `.`.
+/// Validates a custom tool name: 1..=116 ASCII letters, digits, `_`, or `-`
+/// (with `mcp__ccrpc__` prefix, total length stays within Claude's 128-char limit).
 pub fn validate_tool_name(name: &str) -> Result<(), String> {
-    if name.is_empty() || name.len() > 128 {
-        return Err(format!("工具名长度必须在 1 到 128 之间：{name:?}"));
+    if name.is_empty() || name.len() > 116 {
+        return Err(format!("工具名长度必须在 1 到 116 之间：{name:?}"));
     }
     if !name
         .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
-        return Err(format!("工具名只能包含字母、数字、_、-、.：{name:?}"));
+        return Err(format!("工具名只能包含字母、数字、_、-：{name:?}"));
     }
     Ok(())
 }
@@ -279,7 +270,42 @@ pub enum BridgeEvent {
 }
 
 struct BridgeClient {
-    tx: Sender<BridgeFromEngine>,
+    tx: Sender<Vec<u8>>,
+}
+
+fn encode_from_engine(msg: &BridgeFromEngine) -> Result<Vec<u8>, String> {
+    let mut bytes = serde_json::to_vec(msg).map_err(|e| format!("序列化桥接消息失败：{e}"))?;
+    bytes.push(b'\n');
+    if bytes.len() > MAX_LINE_BYTES {
+        return Err(format!(
+            "消息超过桥接单行上限（{} MiB）",
+            MAX_LINE_BYTES >> 20
+        ));
+    }
+    Ok(bytes)
+}
+
+fn check_tools_sync_size(tools: &[ToolDef]) -> Result<(), String> {
+    // `notify: false` is 1 byte longer than `notify: true`, so checking it covers both.
+    encode_from_engine(&BridgeFromEngine::ToolsSync {
+        tools: tools.to_vec(),
+        notify: false,
+    })
+    .map(|_| ())
+}
+
+/// Validates that a serialized `ToolResult` wire line fits within [`MAX_LINE_BYTES`].
+pub fn check_tool_result_size(
+    call_id: &str,
+    content: &[Value],
+    is_error: bool,
+) -> Result<(), String> {
+    encode_from_engine(&BridgeFromEngine::ToolResult {
+        call_id: call_id.to_string(),
+        content: content.to_vec(),
+        is_error,
+    })
+    .map(|_| ())
 }
 
 /// Engine-side Unix socket server managing connected `ccrpc mcp-bridge` stdio processes.
@@ -296,14 +322,12 @@ pub struct McpBridgeServer {
 impl McpBridgeServer {
     /// Binds a private Unix socket under `<state_dir>/s/` and writes the private MCP config JSON.
     pub fn start(state_dir: &Path, exe: &Path, initial_tools: Vec<ToolDef>) -> Result<Self> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        use std::os::unix::fs::PermissionsExt;
+
+        check_tools_sync_size(&initial_tools).map_err(anyhow::Error::msg)?;
 
         let sock_dir = state_dir.join("s");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&sock_dir)
-            .with_context(|| format!("建不了 MCP socket 目录 {}", sock_dir.display()))?;
+        crate::hook::private_dir(&sock_dir)?;
 
         let seq = SOCKET_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
@@ -316,32 +340,21 @@ impl McpBridgeServer {
             .with_context(|| format!("绑定 MCP bridge socket {} 失败", socket_path.display()))?;
         let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600));
 
-        let mut servers = HashMap::new();
-        servers.insert(
-            MCP_SERVER_NAME.to_string(),
-            McpServerEntry {
-                transport: "stdio",
-                command: exe.display().to_string(),
-                args: vec![
-                    "mcp-bridge".into(),
-                    "--socket".into(),
-                    socket_path.display().to_string(),
-                ],
-                always_load: true,
-            },
-        );
-        let config_bytes = serde_json::to_vec_pretty(&McpConfigFile {
-            mcp_servers: servers,
-        })?;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&config_path)
-            .with_context(|| format!("写不了 MCP 配置文件 {}", config_path.display()))?;
-        f.write_all(&config_bytes)?;
-        f.flush()?;
+        let config_bytes = serde_json::to_vec_pretty(&json!({
+            "mcpServers": {
+                MCP_SERVER_NAME: {
+                    "type": "stdio",
+                    "command": exe.display().to_string(),
+                    "args": [
+                        "mcp-bridge",
+                        "--socket",
+                        socket_path.display().to_string(),
+                    ],
+                    "alwaysLoad": true,
+                }
+            }
+        }))?;
+        crate::hook::write_private(&config_path, &config_bytes)?;
 
         let tools = Arc::new(RwLock::new(initial_tools));
         let clients: Arc<Mutex<HashMap<u64, BridgeClient>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -365,25 +378,24 @@ impl McpBridgeServer {
                 let Ok(write_stream) = stream.try_clone() else {
                     continue;
                 };
-                let (c_tx, c_rx) = mpsc::channel::<BridgeFromEngine>();
-                // Immediately send the current tool list so the bridge cache is populated on connect.
-                let snapshot = accept_tools.read().map(|g| g.clone()).unwrap_or_default();
-                let _ = c_tx.send(BridgeFromEngine::ToolsSync {
-                    tools: snapshot,
-                    notify: false,
-                });
+                let (c_tx, c_rx) = mpsc::channel::<Vec<u8>>();
+                // Hold `clients` lock before snapshotting `tools`, enqueuing initial sync, and
+                // registering the client so no concurrent tool update can slip through the gap.
                 if let Ok(mut guard) = accept_clients.lock() {
+                    let snapshot = accept_tools.read().map(|g| g.clone()).unwrap_or_default();
+                    if let Ok(bytes) = encode_from_engine(&BridgeFromEngine::ToolsSync {
+                        tools: snapshot,
+                        notify: false,
+                    }) {
+                        let _ = c_tx.send(bytes);
+                    }
                     guard.insert(client_id, BridgeClient { tx: c_tx });
                 }
 
                 // Per-client writer thread.
                 std::thread::spawn(move || {
                     let mut w = write_stream;
-                    while let Ok(msg) = c_rx.recv() {
-                        let Ok(mut bytes) = serde_json::to_vec(&msg) else {
-                            continue;
-                        };
-                        bytes.push(b'\n');
+                    while let Ok(bytes) = c_rx.recv() {
                         if w.write_all(&bytes).is_err() || w.flush().is_err() {
                             break;
                         }
@@ -397,18 +409,23 @@ impl McpBridgeServer {
                 let r_wake = accept_wake.clone();
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream);
-                    let mut line = String::new();
+                    let mut buf = Vec::new();
                     loop {
-                        line.clear();
-                        match read_bounded_line(&mut reader, &mut line, MAX_LINE_BYTES) {
+                        buf.clear();
+                        match reader
+                            .by_ref()
+                            .take((MAX_LINE_BYTES + 1) as u64)
+                            .read_until(b'\n', &mut buf)
+                        {
                             Ok(0) | Err(_) => break,
+                            Ok(_) if buf.len() > MAX_LINE_BYTES => break,
                             Ok(_) => {}
                         }
-                        let trimmed = line.trim();
+                        let trimmed = buf.trim_ascii();
                         if trimmed.is_empty() {
                             continue;
                         }
-                        let Ok(msg) = serde_json::from_str::<BridgeToEngine>(trimmed) else {
+                        let Ok(msg) = serde_json::from_slice::<BridgeToEngine>(trimmed) else {
                             continue;
                         };
                         let ev = match msg {
@@ -484,7 +501,8 @@ impl McpBridgeServer {
     }
 
     /// Replaces the tool list; broadcasts `ToolsSync { notify: true }` if it changed.
-    pub fn set_tools(&self, next: Vec<ToolDef>) -> Vec<ToolDef> {
+    pub fn set_tools(&self, next: Vec<ToolDef>) -> Result<Vec<ToolDef>, String> {
+        check_tools_sync_size(&next)?;
         let changed = if let Ok(mut guard) = self.tools.write() {
             let changed = *guard != next;
             if changed {
@@ -497,32 +515,37 @@ impl McpBridgeServer {
         if changed {
             self.broadcast_tools(next.clone());
         }
-        next
+        Ok(next)
     }
 
     /// Adds or updates tools by name; broadcasts `ToolsSync { notify: true }` if anything changed.
-    pub fn register_tools(&self, additions: Vec<ToolDef>) -> Vec<ToolDef> {
+    pub fn register_tools(&self, additions: Vec<ToolDef>) -> Result<Vec<ToolDef>, String> {
         let (snapshot, changed) = if let Ok(mut guard) = self.tools.write() {
+            let mut candidate = guard.clone();
             let mut changed = false;
             for tool in additions {
-                if let Some(existing) = guard.iter_mut().find(|t| t.name == tool.name) {
+                if let Some(existing) = candidate.iter_mut().find(|t| t.name == tool.name) {
                     if *existing != tool {
                         *existing = tool;
                         changed = true;
                     }
                 } else {
-                    guard.push(tool);
+                    candidate.push(tool);
                     changed = true;
                 }
             }
-            (guard.clone(), changed)
+            check_tools_sync_size(&candidate)?;
+            if changed {
+                *guard = candidate.clone();
+            }
+            (candidate, changed)
         } else {
             (Vec::new(), false)
         };
         if changed {
             self.broadcast_tools(snapshot.clone());
         }
-        snapshot
+        Ok(snapshot)
     }
 
     /// Removes tools by name; broadcasts `ToolsSync { notify: true }` if any tool was removed.
@@ -547,32 +570,33 @@ impl McpBridgeServer {
         call_id: String,
         content: Vec<Value>,
         is_error: bool,
-    ) -> bool {
+    ) -> Result<bool, String> {
+        let bytes = encode_from_engine(&BridgeFromEngine::ToolResult {
+            call_id,
+            content,
+            is_error,
+        })?;
         let tx = self
             .clients
             .lock()
             .ok()
             .and_then(|g| g.get(&client_id).map(|c| c.tx.clone()));
-        match tx {
-            Some(tx) => tx
-                .send(BridgeFromEngine::ToolResult {
-                    call_id,
-                    content,
-                    is_error,
-                })
-                .is_ok(),
+        Ok(match tx {
+            Some(tx) => tx.send(bytes).is_ok(),
             None => false,
-        }
+        })
     }
 
     fn broadcast_tools(&self, tools: Vec<ToolDef>) {
-        let msg = BridgeFromEngine::ToolsSync {
+        let Ok(bytes) = encode_from_engine(&BridgeFromEngine::ToolsSync {
             tools,
             notify: true,
+        }) else {
+            return;
         };
         if let Ok(guard) = self.clients.lock() {
             for client in guard.values() {
-                let _ = client.tx.send(msg.clone());
+                let _ = client.tx.send(bytes.clone());
             }
         }
     }
@@ -753,18 +777,23 @@ where
     let sr_shutdown = shutdown.clone();
     let sock_read_handle = std::thread::spawn(move || {
         let mut r = BufReader::new(socket);
-        let mut line = String::new();
+        let mut buf = Vec::new();
         loop {
-            line.clear();
-            match read_bounded_line(&mut r, &mut line, MAX_LINE_BYTES) {
+            buf.clear();
+            match r
+                .by_ref()
+                .take((MAX_LINE_BYTES + 1) as u64)
+                .read_until(b'\n', &mut buf)
+            {
                 Ok(0) | Err(_) => break,
+                Ok(_) if buf.len() > MAX_LINE_BYTES => break,
                 Ok(_) => {}
             }
-            let trimmed = line.trim();
+            let trimmed = buf.trim_ascii();
             if trimmed.is_empty() {
                 continue;
             }
-            let Ok(msg) = serde_json::from_str::<BridgeFromEngine>(trimmed) else {
+            let Ok(msg) = serde_json::from_slice::<BridgeFromEngine>(trimmed) else {
                 continue;
             };
             match msg {
@@ -817,39 +846,57 @@ where
                 }
             }
         }
-        // Engine disconnected: mark disconnected, wake any initial-sync waiters, and fail all
-        // remaining in-flight tool calls cleanly.
+        // Engine disconnected: mark disconnected, clear exposed tools, wake any initial-sync
+        // waiters, fail all remaining in-flight tool calls, and emit `list_changed` so Claude Code
+        // drops the now-dead tools.
         let (lock, cvar) = &*sr_state;
-        let orphaned: Vec<Value> = lock
+        let (orphaned, should_notify) = lock
             .lock()
             .ok()
             .map(|mut st| {
                 st.disconnected = true;
                 st.initial_synced = true;
+                let had_tools = !st.tools.is_empty();
+                st.tools.clear();
                 cvar.notify_all();
-                st.in_flight.drain().map(|(_, c)| c.rpc_id).collect()
+                let orphaned: Vec<Value> = st.in_flight.drain().map(|(_, c)| c.rpc_id).collect();
+                (orphaned, st.initialized && had_tools)
             })
             .unwrap_or_default();
         for rpc_id in orphaned {
             let _ = sr_out.send(jsonrpc_error(rpc_id, -32000, "ccrpc disconnected"));
+        }
+        if should_notify {
+            let _ = sr_out.send(
+                json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/tools/list_changed"
+                })
+                .to_string(),
+            );
         }
         signal_shutdown(&sr_shutdown);
     });
 
     // Stdin reader loop (runs on the caller thread so EOF triggers clean teardown).
     let mut stdin_reader = BufReader::new(reader);
-    let mut line = String::new();
+    let mut buf = Vec::new();
     loop {
-        line.clear();
-        match read_bounded_line(&mut stdin_reader, &mut line, MAX_LINE_BYTES) {
+        buf.clear();
+        match stdin_reader
+            .by_ref()
+            .take((MAX_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut buf)
+        {
             Ok(0) | Err(_) => break,
+            Ok(_) if buf.len() > MAX_LINE_BYTES => break,
             Ok(_) => {}
         }
-        let trimmed = line.trim();
+        let trimmed = buf.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
-        let msg: Value = match serde_json::from_str(trimmed) {
+        let msg: Value = match serde_json::from_slice(trimmed) {
             Ok(v) => v,
             Err(_) => {
                 let _ = out_tx.send(jsonrpc_error(Value::Null, -32700, "Parse error"));
@@ -1100,36 +1147,6 @@ fn signal_shutdown(shutdown: &(Mutex<bool>, Condvar)) {
     }
 }
 
-fn read_bounded_line<R: BufRead>(
-    r: &mut R,
-    buf: &mut String,
-    max_bytes: usize,
-) -> std::io::Result<usize> {
-    let mut total = 0;
-    loop {
-        let available = r.fill_buf()?;
-        if available.is_empty() {
-            return Ok(total);
-        }
-        let nl = available.iter().position(|&b| b == b'\n');
-        let take = nl.map_or(available.len(), |i| i + 1);
-        if total + take > max_bytes {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "line exceeds maximum size",
-            ));
-        }
-        let chunk = std::str::from_utf8(&available[..take])
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        buf.push_str(chunk);
-        r.consume(take);
-        total += take;
-        if nl.is_some() {
-            return Ok(total);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1259,12 +1276,16 @@ mod tests {
         };
         assert_eq!(name, "echo_tool");
         assert_eq!(arguments, json!({"query": "hello"}));
-        assert!(h.server.send_result(
-            client_id,
-            call_id,
-            vec![json!({"type": "text", "text": "world"})],
-            false
-        ));
+        assert!(
+            h.server
+                .send_result(
+                    client_id,
+                    call_id,
+                    vec![json!({"type": "text", "text": "world"})],
+                    false
+                )
+                .unwrap()
+        );
         let res = h.recv();
         assert_eq!(res["id"], 3);
         assert_eq!(res["result"]["isError"], false);
@@ -1283,12 +1304,16 @@ mod tests {
         else {
             panic!("expected ToolCall");
         };
-        assert!(h.server.send_result(
-            client_id,
-            call_id,
-            vec![json!({"type": "text", "text": "boom"})],
-            true
-        ));
+        assert!(
+            h.server
+                .send_result(
+                    client_id,
+                    call_id,
+                    vec![json!({"type": "text", "text": "boom"})],
+                    true
+                )
+                .unwrap()
+        );
         let res = h.recv();
         assert_eq!(res["id"], 4);
         assert_eq!(res["result"]["isError"], true);
@@ -1349,9 +1374,11 @@ mod tests {
 
         // Reply to B first, then A (out-of-order completion).
         h.server
-            .send_result(c2, id2, vec![json!({"type": "text", "text": "B"})], false);
+            .send_result(c2, id2, vec![json!({"type": "text", "text": "B"})], false)
+            .unwrap();
         h.server
-            .send_result(c1, id1, vec![json!({"type": "text", "text": "A"})], false);
+            .send_result(c1, id1, vec![json!({"type": "text", "text": "A"})], false)
+            .unwrap();
 
         let r1 = h.recv();
         let r2 = h.recv();
@@ -1399,12 +1426,14 @@ mod tests {
         assert_eq!(reason.as_deref(), Some("user aborted"));
 
         // A late result for the cancelled call must not be sent to stdout.
-        h.server.send_result(
-            client_id,
-            call_id,
-            vec![json!({"type": "text", "text": "late"})],
-            false,
-        );
+        h.server
+            .send_result(
+                client_id,
+                call_id,
+                vec![json!({"type": "text", "text": "late"})],
+                false,
+            )
+            .unwrap();
         h.send(json!({"jsonrpc": "2.0", "id": 99, "method": "ping"}));
         let pong = h.recv();
         assert_eq!(pong["id"], 99);
@@ -1417,7 +1446,9 @@ mod tests {
         let mut h = BridgeHarness::start(vec![], Duration::from_secs(5));
         h.initialize();
 
-        h.server.register_tools(vec![sample_tool("dyn_tool")]);
+        h.server
+            .register_tools(vec![sample_tool("dyn_tool")])
+            .unwrap();
         let notif = h.recv();
         assert_eq!(notif["method"], "notifications/tools/list_changed");
 
@@ -1644,17 +1675,33 @@ mod tests {
 
         // Engine disconnects before any tools/call arrives.
         drop(server);
-        std::thread::sleep(Duration::from_millis(50));
+
+        // Disconnect clears exposed tools and notifies Claude Code via list_changed.
+        line.clear();
+        out.read_line(&mut line).unwrap();
+        let notif: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(notif["method"], "notifications/tools/list_changed");
+
+        // Subsequent tools/list returns empty tools.
+        send(
+            &mut stdin_w,
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+        );
+        line.clear();
+        out.read_line(&mut line).unwrap();
+        let empty_list: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(empty_list["id"], 3);
+        assert_eq!(empty_list["result"]["tools"], json!([]));
 
         // New tools/call arriving after disconnect must fail immediately (not wait 600s).
         send(
             &mut stdin_w,
-            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "t", "arguments": {}}}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "t", "arguments": {}}}),
         );
         line.clear();
         out.read_line(&mut line).unwrap();
         let err: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(err["id"], 3);
+        assert_eq!(err["id"], 4);
         assert_eq!(err["error"]["code"], -32000);
         assert!(
             err["error"]["message"]
@@ -1665,5 +1712,150 @@ mod tests {
 
         let _ = stdin_w.shutdown(std::net::Shutdown::Both);
         handle.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn cjk_arguments_spanning_8k_buffer_chunks_do_not_break_bridge() {
+        let mut h = BridgeHarness::start(vec![sample_tool("cjk_tool")], Duration::from_secs(5));
+        h.initialize();
+
+        let cjk = "汉".repeat(5000);
+        for pad in 0..=2usize {
+            let payload = format!("{}{cjk}", "a".repeat(pad));
+            h.send(json!({
+                "jsonrpc": "2.0",
+                "id": 100 + pad,
+                "method": "tools/call",
+                "params": {"name": "cjk_tool", "arguments": {"query": payload}}
+            }));
+            let BridgeEvent::ToolCall {
+                client_id,
+                call_id,
+                name,
+                arguments,
+            } = h.recv_event(Duration::from_secs(2))
+            else {
+                panic!("expected ToolCall for pad={pad}");
+            };
+            assert_eq!(name, "cjk_tool");
+            assert_eq!(arguments["query"], payload);
+            assert!(
+                h.server
+                    .send_result(
+                        client_id,
+                        call_id,
+                        vec![text_content(&format!("ok-{pad}"))],
+                        false
+                    )
+                    .unwrap()
+            );
+            let resp = h.recv();
+            assert_eq!(resp["id"], 100 + pad);
+            assert_eq!(resp["result"]["content"][0]["text"], format!("ok-{pad}"));
+        }
+
+        h.close();
+    }
+
+    #[test]
+    fn oversized_tool_result_and_tool_sync_are_rejected_without_disconnecting() {
+        let mut h = BridgeHarness::start(vec![sample_tool("big_tool")], Duration::from_secs(5));
+        h.initialize();
+
+        // 16 MiB text exceeds MAX_LINE_BYTES once wrapped in BridgeFromEngine JSON + '\n'.
+        let huge_text = "x".repeat(MAX_LINE_BYTES);
+        assert!(
+            check_tool_result_size("mcp:1", &[text_content(&huge_text)], false).is_err(),
+            "16 MiB tool result must be rejected before sending"
+        );
+
+        h.send(json!({
+            "jsonrpc": "2.0",
+            "id": 50,
+            "method": "tools/call",
+            "params": {"name": "big_tool", "arguments": {"query": "q"}}
+        }));
+        let BridgeEvent::ToolCall {
+            client_id, call_id, ..
+        } = h.recv_event(Duration::from_secs(2))
+        else {
+            panic!("expected ToolCall");
+        };
+
+        // Oversized send_result fails without breaking the connection; a normal result still works.
+        assert!(
+            h.server
+                .send_result(
+                    client_id,
+                    call_id.clone(),
+                    vec![text_content(&huge_text)],
+                    false
+                )
+                .is_err()
+        );
+        assert!(
+            h.server
+                .send_result(client_id, call_id, vec![text_content("small-ok")], false)
+                .unwrap()
+        );
+        let resp = h.recv();
+        assert_eq!(resp["id"], 50);
+        assert_eq!(resp["result"]["content"][0]["text"], "small-ok");
+
+        // Oversized set_tools / register_tools fail and leave existing tools untouched.
+        let huge_tool = ToolDef {
+            name: "huge_desc".into(),
+            description: Some(huge_text),
+            input_schema: default_input_schema(),
+        };
+        assert!(h.server.set_tools(vec![huge_tool.clone()]).is_err());
+        assert!(h.server.register_tools(vec![huge_tool]).is_err());
+        assert_eq!(h.server.tools().len(), 1);
+        assert_eq!(h.server.tools()[0].name, "big_tool");
+
+        h.close();
+    }
+
+    #[test]
+    fn tool_def_rejects_invalid_input_schema_and_accepts_omitted() {
+        for bad in [
+            json!({"name": "t", "input_schema": {}}),
+            json!({"name": "t", "input_schema": {"type": "array"}}),
+            json!({"name": "t", "input_schema": {"type": "object", "properties": []}}),
+            json!({"name": "t", "input_schema": {"type": "object", "required": "query"}}),
+            json!({"name": "t", "input_schema": {"type": "object", "required": [1]}}),
+        ] {
+            assert!(
+                ToolDef::from_json_value(&bad, "test").is_err(),
+                "expected invalid schema to fail: {bad}"
+            );
+        }
+
+        let omitted = ToolDef::from_json_value(&json!({"name": "t"}), "test").unwrap();
+        assert_eq!(omitted.input_schema, default_input_schema());
+
+        let valid = ToolDef::from_json_value(
+            &json!({
+                "name": "t",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"]
+                }
+            }),
+            "test",
+        )
+        .unwrap();
+        assert_eq!(valid.name, "t");
+    }
+
+    #[test]
+    fn validate_tool_name_enforces_charset_and_116_char_limit() {
+        assert!(validate_tool_name("foo_bar-1").is_ok());
+        assert!(validate_tool_name(&"a".repeat(116)).is_ok());
+        assert!(validate_tool_name("").is_err());
+        assert!(validate_tool_name("x.y").is_err());
+        assert!(validate_tool_name(&"a".repeat(117)).is_err());
+        assert!(validate_tool_name("bad name").is_err());
     }
 }
