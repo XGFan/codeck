@@ -307,7 +307,11 @@ export function TranscriptList({
           onKeyDown={onKeyDown}
           data-testid={testId}
           data-scope={inPanel && scope.kind === "main" ? undefined : scope.kind === "main" ? "main" : scope.agentId}
-          className="no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 select-text"
+          className={cn(
+            "no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 select-text",
+            // Tab and PageDown stop clear of the top fade and the floating input area.
+            follow && !inPanel && "scroll-pt-[20px] scroll-pb-[calc(var(--connect-h,0px)+20px)]",
+          )}
         >
           <div className="relative mx-auto max-w-(--conv-w)" style={{ height: total + 40 }}>
             {virtualizer.getVirtualItems().map((v) => {
