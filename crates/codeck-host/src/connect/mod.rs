@@ -152,6 +152,32 @@ fn exited_response(command: &str) -> Value {
     })
 }
 
+/// Lightweight projection of [`ConnState`] with only the fields needed by `attention`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnAttentionSnapshot {
+    pub conn: String,
+    pub session_id: Option<String>,
+    pub state: String,
+    pub has_proc_exit: bool,
+    pub session_exited: bool,
+    pub has_start_failed: bool,
+    pub has_requests: bool,
+}
+
+impl ConnAttentionSnapshot {
+    pub(crate) fn from_state(s: &ConnState) -> Self {
+        ConnAttentionSnapshot {
+            conn: s.conn.clone(),
+            session_id: s.session_id.clone(),
+            state: s.state.clone(),
+            has_proc_exit: s.proc_exit.is_some(),
+            session_exited: s.session_exited,
+            has_start_failed: s.start_failed.is_some(),
+            has_requests: !s.requests.is_empty(),
+        }
+    }
+}
+
 impl ConnectHub {
     pub fn new(events: EventSink, writer: Writer) -> Arc<Self> {
         Self::with_throttle(events, writer, THROTTLE)
@@ -411,6 +437,31 @@ impl ConnectHub {
             .collect();
         v.sort_by(|a, b| a.conn.cmp(&b.conn));
         v
+    }
+
+    /// Lightweight per-connection projection for `attention`, sorted by connection id.
+    pub fn attention_snapshots(&self) -> Vec<ConnAttentionSnapshot> {
+        let mut v: Vec<_> = self
+            .inner
+            .lock()
+            .conns
+            .values()
+            .map(|e| ConnAttentionSnapshot::from_state(&e.state))
+            .collect();
+        v.sort_by(|a, b| a.conn.cmp(&b.conn));
+        v
+    }
+
+    /// The working directory of a connection for `session_id`, if any (smallest `conn` on tie).
+    pub fn cwd_for_session(&self, session_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .conns
+            .values()
+            .map(|e| &e.state)
+            .filter(|s| s.session_id.as_deref() == Some(session_id))
+            .min_by(|a, b| a.conn.cmp(&b.conn))
+            .and_then(|s| s.cwd.clone())
     }
 
     /// Every event line of `conn` from now on (not the responses), until the receiver is dropped.
@@ -1272,5 +1323,113 @@ mod tests {
         f.hub
             .set_ls(Ok(r#"[{"holder_id":"H1","plugin":true}]"#.into()));
         assert_eq!(f.hub.ls_entries().unwrap()[0]["holder_id"], "H1");
+    }
+
+    #[test]
+    fn attention_snapshots_project_and_sort_by_conn_id() {
+        let f = fixture();
+        let send = |conn: &str, v: Value| {
+            (f.sink)(Out::Line {
+                conn: conn.into(),
+                line: v.to_string(),
+            });
+        };
+        send(
+            "c2",
+            json!({
+                "type": "ready", "protocol": 6, "holder_id": "H2", "session_id": "s2", "cwd": "/proj/b",
+                "state": "busy", "waiting": null, "requests": [], "size": [80, 24], "queue": [], "tasks": [], "warnings": [],
+            }),
+        );
+        send(
+            "c2",
+            json!({
+                "type": "permission_request", "request_id": "r1", "tool_name": "Bash",
+                "input": {}, "agent_id": null, "options": null, "layout_source": null
+            }),
+        );
+        send(
+            "c1",
+            json!({
+                "type": "ready", "protocol": 6, "holder_id": "H1", "session_id": "s1", "cwd": "/proj/a",
+                "state": "idle", "waiting": null, "requests": [], "size": [80, 24], "queue": [], "tasks": [], "warnings": [],
+            }),
+        );
+        send("c1", json!({ "type": "session_exit" }));
+        send(
+            "c3",
+            json!({ "type": "start_failed", "code": "exited", "message": "failed" }),
+        );
+
+        let snaps = f.hub.attention_snapshots();
+        let from_full: Vec<_> = f
+            .hub
+            .states()
+            .iter()
+            .map(ConnAttentionSnapshot::from_state)
+            .collect();
+        assert_eq!(snaps, from_full);
+        assert_eq!(
+            snaps,
+            vec![
+                ConnAttentionSnapshot {
+                    conn: "c1".into(),
+                    session_id: Some("s1".into()),
+                    state: "exited".into(),
+                    has_proc_exit: false,
+                    session_exited: true,
+                    has_start_failed: false,
+                    has_requests: false,
+                },
+                ConnAttentionSnapshot {
+                    conn: "c2".into(),
+                    session_id: Some("s2".into()),
+                    state: "busy".into(),
+                    has_proc_exit: false,
+                    session_exited: false,
+                    has_start_failed: false,
+                    has_requests: true,
+                },
+                ConnAttentionSnapshot {
+                    conn: "c3".into(),
+                    session_id: None,
+                    state: "starting".into(),
+                    has_proc_exit: false,
+                    session_exited: false,
+                    has_start_failed: true,
+                    has_requests: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn cwd_for_session_returns_deterministic_cwd_on_demand() {
+        let f = fixture();
+        let send = |conn: &str, v: Value| {
+            (f.sink)(Out::Line {
+                conn: conn.into(),
+                line: v.to_string(),
+            });
+        };
+        send(
+            "c2",
+            json!({
+                "type": "ready", "protocol": 6, "holder_id": "H2", "session_id": "s1", "cwd": "/proj/second",
+                "state": "idle", "waiting": null, "requests": [], "size": [80, 24], "queue": [], "tasks": [], "warnings": [],
+            }),
+        );
+        send(
+            "c1",
+            json!({
+                "type": "ready", "protocol": 6, "holder_id": "H1", "session_id": "s1", "cwd": "/proj/first",
+                "state": "idle", "waiting": null, "requests": [], "size": [80, 24], "queue": [], "tasks": [], "warnings": [],
+            }),
+        );
+        assert_eq!(
+            f.hub.cwd_for_session("s1").as_deref(),
+            Some("/proj/first")
+        );
+        assert_eq!(f.hub.cwd_for_session("missing"), None);
     }
 }

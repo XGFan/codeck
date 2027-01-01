@@ -20,7 +20,7 @@ use serde::Serialize;
 use self::rules::{Action, Channels, Delays, Due, Ms, Status, Subject, Target};
 use crate::Host;
 use crate::commands::{CmdResult, internal};
-use crate::connect::ConnState;
+use crate::connect::ConnAttentionSnapshot;
 use crate::events::HostEvent;
 use crate::settings::{self, NotifyFile, NotifySettings};
 use codeck_core::model::{AppError, ErrorCode};
@@ -138,7 +138,10 @@ fn now_ms() -> Ms {
 }
 
 /// Each Session's status: Live from its process file, a connected one's from ccrpc; one with a request card waits.
-fn statuses(live: &BTreeMap<String, LiveStatus>, conns: &[ConnState]) -> BTreeMap<String, Status> {
+fn statuses(
+    live: &BTreeMap<String, LiveStatus>,
+    conns: &[ConnAttentionSnapshot],
+) -> BTreeMap<String, Status> {
     let mut out: BTreeMap<String, Status> = live
         .iter()
         .map(|(id, s)| {
@@ -150,8 +153,9 @@ fn statuses(live: &BTreeMap<String, LiveStatus>, conns: &[ConnState]) -> BTreeMa
             (id.clone(), s)
         })
         .collect();
-    let live_conn =
-        |c: &ConnState| c.proc_exit.is_none() && !c.session_exited && c.start_failed.is_none();
+    let live_conn = |c: &ConnAttentionSnapshot| {
+        !c.has_proc_exit && !c.session_exited && !c.has_start_failed
+    };
     for c in conns {
         let Some(id) = &c.session_id else { continue };
         if !out.contains_key(id) || !live_conn(c) {
@@ -167,7 +171,7 @@ fn statuses(live: &BTreeMap<String, LiveStatus>, conns: &[ConnState]) -> BTreeMa
     }
     for c in conns {
         let id = c.session_id.as_ref().unwrap_or(&c.conn);
-        if c.proc_exit.is_none() && !c.requests.is_empty() && out.contains_key(id) {
+        if !c.has_proc_exit && c.has_requests && out.contains_key(id) {
             out.insert(id.clone(), Status::Waiting);
         }
     }
@@ -288,7 +292,7 @@ impl Host {
         let conns = self
             .connect
             .as_ref()
-            .map(|h| h.states())
+            .map(|h| h.attention_snapshots())
             .unwrap_or_default();
         let refreshing = self.keep_alive.refreshing();
         let at = now_ms();
@@ -317,16 +321,16 @@ impl Host {
             self.emit_event(HostEvent::Attention { done });
         }
         if !actions.is_empty() {
-            self.perform(actions, at, bark, &conns);
+            self.perform(actions, at, bark);
         }
     }
 
-    fn perform(&self, actions: Vec<Action>, at: Ms, bark: Option<BarkTo>, conns: &[ConnState]) {
+    fn perform(&self, actions: Vec<Action>, at: Ms, bark: Option<BarkTo>) {
         let mut remove_mac = Vec::new();
         for a in actions {
             match a {
                 Action::Send { id, items, to } => {
-                    let m = rules::message(&self.subjects(&items, conns), at);
+                    let m = rules::message(&self.subjects(&items), at);
                     let url = format!("codeck://session/{}", m.session_id);
                     match to {
                         Target::Mac => {
@@ -395,7 +399,7 @@ impl Host {
 
     /// What the notification says about each Session: its title and Project, as the index has them; one not indexed
     /// yet is 「新 Session」 in its connection's directory.
-    fn subjects(&self, items: &[Due], conns: &[ConnState]) -> Vec<Subject> {
+    fn subjects(&self, items: &[Due]) -> Vec<Subject> {
         let engine = self.state.engine();
         let projects = engine.list_projects().unwrap_or_default();
         items
@@ -407,12 +411,12 @@ impl Host {
                     .and_then(|s| projects.iter().find(|p| p.id == s.project_id))
                     .map(|p| p.display_name.clone())
                     .or_else(|| {
-                        conns
-                            .iter()
-                            .find(|c| c.session_id.as_deref() == Some(&d.id))
-                            .and_then(|c| c.cwd.as_deref())
-                            .and_then(|cwd| cwd.rsplit('/').find(|s| !s.is_empty()))
-                            .map(str::to_string)
+                        self.connect
+                            .as_ref()
+                            .and_then(|h| h.cwd_for_session(&d.id))
+                            .and_then(|cwd| {
+                                cwd.rsplit('/').find(|s| !s.is_empty()).map(str::to_string)
+                            })
                     });
                 Subject {
                     due: d.clone(),
@@ -513,6 +517,7 @@ fn check_server(server: &str) -> CmdResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connect::ConnState;
     use serde_json::json;
 
     fn conn(session: &str, state: &str, requests: usize) -> ConnState {
@@ -523,6 +528,10 @@ mod tests {
         c
     }
 
+    fn snap(c: &ConnState) -> ConnAttentionSnapshot {
+        ConnAttentionSnapshot::from_state(c)
+    }
+
     #[test]
     fn a_connected_sessions_status_is_ccrpcs_and_a_request_card_waits() {
         let live: BTreeMap<String, LiveStatus> = [
@@ -530,18 +539,77 @@ mod tests {
             ("b".to_string(), LiveStatus::Unknown),
         ]
         .into();
-        let out = statuses(&live, &[conn("a", "busy", 0)]);
+        let out = statuses(&live, &[snap(&conn("a", "busy", 0))]);
         assert_eq!(out["a"], Status::Busy);
         assert_eq!(out["b"], Status::Idle);
         assert_eq!(
-            statuses(&live, &[conn("a", "busy", 1)])["a"],
+            statuses(&live, &[snap(&conn("a", "busy", 1))])["a"],
             Status::Waiting
         );
         // A connection whose Session is not Live says nothing.
-        assert!(!statuses(&live, &[conn("z", "waiting", 1)]).contains_key("z"));
+        assert!(!statuses(&live, &[snap(&conn("z", "waiting", 1))]).contains_key("z"));
         let mut ended = conn("a", "busy", 0);
         ended.session_exited = true;
-        assert_eq!(statuses(&live, &[ended])["a"], Status::Idle);
+        assert_eq!(statuses(&live, &[snap(&ended)])["a"], Status::Idle);
+    }
+
+    #[test]
+    fn snapshot_status_derivation_matches_full_conn_state_across_edge_cases() {
+        let live: BTreeMap<String, LiveStatus> = [
+            ("active".to_string(), LiveStatus::Idle),
+            ("exited".to_string(), LiveStatus::Idle),
+            ("proc_exited".to_string(), LiveStatus::Idle),
+            ("start_failed".to_string(), LiveStatus::Idle),
+            ("req_waiting".to_string(), LiveStatus::Busy),
+            ("req_proc_exited".to_string(), LiveStatus::Busy),
+            ("c_no_sid".to_string(), LiveStatus::Idle),
+        ]
+        .into();
+
+        let active = conn("active", "busy", 0);
+
+        let mut exited = conn("exited", "busy", 0);
+        exited.conn = "c2".into();
+        exited.session_exited = true;
+
+        let mut proc_exited = conn("proc_exited", "busy", 0);
+        proc_exited.conn = "c3".into();
+        proc_exited.proc_exit(Some(1), "boom".into());
+
+        let mut start_failed = conn("start_failed", "busy", 0);
+        start_failed.conn = "c4".into();
+        start_failed.start_failed = Some(json!({"code": "exited"}));
+
+        let mut req_waiting = conn("req_waiting", "busy", 1);
+        req_waiting.conn = "c5".into();
+
+        let mut req_proc_exited = conn("req_proc_exited", "busy", 1);
+        req_proc_exited.conn = "c6".into();
+        req_proc_exited.proc_exit(Some(0), String::new());
+
+        let mut no_sid = ConnState::new("c_no_sid", None);
+        no_sid.state = "busy".into();
+        no_sid.requests = vec![json!({"request_id": "r1"})];
+
+        let full = [
+            active,
+            exited,
+            proc_exited,
+            start_failed,
+            req_waiting,
+            req_proc_exited,
+            no_sid,
+        ];
+        let snaps: Vec<_> = full.iter().map(ConnAttentionSnapshot::from_state).collect();
+        let out = statuses(&live, &snaps);
+
+        assert_eq!(out["active"], Status::Busy);
+        assert_eq!(out["exited"], Status::Idle);
+        assert_eq!(out["proc_exited"], Status::Idle);
+        assert_eq!(out["start_failed"], Status::Idle);
+        assert_eq!(out["req_waiting"], Status::Waiting);
+        assert_eq!(out["req_proc_exited"], Status::Busy);
+        assert_eq!(out["c_no_sid"], Status::Waiting);
     }
 
     #[test]

@@ -245,9 +245,60 @@ pub fn settings_path() -> PathBuf {
     PATH.get().cloned().unwrap_or_else(default_settings_path)
 }
 
+/// Process-wide settings cache and write serializer.
+///
+/// Lock ordering is strictly `write` -> `value` (never acquire `write` while holding a `value`
+/// lock). `load` hits `value.read()` with zero syscalls once populated; manual external edits to
+/// `settings.json` while Host is running are not picked up until restart or an explicit
+/// [`update`].
+struct SettingsCache {
+    /// Serializes read-modify-write cycles (and cold-load population): the settings file holds
+    /// unrelated fields (data root, analyzer, launch rules) saved by different commands, which may
+    /// run at the same time.
+    write: parking_lot::Mutex<()>,
+    value: parking_lot::RwLock<Option<Settings>>,
+}
+
+impl SettingsCache {
+    const fn new() -> Self {
+        Self {
+            write: parking_lot::Mutex::new(()),
+            value: parking_lot::RwLock::new(None),
+        }
+    }
+
+    fn load(&self, path: &Path) -> Settings {
+        if let Some(s) = self.value.read().as_ref() {
+            return s.clone();
+        }
+        let _g = self.write.lock();
+        if let Some(s) = self.value.read().as_ref() {
+            return s.clone();
+        }
+        let s = load_from(path);
+        *self.value.write() = Some(s.clone());
+        s
+    }
+
+    fn update(&self, path: &Path, f: impl FnOnce(&mut Settings)) -> std::io::Result<Settings> {
+        let _g = self.write.lock();
+        let mut s = load_from(path);
+        f(&mut s);
+        save_to(path, &s)?;
+        *self.value.write() = Some(s.clone());
+        Ok(s)
+    }
+}
+
+static CACHE: SettingsCache = SettingsCache::new();
+
 /// Missing or unreadable settings fall back to defaults.
+///
+/// Served from an in-memory cache after the first read from [`settings_path`]; manual external
+/// edits to `settings.json` while Host is running are not picked up until restart or an explicit
+/// [`update`], avoiding per-tick `stat`/`read` syscalls.
 pub fn load() -> Settings {
-    load_from(&settings_path())
+    CACHE.load(&settings_path())
 }
 
 pub fn load_from(path: &Path) -> Settings {
@@ -257,17 +308,15 @@ pub fn load_from(path: &Path) -> Settings {
     serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
-/// Serializes read-modify-write cycles: the settings file holds unrelated fields (data root,
-/// analyzer, launch rules) saved by different commands, which may run at the same time.
-static WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-
-/// Applies `f` to the saved settings and saves the result, which it returns.
+/// Applies `f` to the saved settings, writes atomically, refreshes the in-memory cache on success,
+/// and returns the result.
 pub fn update(f: impl FnOnce(&mut Settings)) -> std::io::Result<Settings> {
-    update_at(&settings_path(), f)
+    CACHE.update(&settings_path(), f)
 }
 
+#[cfg(test)]
 fn update_at(path: &Path, f: impl FnOnce(&mut Settings)) -> std::io::Result<Settings> {
-    let _g = WRITE.lock();
+    let _g = CACHE.write.lock();
     let mut s = load_from(path);
     f(&mut s);
     save_to(path, &s)?;
@@ -429,5 +478,105 @@ mod tests {
         assert_eq!(load_from(&path), Settings::default());
         std::fs::write(&path, b"{not json").unwrap();
         assert_eq!(load_from(&path), Settings::default());
+    }
+
+    #[test]
+    fn cache_serves_repeated_loads_without_rereading_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let initial = Settings {
+            data_root: Some("/cached".into()),
+            keep_alive_minutes: Some(15),
+            ..Settings::default()
+        };
+        save_to(&path, &initial).unwrap();
+
+        let cache = SettingsCache::new();
+        assert_eq!(cache.load(&path), initial);
+
+        // Mutate and then delete the on-disk file: load() must still serve the cached value.
+        save_to(
+            &path,
+            &Settings {
+                data_root: Some("/external-edit".into()),
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(cache.load(&path), initial);
+
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(cache.load(&path), initial);
+        // load_from still reads directly from disk.
+        assert_eq!(load_from(&path), Settings::default());
+    }
+
+    #[test]
+    fn cache_write_through_updates_only_after_save_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let cache = SettingsCache::new();
+
+        // Populate cache with default.
+        assert_eq!(cache.load(&path), Settings::default());
+
+        // Write-through update persists to disk and refreshes the cache.
+        let updated = cache
+            .update(&path, |s| {
+                s.lan_access = true;
+                s.notify.waiting_minutes = Some(Delay::Minutes(7));
+            })
+            .unwrap();
+        assert!(updated.lan_access);
+        assert_eq!(cache.load(&path), updated);
+        assert_eq!(load_from(&path), updated);
+
+        // If save_to fails, the cached value must not be mutated.
+        let bad_path = dir.path().join("is-a-dir");
+        std::fs::create_dir(&bad_path).unwrap();
+        let err = cache.update(&bad_path, |s| s.lan_access = false);
+        assert!(err.is_err());
+        assert_eq!(cache.load(&path), updated);
+    }
+
+    #[test]
+    fn cache_concurrent_updates_and_readers_stay_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        let cache = SettingsCache::new();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for i in 0..40 {
+                    cache
+                        .update(&path, |s| {
+                            s.launch_rules.push(LaunchRule {
+                                dir: format!("/d{i}"),
+                                args: "-x".into(),
+                            })
+                        })
+                        .unwrap();
+                }
+            });
+            scope.spawn(|| {
+                for i in 0..40 {
+                    cache
+                        .update(&path, |s| s.analyzer.model = Some(format!("m{i}")))
+                        .unwrap();
+                }
+            });
+            scope.spawn(|| {
+                for _ in 0..200 {
+                    let s = cache.load(&path);
+                    assert!(s.launch_rules.len() <= 40);
+                }
+            });
+        });
+
+        let cached = cache.load(&path);
+        let on_disk = load_from(&path);
+        assert_eq!(cached, on_disk);
+        assert_eq!(cached.launch_rules.len(), 40);
+        assert_eq!(cached.analyzer.model.as_deref(), Some("m39"));
     }
 }
