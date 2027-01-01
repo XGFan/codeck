@@ -1152,19 +1152,17 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                             }
                         }
                         "image" | "audio" => {
-                            if !o
-                                .get("data")
+                            if o.get("data")
                                 .and_then(Value::as_str)
-                                .is_some_and(|s| !s.is_empty())
+                                .is_none_or(str::is_empty)
                             {
                                 return Err(format!(
                                     "answer_tool_call 的 content[{i}] 缺少非空字符串 data"
                                 ));
                             }
-                            if !o
-                                .get("mimeType")
+                            if o.get("mimeType")
                                 .and_then(Value::as_str)
-                                .is_some_and(|s| !s.trim().is_empty())
+                                .is_none_or(|s| s.trim().is_empty())
                             {
                                 return Err(format!(
                                     "answer_tool_call 的 content[{i}] 缺少非空字符串 mimeType"

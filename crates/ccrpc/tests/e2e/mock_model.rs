@@ -5155,11 +5155,11 @@ fn mock_model_custom_tool_cleared_after_disconnect() {
     );
     let t2 = rpc.event("turn_end", Duration::from_secs(30));
     assert_eq!(t2["aborted"], false, "{t2}");
+    // The request may still list the tool (Claude Code keeps the list it sent, for the prompt cache),
+    // but calling it says it is gone, with no permission prompt.
+    let text = t2["last_text"].as_str().unwrap_or("");
     assert!(
-        t2["last_text"]
-            .as_str()
-            .unwrap_or("")
-            .contains("MCP-TOOL-MISSING"),
+        text.contains("No such tool available") || text.contains("MCP-TOOL-MISSING"),
         "expected tool to be removed after disconnect, got: {t2}"
     );
 }

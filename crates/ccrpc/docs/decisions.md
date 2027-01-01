@@ -39,5 +39,3 @@ PTY 尺寸归人的 ToH 客户端。只有屏幕认不出时才调成 120×40，
 
 - `ccrpc new` 建私有 socket 与临时 `--mcp-config` 指向 `ccrpc mcp-bridge`，与用户 `--mcp-config` / `--strict-mcp-config` 共存；桥接只在 `new` 出的该 ccrpc 进程有效，断开清空工具并发 `list_changed`，重连后不能恢复。
 - 非阻塞 stdio 并发处理 `tools/call`、`ping`、`notifications/cancelled`，变更发 `list_changed`；`answer_tool_call` 绕过排队，10 分钟未答超时。
-
-
