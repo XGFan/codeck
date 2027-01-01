@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Bot, ChevronDown, ChevronRight, Ellipsis, GripVertical, Plus, SquarePen } from "lucide-react";
+import { Bot, ChevronDown, ChevronRight, Ellipsis, GripVertical, Plus, SquarePen, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import {
@@ -122,7 +122,7 @@ export function SidebarDialogs({ data }: { data: SidebarData }) {
  * into view in the Project list (`pending` holds it until its row exists — a new Session shows up only once
  * `ccrpc ls` or the index has it).
  */
-function useSelection() {
+function useSelection(onPickSession?: () => void) {
   const sessionId = useUi((s) => s.sessionId);
   const selectSession = useUi((s) => s.selectSession);
   const pending = useRef<string | null>(null);
@@ -137,6 +137,7 @@ function useSelection() {
   const pick = (id: string) => {
     pickedHere.current = id;
     selectSession(id);
+    onPickSession?.();
   };
   return { sessionId, pick, pending };
 }
@@ -161,12 +162,24 @@ function useHeight(ref: React.RefObject<HTMLElement | null>): number {
  * The sidebar: 「新建 Session」, then 「Live」 pinned at the top, the Project list (or `middle`, a filtered list)
  * scrolling in between, 「Recent」 pinned at the bottom.
  */
-export function SidebarColumn({ data, middle }: { data: SidebarData; middle?: (sel: Selection) => ReactNode }) {
+export function SidebarColumn({
+  data,
+  middle,
+  narrow = false,
+  onPickSession,
+  onCloseDrawer,
+}: {
+  data: SidebarData;
+  middle?: (sel: Selection) => ReactNode;
+  narrow?: boolean;
+  onPickSession?: () => void;
+  onCloseDrawer?: () => void;
+}) {
   const { sidebar, projects } = data;
   const setNewSessionOpen = useUi((s) => s.setNewSessionOpen);
   const expanded = useUi((s) => s.sidebarExpanded);
   const setExpanded = useUi((s) => s.setSidebarExpanded);
-  const sel = useSelection();
+  const sel = useSelection(onPickSession);
   const names = useMemo(() => new Map(projects.map((p) => [p.id, p.displayName])), [projects]);
   const bodyRef = useRef<HTMLDivElement>(null);
   const height = useHeight(bodyRef);
@@ -189,8 +202,25 @@ export function SidebarColumn({ data, middle }: { data: SidebarData; middle?: (s
   // Rows are buttons, not text to copy: no selection highlight when dragging or double-clicking over them.
   return (
     <div data-testid="sidebar" className="flex min-h-0 flex-1 flex-col select-none">
-      {/* The toolbar (list toggle, search) floats in this strip, right after the traffic lights. */}
-      <div data-tauri-drag-region="deep" className="h-10 shrink-0" />
+      {narrow ? (
+        <div className="flex h-10 shrink-0 items-center justify-between px-3">
+          <span className="text-[12px] font-medium text-secondary">Session 列表</span>
+          {onCloseDrawer && (
+            <button
+              type="button"
+              data-testid="sessions-drawer-close"
+              aria-label="关闭侧边栏"
+              onClick={onCloseDrawer}
+              className="flex size-7 items-center justify-center rounded-md text-secondary hover:bg-text/8 focus-ring"
+            >
+              <X size={15} strokeWidth={1.8} aria-hidden />
+            </button>
+          )}
+        </div>
+      ) : (
+        /* The toolbar (list toggle, search) floats in this strip, right after the traffic lights. */
+        <div data-tauri-drag-region="deep" className="h-10 shrink-0" />
+      )}
       <div className="shrink-0 px-[6px] pb-[2px]">
         <button
           type="button"

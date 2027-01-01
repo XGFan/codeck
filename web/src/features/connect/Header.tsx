@@ -53,7 +53,7 @@ export const pill =
 
 /** A quiet button in the input box's foot. */
 export const footBtn =
-  "flex h-7 items-center gap-1.5 rounded-lg px-2 hover:bg-selection/60 hover:text-text disabled:opacity-50 disabled:hover:bg-transparent";
+  "flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 whitespace-nowrap hover:bg-selection/60 hover:text-text disabled:opacity-50 disabled:hover:bg-transparent";
 
 /**
  * The connection's place in the header's title row: 「Connect 中…」 while connecting, 「关闭」 while connected,
@@ -361,7 +361,10 @@ export function ConnectFooter({ c, children }: { c: ConnState; children?: React.
     if (!r.success) setError(errorKey(c), `切换权限模式失败：${r.error?.message ?? ""}`);
   };
   return (
-    <div data-testid="connect-controls" className="flex min-w-0 flex-1 items-center gap-1 text-[13px] text-secondary">
+    <div
+      data-testid="connect-controls"
+      className="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-[13px] text-secondary"
+    >
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button

@@ -18,15 +18,38 @@ const NO_SESSIONS: SessionSummary[] = [];
  * The left column: 「Live」, the added Projects, 「Recent」; while a Project filter (from ⌘K) or a stats drill is on,
  * the matching Sessions take the Projects' place.
  */
-export function SessionList() {
+export function SessionList({
+  narrow = false,
+  onPickSession,
+  onCloseDrawer,
+  dialogs = true,
+}: {
+  narrow?: boolean;
+  onPickSession?: () => void;
+  onCloseDrawer?: () => void;
+  /** Mount sidebar dialogs here; set false when mounted separately outside a collapsible drawer. */
+  dialogs?: boolean;
+} = {}) {
   const filtered = useUi((s) => s.projectIds.length > 0 || s.statsDrill != null);
   const data = useSidebar();
   return (
     <>
-      <SidebarColumn data={data} middle={filtered ? (sel) => <FilteredList sel={sel} /> : undefined} />
-      <SidebarDialogs data={data} />
+      <SidebarColumn
+        data={data}
+        narrow={narrow}
+        onPickSession={onPickSession}
+        onCloseDrawer={onCloseDrawer}
+        middle={filtered ? (sel) => <FilteredList sel={sel} /> : undefined}
+      />
+      {dialogs && <SidebarDialogs data={data} />}
     </>
   );
+}
+
+/** Sidebar modals (New Session, Rename, Add Project), kept mounted even when the narrow Session drawer is closed. */
+export function SessionListDialogs() {
+  const data = useSidebar();
+  return <SidebarDialogs data={data} />;
 }
 
 /**

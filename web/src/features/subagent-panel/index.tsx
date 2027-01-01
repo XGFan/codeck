@@ -1,6 +1,8 @@
 import { X } from "lucide-react";
 import { Fragment, useMemo } from "react";
 import type { SubagentRun, TranscriptScope } from "@/ipc/bindings";
+import { ResponsiveDrawer, useNarrowViewport } from "@/features/layout";
+import { cn } from "@/lib/cn";
 import { formatDuration, formatTokens } from "@/lib/format";
 import { useHotkey } from "@/lib/hotkeys";
 import { useCurrentTranscript, useSession, useTranscript } from "@/queries";
@@ -12,16 +14,55 @@ import { isActiveWorker, shortModelName, workerBackend } from "@/features/haa/vi
 import { crumbLabel, workerLabel } from "./labels";
 
 /** Right-side panel showing either the innermost Subagent Run or a haa Worker conversation from `panelStack`. */
-export function SubagentPanel() {
+export function SubagentPanel({ inline = false }: { inline?: boolean } = {}) {
   const stack = useUi((s) => s.panelStack);
   const sessionId = useUi((s) => s.sessionId);
-  if (!sessionId || stack.length === 0) return null;
-  const workerSessionId = parseWorkerPanelId(stack[stack.length - 1]);
-  if (workerSessionId) return <WorkerPanel ownerSessionId={sessionId} workerSessionId={workerSessionId} />;
-  return <Panel sessionId={sessionId} stack={stack} />;
+  const setPanelStack = useUi((s) => s.setPanelStack);
+  const narrow = useNarrowViewport();
+  const useDrawer = !inline && narrow;
+  const open = Boolean(sessionId && stack.length > 0);
+  const workerSessionId = open ? parseWorkerPanelId(stack[stack.length - 1]) : null;
+
+  if (!useDrawer) {
+    if (!open || !sessionId) return null;
+    if (workerSessionId) return <WorkerPanel ownerSessionId={sessionId} workerSessionId={workerSessionId} />;
+    return <Panel sessionId={sessionId} stack={stack} />;
+  }
+
+  return (
+    <ResponsiveDrawer
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) setPanelStack([]);
+      }}
+      narrow
+      side="right"
+      fullWidth
+      title={workerSessionId ? "haa Worker 完整过程" : "Subagent 完整过程"}
+      overlayTestId="subagent-drawer-backdrop"
+      fallbackFocus={() => document.querySelector<HTMLElement>('[data-testid="transcript"]')}
+      className="border-l-0"
+    >
+      {open &&
+        sessionId &&
+        (workerSessionId ? (
+          <WorkerPanel ownerSessionId={sessionId} workerSessionId={workerSessionId} inDrawer />
+        ) : (
+          <Panel sessionId={sessionId} stack={stack} inDrawer />
+        ))}
+    </ResponsiveDrawer>
+  );
 }
 
-function WorkerPanel({ ownerSessionId, workerSessionId }: { ownerSessionId: string; workerSessionId: string }) {
+function WorkerPanel({
+  ownerSessionId,
+  workerSessionId,
+  inDrawer = false,
+}: {
+  ownerSessionId: string;
+  workerSessionId: string;
+  inDrawer?: boolean;
+}) {
   const setPanelStack = useUi((s) => s.setPanelStack);
   const includeHidden = useUi((s) => s.showHidden);
   const { data: ownerDetail } = useSession(ownerSessionId);
@@ -49,6 +90,7 @@ function WorkerPanel({ ownerSessionId, workerSessionId }: { ownerSessionId: stri
   const close = () => setPanelStack([]);
 
   useHotkey("Escape", () => {
+    if (inDrawer) return;
     const s = useUi.getState();
     if (selectOverlayOpen(s) || s.findOpen) return;
     close();
@@ -65,7 +107,12 @@ function WorkerPanel({ ownerSessionId, workerSessionId }: { ownerSessionId: stri
     <aside
       data-testid="worker-panel"
       aria-label="haa Worker 完整过程"
-      className="flex w-[min(560px,50%)] min-w-[360px] shrink-0 flex-col border-l border-border bg-list shadow-[-8px_0_24px_rgba(0,0,0,0.04)]"
+      className={cn(
+        "flex min-h-0 flex-col bg-list",
+        inDrawer
+          ? "w-full min-w-0 max-w-full flex-1"
+          : "w-[min(560px,50%)] min-w-[360px] shrink-0 border-l border-border shadow-[-8px_0_24px_rgba(0,0,0,0.04)]",
+      )}
     >
       <div className="flex shrink-0 flex-col gap-1.5 border-b border-border px-4 py-2.5">
         <nav
@@ -128,7 +175,7 @@ function WorkerPanel({ ownerSessionId, workerSessionId }: { ownerSessionId: stri
   );
 }
 
-function Panel({ sessionId, stack }: { sessionId: string; stack: string[] }) {
+function Panel({ sessionId, stack, inDrawer = false }: { sessionId: string; stack: string[]; inDrawer?: boolean }) {
   const agentId = stack[stack.length - 1]!;
   const setPanelStack = useUi((s) => s.setPanelStack);
   const branchChoices = useUi((s) => s.branchChoices);
@@ -155,6 +202,7 @@ function Panel({ sessionId, stack }: { sessionId: string; stack: string[] }) {
   const close = () => setPanelStack([]);
 
   useHotkey("Escape", () => {
+    if (inDrawer) return;
     const s = useUi.getState();
     if (selectOverlayOpen(s) || s.findOpen) return;
     close();
@@ -179,7 +227,12 @@ function Panel({ sessionId, stack }: { sessionId: string; stack: string[] }) {
     <aside
       data-testid="subagent-panel"
       aria-label="Subagent 完整过程"
-      className="flex w-[min(560px,50%)] min-w-[360px] shrink-0 flex-col border-l border-border bg-list shadow-[-8px_0_24px_rgba(0,0,0,0.04)]"
+      className={cn(
+        "flex min-h-0 flex-col bg-list",
+        inDrawer
+          ? "w-full min-w-0 max-w-full flex-1"
+          : "w-[min(560px,50%)] min-w-[360px] shrink-0 border-l border-border shadow-[-8px_0_24px_rgba(0,0,0,0.04)]",
+      )}
     >
       <div className="flex shrink-0 flex-col gap-1.5 border-b border-border px-4 py-2.5">
         <nav

@@ -5,6 +5,32 @@ import { useHotkey } from "@/lib/hotkeys";
 import { cn } from "@/lib/cn";
 import { SIDEBAR_WIDTH, useUi, type CollapsiblePane } from "@/state/ui";
 
+export { ResponsiveDrawer, type ResponsiveDrawerProps } from "./ResponsiveDrawer";
+
+const NARROW_QUERY = "(max-width: 767px)";
+let narrowMql: MediaQueryList | null = null;
+
+function getNarrowMql(): MediaQueryList | null {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return null;
+  return (narrowMql ??= window.matchMedia(NARROW_QUERY));
+}
+
+function subscribeNarrow(onChange: () => void) {
+  const mql = getNarrowMql();
+  if (!mql) return () => {};
+  mql.addEventListener("change", onChange);
+  return () => mql.removeEventListener("change", onChange);
+}
+
+/** True when the viewport is narrower than 768px (`max-width: 767px`), switching fixed sidebars to overlay drawers. */
+export function useNarrowViewport(): boolean {
+  return useSyncExternalStore(
+    subscribeNarrow,
+    () => getNarrowMql()?.matches ?? false,
+    () => false,
+  );
+}
+
 let fullScreen = false;
 const fullScreenListeners = new Set<() => void>();
 let watchingFullScreen = false;
@@ -48,12 +74,13 @@ export function useSessionsHidden(): { hidden: boolean } {
 
 /**
  * Left padding for the main pane's header when the Session list is hidden, so it clears the traffic
- * lights and the toolbar; `undefined` otherwise. (The list has its own strip for them.)
+ * lights and the toolbar; `undefined` otherwise or below 768px where the toolbar sits in-flow.
  */
 export function useLeadingInset(): string | undefined {
+  const narrow = useNarrowViewport();
   const { hidden } = useSessionsHidden();
   const fullScreen = useFullScreen();
-  if (!hidden) return undefined;
+  if (narrow || !hidden) return undefined;
   // The toolbar holds four 28px buttons then (list, search, stats, settings).
   return fullScreen ? "pl-[148px]" : "pl-[212px]";
 }
@@ -72,15 +99,22 @@ function Toggle({
   keys: string;
   icon: React.ReactNode;
 }) {
+  const narrow = useNarrowViewport();
   const collapsed = useUi((s) => s.collapsed[pane]);
+  const drawerOpen = useUi((s) => s.sessionsDrawerOpen);
   const toggle = useUi((s) => s.toggleCollapsed);
-  const action = `${collapsed ? "显示" : "隐藏"} ${label}`;
+  const setDrawerOpen = useUi((s) => s.setSessionsDrawerOpen);
+  const isHidden = narrow ? !drawerOpen : collapsed;
+  const action = `${isHidden ? "显示" : "隐藏"} ${label}`;
   return (
     <button
       type="button"
+      data-testid="sessions-toggle"
       aria-label={action}
+      aria-expanded={narrow ? drawerOpen : undefined}
+      aria-controls={narrow ? "sessions-drawer" : undefined}
       title={`${action}（${keys}）`}
-      onClick={() => toggle(pane)}
+      onClick={() => (narrow ? setDrawerOpen(!drawerOpen) : toggle(pane))}
       className={TOOL_CLASS}
     >
       {icon}
@@ -106,18 +140,33 @@ export function StatsToggle({ className }: { className?: string }) {
 }
 
 /**
- * Session list toggle and search, pinned right after the traffic lights like a native toolbar; `children` (stats
- * and settings while the list is hidden) follow them.
+ * Session list toggle and search, pinned right after the traffic lights like a native toolbar on desktop or rendered
+ * in-flow (`inline`) inside the header below 768px; `children` (stats and settings while the list is hidden) follow them.
  */
-export function Toolbar({ children }: { children?: React.ReactNode }) {
+export function Toolbar({ inline = false, children }: { inline?: boolean; children?: React.ReactNode }) {
+  const narrow = useNarrowViewport();
   const toggle = useUi((s) => s.toggleCollapsed);
   const fullScreen = useFullScreen();
-  useHotkey("Ctrl+Meta+L", () => toggle("sessions"), { enableInInputs: true });
+  useHotkey(
+    "Ctrl+Meta+L",
+    () => {
+      if (narrow) {
+        const ui = useUi.getState();
+        ui.setSessionsDrawerOpen(!ui.sessionsDrawerOpen);
+      } else {
+        toggle("sessions");
+      }
+    },
+    { enableInInputs: true },
+  );
 
   return (
     <div
       data-testid="toolbar"
-      className={cn("fixed top-[4px] z-10 flex gap-0.5", fullScreen ? "left-3" : "left-[78px]")}
+      className={cn(
+        "flex shrink-0 items-center gap-0.5",
+        !inline && ["fixed top-[4px] z-10", fullScreen ? "left-3" : "left-[78px]"],
+      )}
     >
       <Toggle pane="sessions" label="Session 列表" keys="⌃⌘L" icon={<List size={16} strokeWidth={1.6} aria-hidden />} />
       <button

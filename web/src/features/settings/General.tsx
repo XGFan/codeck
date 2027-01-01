@@ -70,7 +70,7 @@ function ConvWidthRow() {
   const setWidth = useUi((s) => s.setConvWidth);
   return (
     <Row label="对话宽度" testId="set-conv-width" hint="窗口较窄时随之变窄。">
-      <div className="flex items-center gap-2.5">
+      <div className="flex flex-wrap items-center gap-2.5">
         <input
           type="range"
           aria-label="对话宽度"
@@ -79,7 +79,7 @@ function ConvWidthRow() {
           step={20}
           value={width}
           onChange={(e) => setWidth(Number(e.target.value))}
-          className="w-40 accent-accent"
+          className="w-40 max-w-full min-w-0 accent-accent"
         />
         <span data-testid="conv-width-value" className="w-[60px] text-right whitespace-nowrap tabular-nums">
           {width} px

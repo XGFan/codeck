@@ -119,6 +119,9 @@ interface UiState {
   statsDrillRange: TimeRange | null;
   /** User-collapsed columns; remembered across launches. */
   collapsed: Record<CollapsiblePane, boolean>;
+  /** Narrow-viewport Session drawer open state; never persisted over desktop `collapsed.sessions`. */
+  sessionsDrawerOpen: boolean;
+  setSessionsDrawerOpen: (open: boolean) => void;
   /** The conversation column's width (`CONV_WIDTH`); remembered across launches. */
   convWidth: number;
   setConvWidth: (px: number) => void;
@@ -190,6 +193,8 @@ export const useUi = create<UiState>()((set) => ({
   statsDrill: null,
   statsDrillRange: null,
   collapsed: load(COLLAPSED_KEY, { sessions: false }),
+  sessionsDrawerOpen: false,
+  setSessionsDrawerOpen: (sessionsDrawerOpen) => set({ sessionsDrawerOpen }),
   weeklyReset: load(WEEKLY_RESET_KEY, { weekday: 0, minutes: 0 }),
   autoConnect: load(AUTO_CONNECT_KEY, { on: true }).on !== false,
   setAutoConnect: (on) => {
@@ -231,7 +236,8 @@ export const useUi = create<UiState>()((set) => ({
   setSidebarLimits: (changes) => set((s) => ({ sidebarLimits: { ...s.sidebarLimits, ...changes } })),
   newSessionOpen: false,
   // These lead to a Session: 「设置」 makes way.
-  setNewSessionOpen: (newSessionOpen) => set(newSessionOpen ? { newSessionOpen, page: null } : { newSessionOpen }),
+  setNewSessionOpen: (newSessionOpen) =>
+    set(newSessionOpen ? { newSessionOpen, page: null, sessionsDrawerOpen: false } : { newSessionOpen }),
   addProjectOpen: false,
   setAddProjectOpen: (addProjectOpen) => set({ addProjectOpen }),
   renaming: null,
@@ -250,8 +256,16 @@ export const useUi = create<UiState>()((set) => ({
   setPanelStack: (panelStack) => set({ panelStack }),
   pushPanel: (agentId) => set((s) => ({ panelStack: [...s.panelStack, agentId] })),
   popPanel: () => set((s) => ({ panelStack: s.panelStack.slice(0, -1) })),
-  setSearchOpen: (searchOpen) => set(searchOpen ? { searchOpen, page: null } : { searchOpen }),
-  setPage: (page) => set(page && page !== "stats" ? { page, lastPage: page } : { page }),
+  setSearchOpen: (searchOpen) =>
+    set(searchOpen ? { searchOpen, page: null, sessionsDrawerOpen: false } : { searchOpen }),
+  setPage: (page) =>
+    set(
+      page && page !== "stats"
+        ? { page, lastPage: page, sessionsDrawerOpen: false }
+        : page
+          ? { page, sessionsDrawerOpen: false }
+          : { page },
+    ),
   setFindOpen: (findOpen) => set({ findOpen }),
   setFindQuery: (findQuery) => set({ findQuery, findIndex: 0 }),
   setFindIndex: (findIndex) => set({ findIndex }),

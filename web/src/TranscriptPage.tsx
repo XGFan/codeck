@@ -104,7 +104,7 @@ export default function TranscriptPage() {
     >
       <NativeFind />
       <HaaRoot wanted={detail?.summary.live != null} />
-      {inPanel ? <SubagentPanel /> : <TranscriptView />}
+      {inPanel ? <SubagentPanel inline /> : <TranscriptView />}
     </div>
   );
 }

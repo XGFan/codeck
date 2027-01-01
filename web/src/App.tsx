@@ -2,12 +2,12 @@ import { useUi } from "@/state/ui";
 import { ConnectPanel, ConnectRoot, ElsewhereBanner } from "@/features/connect";
 import { useDeepLinks } from "@/features/deep-link";
 import { FindBar } from "@/features/find";
-import { SidebarResizer, Toolbar, useSessionsHidden } from "@/features/layout";
+import { ResponsiveDrawer, SidebarResizer, Toolbar, useNarrowViewport, useSessionsHidden } from "@/features/layout";
 import { Outline } from "@/features/outline";
 import { QuotaNavButton } from "@/features/quota";
 import { SearchOverlay } from "@/features/search";
 import { SessionHeader } from "@/features/header";
-import { SessionList } from "@/features/sessions";
+import { SessionList, SessionListDialogs } from "@/features/sessions";
 import { SettingsButton, SettingsRoot } from "@/features/settings";
 import { StatusBar } from "@/features/statusbar";
 import { SubagentPanel } from "@/features/subagent-panel";
@@ -17,13 +17,24 @@ import { cn } from "@/lib/cn";
 
 export default function App() {
   const sessionId = useUi((s) => s.sessionId);
+  const narrow = useNarrowViewport();
   const hideList = useSessionsHidden().hidden;
+  const sessionsDrawerOpen = useUi((s) => s.sessionsDrawerOpen);
+  const setSessionsDrawerOpen = useUi((s) => s.setSessionsDrawerOpen);
   // The conversation column's width, for the transcript and the input area under it.
   const convWidth = useUi((s) => s.convWidth);
   const sidebarWidth = useUi((s) => s.sidebarWidth);
   const covered = useUi((s) => s.page != null);
   useDeepLinks();
   useTerminalWindows();
+
+  const closeSessionsDrawer = () => setSessionsDrawerOpen(false);
+  const narrowToolbar = narrow ? (
+    <Toolbar inline>
+      <SettingsButton className="size-7 text-secondary" />
+      <QuotaNavButton side="bottom" />
+    </Toolbar>
+  ) : null;
 
   return (
     <>
@@ -33,23 +44,41 @@ export default function App() {
         className={cn("grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[1fr]", covered && "invisible")}
         style={{ "--conv-w": `${convWidth}px` } as React.CSSProperties}
       >
-        <div className="grid min-h-0" style={{ gridTemplateColumns: `${hideList ? 0 : sidebarWidth}px 1fr` }}>
-          <section
-            data-testid="pane-sessions"
-            aria-hidden={hideList || undefined}
-            className={cn(
-              "relative flex min-h-0 flex-col border-r border-border bg-list",
-              hideList && "invisible overflow-hidden border-r-0",
-            )}
+        <div
+          className="grid min-h-0"
+          style={{ gridTemplateColumns: narrow ? "minmax(0, 1fr)" : `${hideList ? 0 : sidebarWidth}px 1fr` }}
+        >
+          <ResponsiveDrawer
+            open={sessionsDrawerOpen}
+            onOpenChange={setSessionsDrawerOpen}
+            narrow={narrow}
+            title="Session 列表"
+            contentId="sessions-drawer"
+            overlayTestId="sessions-drawer-backdrop"
           >
-            <SessionList />
-            {!hideList && <StatusBar />}
-            {!hideList && <SidebarResizer />}
-          </section>
+            <section
+              data-testid="pane-sessions"
+              aria-hidden={!narrow && hideList ? true : undefined}
+              className={cn(
+                "relative flex min-h-0 flex-col bg-list",
+                narrow ? "h-full w-full" : "border-r border-border",
+                !narrow && hideList && "invisible overflow-hidden border-r-0",
+              )}
+            >
+              <SessionList
+                narrow={narrow}
+                dialogs={!narrow}
+                onPickSession={narrow ? closeSessionsDrawer : undefined}
+                onCloseDrawer={narrow ? closeSessionsDrawer : undefined}
+              />
+              {(narrow || !hideList) && <StatusBar />}
+              {!narrow && !hideList && <SidebarResizer />}
+            </section>
+          </ResponsiveDrawer>
 
           <main data-testid="pane-conversation" className="flex min-h-0 min-w-0 flex-col bg-ground">
-            {!sessionId && <div data-tauri-drag-region="deep" className="h-[52px] shrink-0" />}
-            <SessionHeader />
+            {!narrow && !sessionId && <div data-tauri-drag-region="deep" className="h-[52px] shrink-0" />}
+            <SessionHeader leading={narrowToolbar} />
             {/* Under the header: the top strip is the title bar, where the toolbar floats once the list is hidden. */}
             <ElsewhereBanner />
             <FindBar />
@@ -69,15 +98,18 @@ export default function App() {
             </div>
           </main>
         </div>
-        <Toolbar>
-          {/* With the list hidden, its foot's buttons join the toolbar. */}
-          {hideList && (
-            <>
-              <SettingsButton className="size-7 text-secondary" />
-              <QuotaNavButton side="bottom" />
-            </>
-          )}
-        </Toolbar>
+        {!narrow && (
+          <Toolbar>
+            {/* With the list hidden, its foot's buttons join the toolbar. */}
+            {hideList && (
+              <>
+                <SettingsButton className="size-7 text-secondary" />
+                <QuotaNavButton side="bottom" />
+              </>
+            )}
+          </Toolbar>
+        )}
+        {narrow && <SessionListDialogs />}
         <ConnectRoot />
         {/* Overlays: portal/fixed based; wrapped so placeholder stubs stay out of the layout. */}
         <div className="fixed right-0 bottom-0 size-0 overflow-hidden">

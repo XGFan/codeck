@@ -20,7 +20,7 @@ import {
   useConnectDebugInfo,
   useUnindexed,
 } from "@/features/connect";
-import { useLeadingInset } from "@/features/layout";
+import { useLeadingInset, useNarrowViewport } from "@/features/layout";
 import { LiveDot } from "@/components/LiveDot";
 import { api } from "@/ipc";
 import type { LiveState, SessionDetail } from "@/ipc/bindings";
@@ -29,7 +29,7 @@ import { formatCost, formatDuration, formatRelative, formatSpeed, formatTokens }
 import { useSession } from "@/queries";
 import { useUi } from "@/state/ui";
 
-export function SessionHeader() {
+export function SessionHeader({ leading }: { leading?: ReactNode } = {}) {
   const sessionId = useUi((s) => s.sessionId);
   const inset = useLeadingInset();
   const { data: d, error, isStale } = useSession(sessionId);
@@ -50,12 +50,17 @@ export function SessionHeader() {
   const lsCwd = useConnect((s) => lsEntryFor(s, sessionId)?.cwd ?? null);
   // A Connected or `ccrpc ls` Session not in the index yet (a new one, before its first prompt).
   const unindexed = useUnindexed(error);
-  if (!sessionId) return null;
+  const emptyBar = leading ? (
+    <div data-tauri-drag-region="deep" className="flex min-h-[40px] shrink-0 items-center px-3 py-2">
+      {leading}
+    </div>
+  ) : null;
+  if (!sessionId) return emptyBar;
   if (!d) {
-    if (!unindexed) return null;
+    if (!unindexed) return emptyBar;
     const cwd = connected?.cwd ?? lsCwd ?? connected?.newIn ?? null;
     return (
-      <HeaderBar title="新 Session" inset={inset}>
+      <HeaderBar title="新 Session" inset={inset} leading={leading}>
         <StateWord sessionId={sessionId} live={null} lastActiveMs={null} />
         {cwd && <span className={PLACE}>{cwd}</span>}
         <span className="flex-1" />
@@ -70,7 +75,7 @@ export function SessionHeader() {
   const project = d.projectPath.split("/").filter(Boolean).pop() ?? d.projectPath;
 
   return (
-    <HeaderBar title={s.title} inset={inset}>
+    <HeaderBar title={s.title} inset={inset} leading={leading}>
       <StateWord sessionId={sessionId} live={s.live} lastActiveMs={s.lastActiveMs} />
       <span className={PLACE}>
         {project}
@@ -92,15 +97,34 @@ export function SessionHeader() {
 /** Where the Session runs: the first to give way in a narrow window, before the title. */
 const PLACE = "min-w-0 shrink-[1000] truncate";
 
-/** One line, level with the traffic lights and the toolbar: the title, then `children` (its state, where it runs, the buttons at the right end). */
-function HeaderBar({ title, inset, children }: { title: string; inset: string | undefined; children: ReactNode }) {
+/** One line on desktop, wrapping cleanly below 768px: the optional inline toolbar, the title, then `children`. */
+function HeaderBar({
+  title,
+  inset,
+  leading,
+  children,
+}: {
+  title: string;
+  inset: string | undefined;
+  leading?: ReactNode;
+  children: ReactNode;
+}) {
+  const narrow = useNarrowViewport();
   return (
     <header
       data-testid="header"
       data-tauri-drag-region="deep"
-      className={cn("flex h-[40px] shrink-0 items-center gap-2.5 pr-4 pb-2 pl-6 text-[12px] text-secondary", inset)}
+      className={cn(
+        "flex shrink-0 items-center text-[12px] text-secondary",
+        narrow ? "min-h-[40px] flex-wrap gap-x-2 gap-y-1.5 px-3 py-2" : "h-[40px] gap-2.5 pr-4 pb-2 pl-6",
+        inset,
+      )}
     >
-      <h1 title={title} className="m-0 min-w-24 truncate text-[14px] font-semibold text-text">
+      {leading}
+      <h1
+        title={title}
+        className={cn("m-0 truncate text-[14px] font-semibold text-text", narrow ? "min-w-0 flex-1" : "min-w-24")}
+      >
         {title}
       </h1>
       {children}
@@ -131,7 +155,7 @@ function SessionDetails({ d }: { d: SessionDetail }) {
       <span
         role="tooltip"
         data-testid="session-details"
-        className="invisible absolute top-full right-0 z-20 mt-1.5 flex w-max flex-col gap-2 rounded-xl bg-ground px-3 py-2.5 tabular-nums opacity-0 shadow-float transition-opacity duration-150 group-focus-within/info:visible group-focus-within/info:opacity-100 group-hover/info:visible group-hover/info:opacity-100"
+        className="invisible absolute top-full right-0 z-20 mt-1.5 flex w-max max-w-[calc(100vw-24px)] flex-col gap-2 rounded-xl bg-ground px-3 py-2.5 tabular-nums opacity-0 shadow-float transition-opacity duration-150 group-focus-within/info:visible group-focus-within/info:opacity-100 group-hover/info:visible group-hover/info:opacity-100"
       >
         <span data-testid="session-cost" className={DETAIL_GRID}>
           {row("Cost", `${formatCost(s.cost)}${s.unpricedMessages > 0 ? "+" : ""}`)}

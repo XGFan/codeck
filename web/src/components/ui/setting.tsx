@@ -15,9 +15,9 @@ export function SettingsPage({
   children: ReactNode;
 }) {
   return (
-    <div className="mx-auto flex w-full max-w-[760px] flex-col gap-7 px-8 pt-[52px] pb-12">
+    <div className="mx-auto flex w-full max-w-[760px] flex-col gap-7 px-4 pt-5 pb-12 md:px-8 md:pt-[52px]">
       <header className="flex flex-wrap items-end gap-3">
-        <div className="min-w-60 flex-1">
+        <div className="min-w-0 flex-1 md:min-w-60">
           <h1 className="m-0 text-[20px] leading-tight font-semibold">{title}</h1>
           {desc && <p className="m-0 mt-1.5 text-[13px] text-secondary">{desc}</p>}
         </div>
@@ -54,7 +54,7 @@ export function Row({
   return (
     <div data-testid={testId} className="flex flex-col gap-2.5 px-4 py-3 text-[13px]">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-        <div className="min-w-[200px] flex-1">
+        <div className="min-w-[min(100%,160px)] flex-1 md:min-w-[200px]">
           <div>{label}</div>
           {hint && <div className="mt-0.5 text-[12px] text-secondary">{hint}</div>}
         </div>
@@ -125,7 +125,7 @@ export function Segmented<T extends string>({
   testId: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex w-fit rounded-lg bg-text/6 p-[2px]">
+    <div role="radiogroup" aria-label={label} className="flex w-fit max-w-full flex-wrap rounded-lg bg-text/6 p-[2px]">
       {options.map((o) => (
         <button
           key={o.value}
