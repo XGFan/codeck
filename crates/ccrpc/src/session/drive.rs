@@ -1480,6 +1480,40 @@ mod tests {
     }
 
     #[test]
+    fn after_idle_only_a_prompt_among_the_arguments_is_the_launch_prompt() {
+        for (text, launch) in [("fix it", true), ("typed by hand", false)] {
+            let mut h = fake_holder(box_screen(""), false);
+            let e = &mut h.engine;
+            e.launch_prompt_due = true;
+            e.launch_args = vec!["--resume".into(), "s1".into(), "fix it".into()];
+            e.see_launch_prompt();
+            assert!(e.launch_prompt_due, "idle as it starts");
+            e.apply_user_prompt_submit(&json!({"prompt_id": "p1", "prompt": text}), false);
+            e.see_launch_prompt();
+            assert_eq!(e.launch_turn, launch, "{text}");
+            assert!(!e.launch_prompt_due);
+            e.conn.detach();
+        }
+    }
+
+    #[test]
+    fn a_hook_queued_before_its_subscription_was_dropped_is_not_held() {
+        let mut h = fake_holder(box_screen(""), false);
+        h.engine.quiet = false;
+        let (reply, claude) = std::os::unix::net::UnixStream::pair().unwrap();
+        h.engine.on_hook(crate::hook::HookMsg {
+            event: "Stop".into(),
+            input: json!({"hook_event_name": "Stop"}),
+            reply: Some(reply),
+        });
+        assert!(h.engine.pending_hooks.is_empty());
+        let mut answer = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(claude), &mut answer).unwrap();
+        assert_eq!(answer.trim(), r#"{"output":null}"#, "let go");
+        h.engine.conn.detach();
+    }
+
+    #[test]
     fn a_blocked_prompt_put_back_is_cleared_but_not_a_draft_typed_by_hand() {
         let block = |h: &mut FakeHolder| {
             let (reply, _claude) = std::os::unix::net::UnixStream::pair().unwrap();

@@ -71,8 +71,6 @@ const STOP_CATCH_UP: Duration = Duration::from_secs(2);
 /// `settled` is said only after the Session has been idle this long: right after Stop, Claude
 /// Code starts a turn of its own for what it queued (a background task's notification).
 const STOP_SETTLE: Duration = Duration::from_secs(1);
-/// As it starts, claude says idle for a moment before it takes the prompt among its arguments.
-const LAUNCH_IDLE: Duration = Duration::from_secs(3);
 /// A `prompt` that is a slash command and left the input box is a command without a record
 /// (a panel) when neither a record nor a turn shows up this long after.
 const COMMAND_QUIET: Duration = Duration::from_secs(2);
@@ -296,6 +294,10 @@ pub struct Engine {
     /// `new`: a prompt among claude's arguments may have gone in before the hook socket was bound
     /// (see [`Engine::see_launch_prompt`]).
     pub(super) launch_prompt_due: bool,
+    /// claude's arguments, that prompt among them.
+    pub(super) launch_args: Vec<String>,
+    /// claude was idle before any turn.
+    launch_idle: bool,
     /// The running turn is that prompt's: it goes through the limits only now.
     launch_turn: bool,
     /// claude is gone, or never came, before its Session had an id: `run` ends with
@@ -535,6 +537,8 @@ impl Engine {
             fatal_reported: false,
             made_pane: false,
             launch_prompt_due: false,
+            launch_args: Vec::new(),
+            launch_idle: false,
             launch_turn: false,
             launch_failed: false,
             launch_no_claude: false,

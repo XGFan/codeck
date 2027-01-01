@@ -1041,28 +1041,33 @@ impl Engine {
     }
 
     /// `new -- "prompt"`: claude takes the prompt as it starts, often before its hook finds ccrpc's
-    /// socket. Found working before it was idle for [`LAUNCH_IDLE`], it is on that prompt: its turn
-    /// opens here, so that the limits hold for it.
+    /// socket. Found working before it was ever idle, it is on that prompt: its turn opens here, so
+    /// that the limits hold for it. Idle first (claude says so for a moment as it starts), anyone may
+    /// have typed what comes next: it is that prompt when its hook has one of claude's arguments.
     pub(super) fn see_launch_prompt(&mut self) {
         if !self.launch_prompt_due || self.has_pending_blocking_hook("UserPromptSubmit") {
             return;
         }
-        if self.turns.active() {
-            self.launch_turn = true;
-        } else if matches!(
+        let working = matches!(
             self.state,
             State::Busy
                 | State::Waiting {
                     kind: WaitKind::Permission | WaitKind::Question,
                     ..
                 }
-        ) {
+        );
+        if self.turns.active() {
+            self.launch_turn = !self.launch_idle
+                || self
+                    .hook_prompts
+                    .back()
+                    .is_some_and(|(_, _, t)| self.launch_args.iter().any(|a| a.trim() == t.trim()));
+        } else if working && !self.launch_idle {
             self.launch_turn = true;
             let out = self.turns.launched();
             self.apply_turns(out);
-        } else if self.state != State::Idle
-            || self.idle_at.is_some_and(|t| t.elapsed() < LAUNCH_IDLE)
-        {
+        } else {
+            self.launch_idle |= self.state == State::Idle;
             return;
         }
         self.launch_prompt_due = false;
@@ -1163,10 +1168,14 @@ impl Engine {
             self.on_permission_request(m);
             return;
         }
-        // During initial quiet settle, never hold a blocking hook open.
-        if self.quiet
-            && let Some(r) = m.reply.take()
-        {
+        // Not held open during the initial quiet settle, nor when it came just before its
+        // subscription was dropped.
+        let held = !self.quiet
+            && self
+                .hook_subs
+                .read()
+                .is_ok_and(|g| g.is_blocking(&m.event, &m.input));
+        if !held && let Some(r) = m.reply.take() {
             let _ = hook::send_reply(r, None);
         }
         let blocking = m.reply.is_some();
