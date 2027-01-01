@@ -276,6 +276,11 @@ pub struct Engine {
     /// `new` made the Pane for a claude of its own (no `--fork`): one that never gets its
     /// Session ends with `start_failed`.
     pub(super) made_pane: bool,
+    /// `new`: a prompt among claude's arguments may have gone in before the hook socket was bound
+    /// (see [`Engine::see_launch_prompt`]).
+    pub(super) launch_prompt_due: bool,
+    /// The running turn is that prompt's: it goes through the limits only now.
+    launch_turn: bool,
     /// claude is gone, or never came, before its Session had an id: `run` ends with
     /// `start_failed`.
     launch_failed: bool,
@@ -487,6 +492,8 @@ impl Engine {
             fatal: None,
             fatal_reported: false,
             made_pane: false,
+            launch_prompt_due: false,
+            launch_turn: false,
             launch_failed: false,
             launch_no_claude: false,
             startup_trust: false,
@@ -1056,6 +1063,7 @@ impl Engine {
             self.answered_until = None;
         }
         self.update_state();
+        self.see_launch_prompt();
         let idle_since = self.idle_at.filter(|_| self.state == State::Idle);
         let out = self.turns.poll(Instant::now(), idle_since);
         self.apply_turns(out);
