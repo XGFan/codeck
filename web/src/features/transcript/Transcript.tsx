@@ -17,7 +17,15 @@ import { cn } from "@/lib/cn";
 import { useCurrentTranscript, useIndexStatus, useSession } from "@/queries";
 import { MAIN_SCOPE, parseWorkerPanelId, useUi, workerPanelId } from "@/state/ui";
 import { useOwnWorkers, useReadTaskEnds } from "@/features/haa";
-import { useFollowBottom, usePublishTurns, useRows, useScrollRequestConsumer } from "./listHooks";
+import {
+  BOTTOM_SCROLL_PADDING,
+  TOP_SCROLL_PADDING,
+  useFocusScrollGuard,
+  useFollowBottom,
+  usePublishTurns,
+  useRows,
+  useScrollRequestConsumer,
+} from "./listHooks";
 import { isContinuation, RowView } from "./nodes";
 import { scrollToNode, TranscriptContext, type TranscriptCtx } from "./nodes/scroll";
 import { turnAt } from "./util";
@@ -295,6 +303,9 @@ export function TranscriptList({
     pinned,
   });
 
+  const hasFloatingFoot = follow && !inPanel;
+  useFocusScrollGuard(hasFloatingFoot, scrollRef);
+
   return (
     <TranscriptContext.Provider value={ctx}>
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -307,6 +318,14 @@ export function TranscriptList({
           onKeyDown={onKeyDown}
           data-testid={testId}
           data-scope={inPanel && scope.kind === "main" ? undefined : scope.kind === "main" ? "main" : scope.agentId}
+          style={
+            hasFloatingFoot
+              ? {
+                  scrollPaddingTop: `${TOP_SCROLL_PADDING}px`,
+                  scrollPaddingBottom: `calc(var(--connect-h, 0px) + ${BOTTOM_SCROLL_PADDING}px)`,
+                }
+              : undefined
+          }
           className="no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 select-text"
         >
           <div className="relative mx-auto max-w-(--conv-w)" style={{ height: total + 40 }}>
@@ -344,7 +363,7 @@ export function TranscriptList({
               );
             })}
           </div>
-          {follow && !inPanel && (
+          {hasFloatingFoot && (
             // Room at the end for the floating input area (its height, kept in `--connect-h` by the panel), and the
             // open Session's connection line: neither belongs to a Worker conversation followed in the right panel.
             <div

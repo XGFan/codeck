@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { connectTo, disableAutoConnect, send, state, TOOLS } from "./connect-helpers";
+import { connectTo, disableAutoConnect, RICH, send, state, TOOLS } from "./connect-helpers";
 import { openApp, openStats } from "./helpers";
 
 interface FocusInfo {
@@ -169,4 +169,177 @@ test("审批卡片：键盘焦点落在「允许」上时有焦点框，拒绝�
 
   await card.getByText("拒绝，并告诉 Claude：").click();
   await expect(card.getByRole("textbox", { name: /^拒绝，并告诉 Claude：/ })).toBeFocused();
+});
+
+async function assertActiveTranscriptControlUnobscured(page: Page, context: string) {
+  const result = await page.evaluate(() => {
+    const transcript = document.querySelector<HTMLElement>('[data-testid="transcript"]');
+    const active = document.activeElement as HTMLElement | null;
+    if (!transcript || !active || !transcript.contains(active) || active === transcript) {
+      return { inTranscript: false as const };
+    }
+    const tr = transcript.getBoundingClientRect();
+    const ar = active.getBoundingClientRect();
+    const foot = document.querySelector<HTMLElement>("[data-connect-panel]");
+    const footTop = foot ? foot.getBoundingClientRect().top : tr.bottom;
+    const topFadeBottom = tr.top + 16;
+
+    const dx = Math.min(2, Math.max(0.5, ar.width / 4));
+    const dy = Math.min(2, Math.max(0.5, ar.height / 4));
+    const points = [
+      { name: "center", x: ar.left + ar.width / 2, y: ar.top + ar.height / 2 },
+      { name: "top-left", x: ar.left + dx, y: ar.top + dy },
+      { name: "top-right", x: ar.right - dx, y: ar.top + dy },
+      { name: "bottom-left", x: ar.left + dx, y: ar.bottom - dy },
+      { name: "bottom-right", x: ar.right - dx, y: ar.bottom - dy },
+    ];
+    const hits = points.map((p) => {
+      const hit = document.elementFromPoint(p.x, p.y);
+      const ok = !!hit && (hit === active || active.contains(hit) || hit.contains(active));
+      const inFoot = !!hit && !!foot && (hit === foot || foot.contains(hit));
+      return {
+        name: p.name,
+        ok,
+        inFoot,
+        hitTag: hit?.tagName ?? null,
+        hitTestId: hit?.getAttribute("data-testid") ?? null,
+      };
+    });
+
+    return {
+      inTranscript: true as const,
+      tag: active.tagName.toLowerCase(),
+      testId: active.getAttribute("data-testid"),
+      rect: { top: ar.top, bottom: ar.bottom, height: ar.height },
+      topFadeBottom,
+      footTop,
+      hits,
+    };
+  });
+  if (!result.inTranscript) return false;
+  const label = `${context} (${result.tag}[data-testid=${result.testId}])`;
+  expect(result.rect.top, `${label} should clear the 16px top gradient fade`).toBeGreaterThanOrEqual(
+    result.topFadeBottom - 0.5,
+  );
+  expect(result.rect.bottom, `${label} should clear the top edge of FloatingFoot`).toBeLessThanOrEqual(
+    result.footTop + 0.5,
+  );
+  for (const h of result.hits) {
+    expect(h.inFoot, `${label} ${h.name} hit FloatingFoot (${h.hitTag}[${h.hitTestId}])`).toBe(false);
+    expect(h.ok, `${label} ${h.name} hit ${h.hitTag}[${h.hitTestId}] instead of active control`).toBe(true);
+  }
+  return true;
+}
+
+for (const viewport of [
+  { width: 1280, height: 800, label: "1280x800" },
+  { width: 960, height: 640, label: "960x640" },
+]) {
+  test(`Connected 对话中 Tab 与 Shift+Tab 聚焦控件不被 FloatingFoot 或顶部渐变遮挡 (${viewport.label})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await disableAutoConnect(page);
+    await connectTo(page, RICH);
+    await expect(state(page)).toContainText("空闲");
+
+    const transcript = page.getByTestId("transcript");
+    await expect
+      .poll(() => transcript.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue("--connect-h"))))
+      .toBeGreaterThan(80);
+    const paddings = await transcript.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        scrollPaddingTop: parseFloat(cs.scrollPaddingTop),
+        scrollPaddingBottom: parseFloat(cs.scrollPaddingBottom),
+        connectH: parseFloat(cs.getPropertyValue("--connect-h")),
+      };
+    });
+    expect(paddings.scrollPaddingTop).toBe(20);
+    expect(paddings.connectH).toBeGreaterThan(80);
+    expect(Math.round(paddings.scrollPaddingBottom)).toBe(Math.round(paddings.connectH + 20));
+
+    // Focus the first interactive control inside the transcript, then Tab forward through controls.
+    await transcript.evaluate((el) => {
+      el.scrollTop = 0;
+      const first = el.querySelector<HTMLElement>("button:not([disabled]), a[href]");
+      first?.focus();
+    });
+    let forwardChecked = 0;
+    for (let i = 0; i < 40; i++) {
+      const inTranscript = await assertActiveTranscriptControlUnobscured(page, `forward[${i}]`);
+      if (inTranscript) forwardChecked++;
+      else if (forwardChecked > 0) break;
+      await page.keyboard.press("Tab");
+    }
+    expect(forwardChecked).toBeGreaterThanOrEqual(4);
+
+    // Now Shift+Tab backward from the composer back through the transcript controls.
+    await page.getByTestId("connect-input").focus();
+    let backwardChecked = 0;
+    for (let i = 0; i < 40; i++) {
+      await page.keyboard.press("Shift+Tab");
+      const inTranscript = await assertActiveTranscriptControlUnobscured(page, `backward[${i}]`);
+      if (inTranscript) backwardChecked++;
+      else if (backwardChecked > 0) break;
+    }
+    expect(backwardChecked).toBeGreaterThanOrEqual(4);
+  });
+}
+
+test("输入框增高更新 --connect-h 后 Tab 聚焦控件仍不被遮挡，鼠标点击不误跳且发送消息仍吸底", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await disableAutoConnect(page);
+  await connectTo(page, RICH);
+  await expect(state(page)).toContainText("空闲");
+
+  const transcript = page.getByTestId("transcript");
+  const input = page.getByTestId("connect-input");
+
+  await expect
+    .poll(() => transcript.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue("--connect-h"))))
+    .toBeGreaterThan(80);
+  const beforeH = await transcript.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue("--connect-h")));
+  await input.fill("line 1\nline 2\nline 3\nline 4\nline 5");
+  await expect
+    .poll(() => transcript.evaluate((el) => parseFloat(getComputedStyle(el).getPropertyValue("--connect-h"))))
+    .toBeGreaterThan(beforeH + 20);
+
+  const after = await transcript.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      connectH: parseFloat(cs.getPropertyValue("--connect-h")),
+      scrollPaddingBottom: parseFloat(cs.scrollPaddingBottom),
+    };
+  });
+  expect(Math.round(after.scrollPaddingBottom)).toBe(Math.round(after.connectH + 20));
+
+  // Shift+Tab from the taller composer back into the transcript: focused control must clear FloatingFoot.
+  await input.focus();
+  let foundInTranscript = false;
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press("Shift+Tab");
+    if (await assertActiveTranscriptControlUnobscured(page, `grown-foot[${i}]`)) {
+      foundInTranscript = true;
+      break;
+    }
+  }
+  expect(foundInTranscript).toBe(true);
+
+  // Mouse click on an already visible transcript control should not cause a viewport jump.
+  const visibleCopy = transcript.getByTestId("copy-button").last();
+  await visibleCopy.scrollIntoViewIfNeeded();
+  const scrollBeforeClick = await transcript.evaluate((el) => el.scrollTop);
+  await visibleCopy.click();
+  const scrollAfterClick = await transcript.evaluate((el) => el.scrollTop);
+  expect(Math.abs(scrollAfterClick - scrollBeforeClick)).toBeLessThanOrEqual(1);
+
+  // Sending a prompt still pins the transcript to the bottom.
+  await transcript.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await send(page, "hello from focus test");
+  await expect
+    .poll(() => transcript.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+    .toBeLessThanOrEqual(48);
 });
