@@ -67,7 +67,7 @@ export function Outline() {
             <span
               className={cn(
                 "block h-[2px] rounded-full transition-all",
-                on ? "w-2.5 bg-accent" : "w-2 bg-secondary/50 group-hover:w-2.5 group-hover:bg-text",
+                on ? "w-2.5 bg-accent" : "w-2 bg-tick-idle group-hover:w-2.5 group-hover:bg-text",
               )}
             />
             <span

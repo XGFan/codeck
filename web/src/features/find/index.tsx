@@ -102,7 +102,7 @@ export function FindBar() {
             useUi.getState().setFindOpen(false);
           }
         }}
-        className="h-7 min-w-0 max-w-80 flex-1 rounded-md border border-border bg-ground px-2.5 text-[13px] outline-none focus:border-accent"
+        className="h-7 min-w-0 max-w-80 flex-1 rounded-md border border-control-border bg-ground px-2.5 text-[13px] outline-none focus:border-accent"
       />
       <span data-testid="find-count" className="min-w-12 text-[12px] text-secondary tabular-nums">
         {!found || error ? "" : matches.length === 0 ? "无结果" : `${at + 1} / ${matches.length}`}

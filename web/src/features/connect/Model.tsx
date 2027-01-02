@@ -171,7 +171,7 @@ export function ModelPicker({ c }: { c: ConnState }) {
                 placeholder="模型名，如 claude-opus-4-6"
                 aria-label="模型名"
                 data-testid="other-model"
-                className="h-7 min-w-0 flex-1 rounded-md border border-border bg-ground px-2 text-[13px] outline-none focus:border-accent"
+                className="h-7 min-w-0 flex-1 rounded-md border border-control-border bg-ground px-2 text-[13px] outline-none focus:border-accent"
               />
               <button
                 type="submit"

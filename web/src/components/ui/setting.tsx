@@ -97,7 +97,7 @@ export function Switch({
       onClick={() => onChange(!on)}
       className={cn(
         "flex h-[20px] w-[34px] shrink-0 items-center rounded-full p-[2px] transition-colors focus-ring disabled:opacity-50",
-        on ? "bg-accent" : "bg-text/20",
+        on ? "bg-accent" : "bg-control-track",
       )}
     >
       <span
@@ -125,7 +125,11 @@ export function Segmented<T extends string>({
   testId: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex w-fit rounded-lg bg-text/6 p-[2px]">
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className="flex w-fit rounded-lg border border-control-border bg-text/6 p-[2px]"
+    >
       {options.map((o) => (
         <button
           key={o.value}
@@ -136,10 +140,10 @@ export function Segmented<T extends string>({
           data-testid={`${testId}-${o.value}`}
           onClick={() => onChange(o.value)}
           className={cn(
-            "h-[24px] rounded-md px-2.5 text-[12px] focus-ring",
+            "h-[24px] rounded-md border px-2.5 text-[12px] focus-ring",
             value === o.value
-              ? "bg-ground font-medium shadow-[0_0_0_var(--hairline)_var(--color-hairline),0_1px_2px_rgb(0_0_0/0.08)] dark:bg-text/15"
-              : "text-secondary hover:text-text",
+              ? "border-control-ring bg-ground font-medium shadow-[0_1px_2px_rgb(0_0_0/0.08)] dark:bg-text/15"
+              : "border-transparent text-secondary hover:text-text",
           )}
         >
           {o.label}

@@ -276,7 +276,7 @@ function OptionRow({
       data-card-answer
       className={cn(
         "group flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12px] focus-ring disabled:opacity-60",
-        primary ? "border-accent/50 bg-accent-soft" : "border-border hover:bg-selection/60",
+        primary ? "border-accent/50 bg-accent-soft" : "border-control-border hover:bg-selection/60",
       )}
     >
       <span
@@ -391,7 +391,7 @@ function PermissionCard({ r, c, focus }: { r: PermissionRequestEvent; c: ConnSta
           testid="deny"
         />
         <form
-          className="flex items-center gap-2 rounded-md border border-border px-2.5 py-1 text-[12px] focus-within:border-accent"
+          className="flex items-center gap-2 rounded-md border border-control-border px-2.5 py-1 text-[12px] focus-within:border-accent"
           onSubmit={(e) => {
             e.preventDefault();
             if (feedback.trim() && !busy) void answer("deny", feedback.trim());

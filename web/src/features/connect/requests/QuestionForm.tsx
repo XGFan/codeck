@@ -99,7 +99,7 @@ export function QuestionForm({ r, c, fit = false }: { r: QuestionEvent; c: ConnS
                       onBlur={() => setFocus(null)}
                       className={cn(
                         "flex items-start gap-2 rounded-md border px-2.5 py-1.5 text-left text-[12px] outline-none focus-visible:border-accent",
-                        on ? "border-accent/50 bg-accent-soft" : "border-border hover:bg-selection/60",
+                        on ? "border-accent/50 bg-accent-soft" : "border-control-border hover:bg-selection/60",
                       )}
                     >
                       <Mark on={on} multi={!!q.multiSelect} className="mt-0.5" />
@@ -117,7 +117,7 @@ export function QuestionForm({ r, c, fit = false }: { r: QuestionEvent; c: ConnS
                   data-on={otherOn(i) || undefined}
                   className={cn(
                     "flex items-center gap-2 rounded-md border px-2.5 py-1 text-[12px] focus-within:border-accent",
-                    otherOn(i) ? "border-accent/50 bg-accent-soft" : "border-border",
+                    otherOn(i) ? "border-accent/50 bg-accent-soft" : "border-control-border",
                   )}
                 >
                   {q.multiSelect ? (
@@ -204,7 +204,7 @@ function Mark({ on, multi, className }: { on: boolean; multi: boolean; className
         "flex size-3.5 shrink-0 items-center justify-center border",
         className,
         multi ? "rounded-[3px]" : "rounded-full",
-        on ? "border-accent bg-accent text-white" : "border-secondary/50 bg-ground",
+        on ? "border-accent bg-accent text-white" : "border-control-border bg-ground",
       )}
     >
       {on && (multi ? <Check size={10} strokeWidth={3} /> : <span className="size-1.5 rounded-full bg-white" />)}

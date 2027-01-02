@@ -22,7 +22,7 @@ function WeeklyResetRow() {
   const reset = useUi((s) => s.weeklyReset);
   const setReset = useUi((s) => s.setWeeklyReset);
   const { anchorMs } = useCycleRule();
-  const field = "h-7 rounded-md border border-border bg-ground px-2 text-[13px] text-text focus-ring";
+  const field = "h-7 rounded-md border border-control-border bg-ground px-2 text-[13px] text-text focus-ring";
   return (
     <Row
       label="统计周期"

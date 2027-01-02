@@ -8,6 +8,10 @@
   --color-sidebar: #f2f2f0;
   --color-list: #fafaf8;
   --color-border: #e2e2df;
+  --color-control-border: #7d7d82;
+  --color-control-track: #76767a;
+  --color-control-ring: #7d7d82;
+  --color-tick-idle: #76767a;
   --color-text: #1c1c1e;
   --color-secondary: #5f6064;
   --color-accent: #0a5fcc;
@@ -75,6 +79,10 @@
   --color-sidebar: #262628;
   --color-list: #232325;
   --color-border: #38383b;
+  --color-control-border: #7c7c82;
+  --color-control-track: #7c7c82;
+  --color-control-ring: #8c8c92;
+  --color-tick-idle: #7c7c82;
   --color-text: #ececee;
   --color-secondary: #a1a1a6;
   --color-accent: #4c8df6;
