@@ -424,6 +424,10 @@ pub struct Engine {
     /// Optional deadline / interrupt flag (`ccrpc run`) so blocking waits exit promptly.
     pub(super) stop_at: Option<Instant>,
     pub(super) stop_flag: Option<&'static std::sync::atomic::AtomicBool>,
+    /// Whether `enforce_budget` actually sent an abort for the currently active turn.
+    pub(super) limit_aborted_active: bool,
+    /// `prompt_id`s of finished turns for which `Engine::enforce_budget` sent an abort.
+    pub(super) limit_aborted_turns: VecDeque<Option<String>>,
 }
 
 /// How long after `ready` a `new` Pane may go without a claude process before `start_failed`.
@@ -643,7 +647,44 @@ impl Engine {
             commanded_at: None,
             stop_at: None,
             stop_flag: None,
+            limit_aborted_active: false,
+            limit_aborted_turns: VecDeque::new(),
         })
+    }
+
+    /// Whether `Engine::enforce_budget` actually sent an abort for the turn with `prompt_id`.
+    pub(super) fn take_limit_aborted(&mut self, prompt_id: Option<&str>) -> bool {
+        if let Some(pos) = self
+            .limit_aborted_turns
+            .iter()
+            .position(|p| p.as_deref() == prompt_id)
+        {
+            self.limit_aborted_turns.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether the prompt input box currently has non-empty text (a human's draft).
+    pub(super) fn has_input_draft(&self) -> bool {
+        self.state != State::Exited
+            && self
+                .screen()
+                .ok()
+                .and_then(|s| recognize::input_text(&s))
+                .is_some_and(|t| !t.is_empty())
+    }
+
+    /// Like [`Self::has_input_draft`], but resyncs the terminal snapshot first when still connected.
+    pub(super) fn has_input_draft_fresh(&self) -> bool {
+        if self.exited || self.state == State::Exited || self.conn.poll_closed() {
+            return false;
+        }
+        let screen = self.fresh_screen().ok().or_else(|| self.screen().ok());
+        screen
+            .and_then(|s| recognize::input_text(&s))
+            .is_some_and(|t| !t.is_empty())
     }
 
     /// Whether a caller-supplied deadline or interrupt flag (`ccrpc run`) has fired.
@@ -2088,7 +2129,7 @@ impl Engine {
     /// `settled` once nothing more runs by itself after a turn ended: idle for
     /// [`STOP_SETTLE`] (Claude Code starts a turn for what waits in its own queue right after
     /// Stop), no turn open, its queue empty, no command lately. Only between commands.
-    fn check_settled(&mut self) {
+    pub(super) fn check_settled(&mut self) {
         let quiet = |t: Option<Instant>| t.is_none_or(|t| t.elapsed() >= STOP_SETTLE);
         if !self.settle_armed
             || self.state != State::Idle

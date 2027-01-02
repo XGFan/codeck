@@ -571,6 +571,11 @@ impl RunOptions {
                 }
             }
         }
+        if let Some(first) = extra.first()
+            && !first.starts_with('-')
+        {
+            bail!("run：-- 后面只能放 claude 选项（不能放提示词 {first:?}），提示词请放在 -- 之前");
+        }
         launch.extra_claude_args = extra.to_vec();
         launch.validate_no_print_mode()?;
         let prompt = prompt.context("run：缺少提示词（用法：ccrpc run [选项] <提示词 | ->）")?;
@@ -1095,9 +1100,10 @@ mod tests {
             &["--fork-at", "u1", "hi"][..],
             &["--fork-restore", "both", "hi"][..],
             &["--fork-title", "t", "hi"][..],
-            // Never `-p` / `--print`
+            // Never `-p` / `--print` or positional prompt after `--`
             &["hi", "--", "-p"][..],
             &["hi", "--", "--print"][..],
+            &["hi", "--", "extra prompt"][..],
             // Missing or duplicate prompt
             &[][..],
             &["--hidden"][..],

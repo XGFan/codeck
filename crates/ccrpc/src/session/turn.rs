@@ -1029,6 +1029,7 @@ impl Engine {
             match o {
                 // Idle until now is not this turn's: count afresh.
                 TurnOut::Opened => {
+                    self.limit_aborted_active = false;
                     if self.idle_at.is_some() {
                         self.idle_at = Some(Instant::now());
                     }
@@ -1037,6 +1038,13 @@ impl Engine {
                 TurnOut::Stopped(bg) => self.note_running_tasks(&bg),
                 TurnOut::End(mut v, prompt) => {
                     self.launch_turn = false;
+                    if std::mem::take(&mut self.limit_aborted_active) {
+                        self.limit_aborted_turns
+                            .push_back(v["prompt_id"].as_str().map(str::to_string));
+                        if self.limit_aborted_turns.len() > 16 {
+                            self.limit_aborted_turns.pop_front();
+                        }
+                    }
                     // The transcript has the whole turn.
                     self.pending_texts.end_turn(v["prompt_id"].as_str());
                     let restored = self.restored(&v, prompt);

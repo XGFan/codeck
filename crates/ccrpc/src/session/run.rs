@@ -1,14 +1,12 @@
 //! `ccrpc run`: one-shot unattended (or shared-pane) runner built on top of [`Engine`] and ToH
 //! clay Panes (never `claude -p` / `--print`).
 
-use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 
 use crate::launch::{OutputFormat, RunOptions};
@@ -18,6 +16,7 @@ use crate::rpc::{Command, Decision, Input, Out};
 use crate::toh::{self, Pane};
 use crate::wake::Wake;
 
+use super::btw::is_btw;
 use super::drive::is_slash_command;
 use super::startup::{configure_engine, prepare_launch};
 use super::{Engine, IDLE_TICK, State, TICK, TRUST_ADD_DIR_LAYOUT, TRUST_LAYOUT};
@@ -25,6 +24,53 @@ use super::{Engine, IDLE_TICK, State, TICK, TRUST_ADD_DIR_LAYOUT, TRUST_LAYOUT};
 /// Grace period for `dialog` with `waiting_for == "startup"` before failing with `needs_input`
 /// (slow login shells can briefly show a startup screen before Claude writes its Process File).
 const STARTUP_DIALOG_GRACE: Duration = Duration::from_secs(5);
+
+/// Grace period when the Session is `idle` with a `session_id` but the prompt input box cannot be
+/// recognized on screen (e.g. TUI layout changed) before failing with `needs_input`.
+const INPUT_READY_GRACE: Duration = Duration::from_secs(5);
+
+const RUN_HELP: &str = "用法：ccrpc run [选项] [--prompt 提示词 | <提示词 | ->] [-- claude 选项…]
+
+一次性在 clay Pane 里运行交互式 Claude Code（绝不调用 claude -p），执行单条提示词并清理 Pane。
+
+run 专用选项：
+  --auto-approve                    自动批准工具权限请求（permission_request）；不会自动信任目录
+  --trust-dir                       自动通过启动时的目录信任确认框（trust_folder / trust_add_dir）
+  --timeout <秒>                    总超时时间（从创建 Pane 起算，含等待后台 Agent/Workflow）
+  --output-format <格式>            输出格式：text（默认）、json、stream-json
+  --keep-pane                       正常结束后保留 Pane（默认关闭）
+  --prompt <提示词>                 指定提示词（也可作为位置参数，传 - 从 stdin 读取）
+  -h, --help                        显示此帮助信息
+
+共享启动选项（与 ccrpc new 相同）：
+  --cwd DIR                         工作目录
+  --size COLSxROWS                  初始 PTY 尺寸
+  --hidden                          在隐藏窗口中启动 Pane
+  --log FILE                        写入调试日志
+  --model MODEL                     模型名
+  --fallback-model MODEL            备用模型名
+  --permission-mode MODE            权限模式（default/acceptEdits/plan/auto/bypassPermissions/dontAsk）
+  --effort LEVEL                    思考强度（low/medium/high/xhigh/max）
+  --system-prompt TEXT              替换系统提示词（或 --system-prompt-file FILE）
+  --append-system-prompt TEXT       追加系统提示词（或 --append-system-prompt-file FILE）
+  --allowed-tools LIST              允许的工具列表（逗号分隔，可重复）
+  --disallowed-tools LIST           禁止的工具列表（逗号分隔，可重复）
+  --tools LIST                      可用工具集
+  --add-dir DIR                     额外工作目录（可重复）
+  --mcp-config PATH|JSON            额外 MCP 配置（可重复），配合 --strict-mcp-config
+  --setting-sources LIST            配置来源列表
+  --agents JSON|@FILE               自定义子 Agent 定义
+  --max-turns N                     最大轮次上限
+  --max-budget-usd USD              最大费用上限（美元）
+  --output-schema JSON|@FILE        结构化输出 JSON Schema（别名 --json-schema）
+  -- <claude 选项…>                 透传给 claude 的额外选项（须以 - 开头，不支持 -p/--print）
+
+不支持的交互选项：--fork*、--subscribe-hooks、--mcp-bridge、--tool、--tool-file。
+行为说明：
+  - 拒绝 ! 命令与单行斜杠命令（含 /btw）；遇未批准的权限/信任框、提问或未知界面报 needs_input 并清理 Pane。
+  - 若本轮派出了后台 Agent 或 Workflow，会继续等到其回报并进入 settled，用量与花费按各轮累加；后台 shell 不等待。
+  - 若检测到人工接管或输入框里有未发送的草稿，会停止自动审批并保留 Pane。
+  - --output-format json 在清理完成后统一输出单个 JSON（含 ok、holder_id、session_id，失败时带 error: {code, message}）。";
 
 /// Set by the async-signal-safe `SIGINT` / `SIGTERM` handler during `ccrpc run`.
 static RUN_INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -48,27 +94,50 @@ fn install_signal_handlers() {
     }
 }
 
+/// Structured error carried through `ccrpc run` so `--output-format json` always emits a uniform
+/// `error: {code, message}` after pane cleanup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunError {
+    code: &'static str,
+    message: String,
+}
+
+impl RunError {
+    fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
 /// Validates and cleans a prompt for `ccrpc run` before creating any Pane.
 ///
-/// Uses [`Engine::clean_text`], [`Engine::no_bang`], and [`is_slash_command`] so `!` commands and
-/// slash commands (e.g. `/status`, `/btw`, `/exit`) that do not produce a `turn_end` are rejected
-/// cleanly instead of hanging.
-pub(super) fn validate_run_prompt(raw: &str) -> Result<String> {
-    let clean = Engine::clean_text(raw).map_err(|(_, msg)| anyhow!("bad_request: {msg}"))?;
-    Engine::no_bang(&clean).map_err(|(_, msg)| anyhow!("bad_request: {msg}"))?;
-    if is_slash_command(&clean) {
-        bail!("bad_request: ccrpc run 不支持斜杠命令（不会产生 turn_end）：{clean}");
+/// Trims surrounding whitespace before checking `!` commands, `/btw`, and single-line slash
+/// commands (e.g. `echo /status | ccrpc run -` or `"  /btw why"`) so inputs that do not produce
+/// a `turn_end` are rejected cleanly instead of hanging.
+fn validate_run_prompt(raw: &str) -> std::result::Result<String, RunError> {
+    let clean = Engine::clean_text(raw)
+        .map_err(|(_, msg)| RunError::new("bad_request", format!("bad_request: {msg}")))?;
+    let trimmed = clean.trim();
+    Engine::no_bang(trimmed)
+        .map_err(|(_, msg)| RunError::new("bad_request", format!("bad_request: {msg}")))?;
+    if is_btw(trimmed) || is_slash_command(trimmed) {
+        return Err(RunError::new(
+            "bad_request",
+            format!("bad_request: ccrpc run 不支持斜杠命令（不会产生 turn_end）：{trimmed}"),
+        ));
     }
     Ok(clean)
 }
 
 /// Resolves the raw prompt (reading stdin when `"-"`), then validates it.
-fn resolve_prompt(raw: &str) -> Result<String> {
+fn resolve_prompt(raw: &str) -> std::result::Result<String, RunError> {
     let text = if raw == "-" {
         let mut buf = String::new();
         std::io::stdin()
             .read_to_string(&mut buf)
-            .context("读取 stdin 提示词失败")?;
+            .map_err(|e| RunError::new("bad_request", format!("读取 stdin 提示词失败：{e}")))?;
         buf
     } else {
         raw.to_string()
@@ -76,35 +145,148 @@ fn resolve_prompt(raw: &str) -> Result<String> {
     validate_run_prompt(&text)
 }
 
-/// Captures [`Engine`] JSONL events into an in-process channel (and optionally tees them to stdout
-/// for `--output-format stream-json`).
-struct EventSink {
-    buf: Vec<u8>,
-    tx: Sender<Value>,
-    wake: Arc<Wake>,
-    stream_stdout: bool,
+/// Whether `ev["background_tasks"]` contains any running `agent` or `workflow` task.
+/// Background `shell` / `monitor` tasks are intentionally ignored.
+fn has_running_agent_or_workflow(ev: &Value) -> bool {
+    ev["background_tasks"].as_array().is_some_and(|tasks| {
+        tasks.iter().any(|t| {
+            matches!(t["kind"].as_str(), Some("agent" | "workflow"))
+                && t["status"].as_str().unwrap_or("running") == "running"
+        })
+    })
 }
 
-impl Write for EventSink {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.buf.extend_from_slice(data);
-        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=pos).collect();
-            if self.stream_stdout {
-                let mut out = std::io::stdout().lock();
-                let _ = out.write_all(&line);
-                let _ = out.flush();
-            }
-            if let Ok(v) = serde_json::from_slice::<Value>(&line) {
-                let _ = self.tx.send(v);
-                self.wake.bump();
-            }
-        }
-        Ok(data.len())
+/// Accumulates usage, API cost, and duration across the initial turn and any follow-up
+/// `task_notification` turns while keeping the latest turn's `last_text` and structured output.
+#[derive(Debug, Clone)]
+struct TurnAccumulator {
+    prompt_id: Value,
+    last_text: Value,
+    aborted: bool,
+    error: Value,
+    stop_reason: Option<Value>,
+    structured_output: Option<Value>,
+    structured_output_error: Option<Value>,
+    duration_ms: Option<u64>,
+    has_usage: bool,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    has_cost: bool,
+    api_cost: Option<f64>,
+}
+
+impl TurnAccumulator {
+    fn from_first(ev: &Value) -> Self {
+        let mut acc = Self {
+            prompt_id: ev["prompt_id"].clone(),
+            last_text: Value::Null,
+            aborted: false,
+            error: Value::Null,
+            stop_reason: None,
+            structured_output: None,
+            structured_output_error: None,
+            duration_ms: None,
+            has_usage: false,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
+            has_cost: false,
+            api_cost: Some(0.0),
+        };
+        acc.push_turn(ev);
+        acc
     }
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+    fn push_turn(&mut self, ev: &Value) {
+        self.last_text = ev["last_text"].clone();
+        self.aborted = ev["aborted"] == Value::Bool(true);
+        self.error = ev["error"].clone();
+        self.stop_reason = ev.get("stop_reason").filter(|v| !v.is_null()).cloned();
+        self.structured_output = ev
+            .get("structured_output")
+            .filter(|v| !v.is_null())
+            .cloned();
+        self.structured_output_error = ev
+            .get("structured_output_error")
+            .filter(|v| !v.is_null())
+            .cloned();
+        if let Some(ms) = ev["duration_ms"].as_u64() {
+            self.duration_ms = Some(self.duration_ms.unwrap_or(0).saturating_add(ms));
+        }
+        if let Some(u) = ev["usage"].as_object() {
+            self.has_usage = true;
+            self.input_tokens = self
+                .input_tokens
+                .saturating_add(u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0));
+            self.output_tokens = self
+                .output_tokens
+                .saturating_add(u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0));
+            self.cache_read_input_tokens = self.cache_read_input_tokens.saturating_add(
+                u.get("cache_read_input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
+            self.cache_creation_input_tokens = self.cache_creation_input_tokens.saturating_add(
+                u.get("cache_creation_input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
+        }
+        if let Some(cost_val) = ev.get("api_cost") {
+            self.has_cost = true;
+            match cost_val.as_f64() {
+                Some(c) => {
+                    if let Some(sum) = self.api_cost.as_mut() {
+                        *sum += c;
+                    }
+                }
+                None => {
+                    self.api_cost = None;
+                }
+            }
+        }
+    }
+
+    fn into_turn_end(self) -> Value {
+        let usage = if self.has_usage {
+            json!({
+                "input_tokens": self.input_tokens,
+                "output_tokens": self.output_tokens,
+                "cache_read_input_tokens": self.cache_read_input_tokens,
+                "cache_creation_input_tokens": self.cache_creation_input_tokens,
+            })
+        } else {
+            Value::Null
+        };
+        let api_cost = if self.has_cost {
+            self.api_cost
+                .map(|c| json!((c * 1e6).round() / 1e6))
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
+        let mut obj = json!({
+            "prompt_id": self.prompt_id,
+            "last_text": self.last_text,
+            "aborted": self.aborted,
+            "error": self.error,
+            "duration_ms": self.duration_ms,
+            "usage": usage,
+            "api_cost": api_cost,
+        });
+        if let Some(so) = self.structured_output {
+            obj["structured_output"] = so;
+        }
+        if let Some(se) = self.structured_output_error {
+            obj["structured_output_error"] = se;
+        }
+        if let Some(sr) = self.stop_reason {
+            obj["stop_reason"] = sr;
+        }
+        obj
     }
 }
 
@@ -119,6 +301,12 @@ enum RunEventAction {
     Fail { code: &'static str, message: String },
 }
 
+/// Pending approval collected while draining a batch of events.
+enum PendingApproval {
+    Permission(String),
+    Trust(String),
+}
+
 /// Pure state machine driving `ccrpc run` event decisions (unit-tested without PTY/IO).
 struct RunTracker {
     holder_id: String,
@@ -128,8 +316,9 @@ struct RunTracker {
     prompt_sent: bool,
     expected_prompt_id: Option<String>,
     human_takeover: bool,
-    open_requests: HashSet<String>,
-    answered_requests: HashSet<String>,
+    takeover_reason: Option<String>,
+    waiting_bg: bool,
+    accumulated: Option<TurnAccumulator>,
     startup_dialog_id: Option<String>,
     startup_dialog_since: Option<Instant>,
 }
@@ -144,8 +333,9 @@ impl RunTracker {
             prompt_sent: false,
             expected_prompt_id: None,
             human_takeover: false,
-            open_requests: HashSet::new(),
-            answered_requests: HashSet::new(),
+            takeover_reason: None,
+            waiting_bg: false,
+            accumulated: None,
             startup_dialog_id: None,
             startup_dialog_since: None,
         }
@@ -159,11 +349,14 @@ impl RunTracker {
     }
 
     fn trigger_takeover(&mut self, reason: impl Into<String>) -> RunEventAction {
+        let reason = reason.into();
         self.human_takeover = true;
+        if self.takeover_reason.is_none() {
+            self.takeover_reason = Some(reason.clone());
+        }
         RunEventAction::HumanTakeover(format!(
             "human_takeover: {}（Holder {}，已停止自动审批并保留 Pane）",
-            reason.into(),
-            self.holder_id
+            reason, self.holder_id
         ))
     }
 
@@ -182,7 +375,9 @@ impl RunTracker {
         }
     }
 
-    fn on_event(&mut self, ev: &Value, now: Instant) -> RunEventAction {
+    /// Processes one event. `limit_aborted` is true ONLY when `Engine::enforce_budget` actually
+    /// sent an abort for this `turn_end`'s turn.
+    fn on_event(&mut self, ev: &Value, now: Instant, limit_aborted: bool) -> RunEventAction {
         let Some(kind) = ev["type"].as_str() else {
             return RunEventAction::Continue;
         };
@@ -237,15 +432,11 @@ impl RunTracker {
                 RunEventAction::Continue
             }
             "permission_request" => {
-                let rid = ev["request_id"].as_str().unwrap_or("").to_string();
-                if !rid.is_empty() {
-                    self.open_requests.insert(rid.clone());
-                }
                 if self.human_takeover {
                     return RunEventAction::Continue;
                 }
+                let rid = ev["request_id"].as_str().unwrap_or("").to_string();
                 if self.auto_approve && !rid.is_empty() {
-                    self.answered_requests.insert(rid.clone());
                     RunEventAction::ApprovePermission(rid)
                 } else {
                     let tool = ev["tool_name"].as_str().unwrap_or("unknown");
@@ -258,17 +449,13 @@ impl RunTracker {
                 }
             }
             "choice" => {
-                let rid = ev["request_id"].as_str().unwrap_or("").to_string();
-                if !rid.is_empty() {
-                    self.open_requests.insert(rid.clone());
-                }
                 if self.human_takeover {
                     return RunEventAction::Continue;
                 }
+                let rid = ev["request_id"].as_str().unwrap_or("").to_string();
                 let layout = ev["layout"].as_str().unwrap_or("");
                 if layout == TRUST_LAYOUT || layout == TRUST_ADD_DIR_LAYOUT {
                     if self.trust_dir && !rid.is_empty() {
-                        self.answered_requests.insert(rid.clone());
                         RunEventAction::ApproveTrust(rid)
                     } else {
                         RunEventAction::Fail {
@@ -287,9 +474,6 @@ impl RunTracker {
                 }
             }
             "question" => {
-                if let Some(rid) = ev["request_id"].as_str().filter(|s| !s.is_empty()) {
-                    self.open_requests.insert(rid.to_string());
-                }
                 if self.human_takeover {
                     return RunEventAction::Continue;
                 }
@@ -299,13 +483,10 @@ impl RunTracker {
                 }
             }
             "dialog" => {
-                let rid = ev["request_id"].as_str().unwrap_or("").to_string();
-                if !rid.is_empty() {
-                    self.open_requests.insert(rid.clone());
-                }
                 if self.human_takeover {
                     return RunEventAction::Continue;
                 }
+                let rid = ev["request_id"].as_str().unwrap_or("").to_string();
                 let wf = ev["waiting_for"].as_str().unwrap_or("dialog");
                 if wf == "startup" && !self.prompt_sent {
                     self.startup_dialog_id = Some(rid);
@@ -319,9 +500,6 @@ impl RunTracker {
                 }
             }
             "unrecognized" => {
-                if let Some(rid) = ev["request_id"].as_str().filter(|s| !s.is_empty()) {
-                    self.open_requests.insert(rid.to_string());
-                }
                 if self.human_takeover {
                     return RunEventAction::Continue;
                 }
@@ -332,18 +510,11 @@ impl RunTracker {
                 }
             }
             "request_end" => {
-                let Some(rid) = ev["request_id"].as_str().filter(|s| !s.is_empty()) else {
-                    return RunEventAction::Continue;
-                };
-                let was_open = self.open_requests.remove(rid);
-                let we_answered = self.answered_requests.remove(rid);
-                let was_startup_dialog = self.startup_dialog_id.as_deref() == Some(rid);
-                if was_startup_dialog {
+                if let Some(rid) = ev["request_id"].as_str().filter(|s| !s.is_empty())
+                    && self.startup_dialog_id.as_deref() == Some(rid)
+                {
                     self.startup_dialog_id = None;
                     self.startup_dialog_since = None;
-                }
-                if was_open && !we_answered && !was_startup_dialog {
-                    return self.trigger_takeover("检测到人工在 Pane 里作答了挂起请求");
                 }
                 RunEventAction::Continue
             }
@@ -351,18 +522,49 @@ impl RunTracker {
                 let Some(exp) = self.expected_prompt_id.as_deref() else {
                     return RunEventAction::Continue;
                 };
-                if ev["prompt_id"].as_str() != Some(exp) {
+                let is_ours = ev["prompt_id"].as_str() == Some(exp);
+                let is_bg_followup = self.waiting_bg && ev["trigger"] == "task_notification";
+                if !is_ours && !is_bg_followup {
                     return RunEventAction::Continue;
                 }
-                // A turn aborted without a guardrail `stop_reason` or error was aborted by a human
-                // pressing Escape in the shared Pane (ccrpc run never calls `Abort` here).
-                if ev["aborted"] == Value::Bool(true)
-                    && ev["stop_reason"].is_null()
-                    && ev["error"].is_null()
-                {
+                // Only treat an aborted turn as a guardrail abort if Engine actually sent an abort
+                // for this turn; otherwise a human pressed Escape (even when `--max-turns 1` also
+                // stamps `stop_reason: "max_turns"`).
+                if ev["aborted"] == Value::Bool(true) && !limit_aborted && ev["error"].is_null() {
                     return self.trigger_takeover("检测到人工在 Pane 里中止了当前轮次");
                 }
-                RunEventAction::Completed(ev.clone())
+                match self.accumulated.as_mut() {
+                    Some(acc) => acc.push_turn(ev),
+                    None => self.accumulated = Some(TurnAccumulator::from_first(ev)),
+                }
+                // On error or guardrail abort, stop immediately instead of waiting for background tasks.
+                if !ev["error"].is_null() || ev["aborted"] == Value::Bool(true) {
+                    self.waiting_bg = false;
+                    return RunEventAction::Completed(
+                        self.accumulated.take().unwrap().into_turn_end(),
+                    );
+                }
+                if !self.waiting_bg {
+                    if has_running_agent_or_workflow(ev) {
+                        self.waiting_bg = true;
+                        return RunEventAction::Continue;
+                    }
+                    return RunEventAction::Completed(
+                        self.accumulated.take().unwrap().into_turn_end(),
+                    );
+                }
+                // While waiting for background Agent/Workflow tasks, keep waiting until `settled`
+                // arrives with none of those tasks still running.
+                RunEventAction::Continue
+            }
+            "settled" => {
+                if self.waiting_bg && !has_running_agent_or_workflow(ev) {
+                    self.waiting_bg = false;
+                    if let Some(acc) = self.accumulated.take() {
+                        return RunEventAction::Completed(acc.into_turn_end());
+                    }
+                }
+                RunEventAction::Continue
             }
             _ => RunEventAction::Continue,
         }
@@ -370,17 +572,22 @@ impl RunTracker {
 }
 
 /// Validates the `Command::Prompt` response payload returned by [`Engine`].
-fn extract_prompt_id(data: &Value) -> Result<String> {
+fn extract_prompt_id(data: &Value) -> std::result::Result<String, RunError> {
     let delivered = data["delivered_as"].as_str().unwrap_or("");
     if delivered != "prompt" {
-        bail!(
-            "bad_request: 提示词未作为普通轮次发出（delivered_as={delivered:?}），不会产生 turn_end"
-        );
+        return Err(RunError::new(
+            "bad_request",
+            format!(
+                "bad_request: 提示词未作为普通轮次发出（delivered_as={delivered:?}），不会产生 turn_end"
+            ),
+        ));
     }
-    let pid = data["prompt_id"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .context("bad_request: 提示词缺少 prompt_id，无法匹配 turn_end")?;
+    let Some(pid) = data["prompt_id"].as_str().filter(|s| !s.is_empty()) else {
+        return Err(RunError::new(
+            "bad_request",
+            "bad_request: 提示词缺少 prompt_id，无法匹配 turn_end",
+        ));
+    };
     Ok(pid.to_string())
 }
 
@@ -389,22 +596,25 @@ fn cleanup_error(holder_id: &str, reason: &str) -> anyhow::Error {
     anyhow!("cleanup_failed: 清理 Pane {holder_id} 失败：{reason}（请手动关闭 Holder {holder_id}）")
 }
 
-/// Combines the primary run result and the pane cleanup result: cleanup failure always forces a
+/// Combines the primary run error and the pane cleanup result: cleanup failure always forces a
 /// non-zero exit (and includes `holder_id`).
-fn finalize_run_and_cleanup(run_res: Result<()>, cleanup_res: Result<()>) -> Result<()> {
-    match (run_res, cleanup_res) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Ok(()), Err(c)) => Err(c),
-        (Err(r), Ok(())) => Err(r),
-        (Err(r), Err(c)) => Err(anyhow!("{r:#}；{c:#}")),
+fn merge_run_and_cleanup_error(
+    run_err: Option<RunError>,
+    cleanup_res: Result<()>,
+) -> Option<RunError> {
+    match (run_err, cleanup_res) {
+        (None, Ok(())) => None,
+        (None, Err(c)) => Some(RunError::new("cleanup_failed", format!("{c:#}"))),
+        (Some(r), Ok(())) => Some(r),
+        (Some(r), Err(c)) => Some(RunError::new(r.code, format!("{}；{c:#}", r.message))),
     }
 }
 
-/// Guards a newly created clay Pane from the moment `toh::new_pane` returns.
+/// Guards a newly created clay Pane from the moment `toh::new_pane_isolated` returns.
 ///
 /// Handles cleanup across `Engine::open_with_wake` errors, startup failures, `SIGINT`/`SIGTERM`,
-/// timeouts, non-idle `exit`, and normal completion. Disarmed when human takeover is detected or
-/// `--keep-pane` is set on normal completion.
+/// timeouts, non-idle `exit`, and normal completion. Disarmed when human takeover / draft is
+/// detected or `--keep-pane` is set on normal completion.
 struct PaneGuard {
     roots: Roots,
     pane: Pane,
@@ -426,29 +636,33 @@ impl PaneGuard {
         self.armed = false;
     }
 
-    fn pane_still_alive(&self) -> bool {
+    /// Checks whether the Pane is still alive. Returns `Err` if `toh ls` fails so we never mistake
+    /// a `toh ls` failure for "the pane is gone".
+    fn pane_still_alive(&self) -> Result<bool> {
         let shell_alive =
             self.pane.shell_pid > 1 && transcript::live::pid_exists(self.pane.shell_pid);
-        let listed = toh::list(&self.roots)
-            .map(|ps| ps.iter().any(|p| p.id == self.pane.id))
-            .unwrap_or(false);
-        shell_alive || listed
+        if shell_alive {
+            return Ok(true);
+        }
+        let panes = toh::list(&self.roots)
+            .with_context(|| format!("toh ls 失败，无法确认 Pane {} 是否已关闭", self.pane.id))?;
+        Ok(panes.iter().any(|p| p.id == self.pane.id))
     }
 
-    fn wait_gone(&self, timeout: Duration) -> bool {
+    fn wait_gone(&self, timeout: Duration) -> Result<bool> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            if !self.pane_still_alive() {
-                return true;
+            if matches!(self.pane_still_alive(), Ok(false)) {
+                return Ok(true);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        !self.pane_still_alive()
+        Ok(!self.pane_still_alive()?)
     }
 
     /// Cleans up the Pane (gracefully via `engine` when available, escalating to `SIGHUP`/`SIGKILL`
     /// if needed) and verifies it disappeared. Returns an error containing `holder_id` if cleanup
-    /// fails.
+    /// fails or cannot be confirmed.
     fn cleanup(&mut self, engine: Option<&mut Engine>) -> Result<()> {
         if !self.armed {
             if let Some(e) = engine {
@@ -489,7 +703,9 @@ impl PaneGuard {
                     }
                 }
             }
-            if !e.conn.poll_closed() {
+            // Only send shell `exit` once `claude` is confirmed exited; otherwise skip straight to
+            // SIGHUP so we never type `exit` into a still-running Claude confirmation/input box.
+            if e.exited && !e.conn.poll_closed() {
                 let _ = e.keys(&[b"exit".as_slice(), key::ENTER].concat());
                 let wait_end = Instant::now() + Duration::from_millis(1500);
                 while Instant::now() < wait_end && !e.conn.poll_closed() {
@@ -499,7 +715,7 @@ impl PaneGuard {
             e.conn.detach();
         }
 
-        if !self.pane_still_alive() {
+        if matches!(self.pane_still_alive(), Ok(false)) {
             return Ok(());
         }
 
@@ -508,7 +724,7 @@ impl PaneGuard {
             // SAFETY: signaling only the shell PID of the Pane created by this `ccrpc run`.
             unsafe { libc::kill(self.pane.shell_pid as i32, libc::SIGHUP) };
         }
-        if self.wait_gone(Duration::from_secs(2)) {
+        if matches!(self.wait_gone(Duration::from_secs(2)), Ok(true)) {
             return Ok(());
         }
 
@@ -523,11 +739,11 @@ impl PaneGuard {
             // SAFETY: signaling only the shell PID of the Pane created by this `ccrpc run`.
             unsafe { libc::kill(self.pane.shell_pid as i32, libc::SIGKILL) };
         }
-        if self.wait_gone(Duration::from_millis(1500)) {
-            return Ok(());
+        match self.wait_gone(Duration::from_millis(1500)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(cleanup_error(&self.pane.id, "Pane 仍在运行")),
+            Err(e) => Err(cleanup_error(&self.pane.id, &format!("{e:#}"))),
         }
-
-        Err(cleanup_error(&self.pane.id, "Pane 仍在运行"))
     }
 }
 
@@ -540,141 +756,318 @@ impl Drop for PaneGuard {
     }
 }
 
+fn wants_help(args: &[String]) -> bool {
+    for a in args {
+        if a == "--" {
+            break;
+        }
+        if a == "-h" || a == "--help" {
+            return true;
+        }
+    }
+    false
+}
+
 /// Entry point for `ccrpc run`.
 pub fn cmd_run(roots: &Roots, args: &[String]) -> Result<()> {
+    if wants_help(args) {
+        println!("{RUN_HELP}");
+        return Ok(());
+    }
     let opts = RunOptions::parse_run(args)?;
-    let prompt = resolve_prompt(&opts.prompt)?;
+    let output_format = opts.output_format;
+    let expect_structured = opts.launch.output_schema.is_some();
+
+    let prompt = match resolve_prompt(&opts.prompt) {
+        Ok(p) => p,
+        Err(e) => {
+            return finish_run(
+                output_format,
+                None,
+                None,
+                None,
+                false,
+                None,
+                expect_structured,
+                Some(e),
+            );
+        }
+    };
     install_signal_handlers();
 
-    let prep = prepare_launch(roots, &opts.launch)?;
-    let pane = toh::new_pane(roots, &prep.toh_args)?;
+    let prep = match prepare_launch(roots, &opts.launch) {
+        Ok(p) => p,
+        Err(e) => {
+            return finish_run(
+                output_format,
+                None,
+                None,
+                None,
+                false,
+                None,
+                expect_structured,
+                Some(RunError::new("internal", format!("{e:#}"))),
+            );
+        }
+    };
+    let pane = match toh::new_pane_isolated(roots, &prep.toh_args) {
+        Ok(p) => p,
+        Err(e) => {
+            return finish_run(
+                output_format,
+                None,
+                None,
+                None,
+                false,
+                None,
+                expect_structured,
+                Some(RunError::new("internal", format!("{e:#}"))),
+            );
+        }
+    };
     // Deadline starts at pane creation (not after startup), and PaneGuard owns cleanup from here.
     let deadline = opts.timeout.map(|d| Instant::now() + d);
     let mut guard = PaneGuard::new(roots.clone(), pane.clone());
 
     if run_interrupted() {
         let cleanup_res = guard.cleanup(None);
-        return finalize_run_and_cleanup(
-            Err(anyhow!("interrupted: 收到 SIGINT/SIGTERM，已中止")),
+        let final_err = merge_run_and_cleanup_error(
+            Some(RunError::new(
+                "interrupted",
+                "interrupted: 收到 SIGINT/SIGTERM，已中止",
+            )),
             cleanup_res,
+        );
+        return finish_run(
+            output_format,
+            Some(&pane.id),
+            None,
+            None,
+            false,
+            None,
+            expect_structured,
+            final_err,
         );
     }
     if deadline.is_some_and(|d| Instant::now() >= d) {
         let cleanup_res = guard.cleanup(None);
-        return finalize_run_and_cleanup(Err(anyhow!("timeout: 启动前已超时")), cleanup_res);
+        let final_err = merge_run_and_cleanup_error(
+            Some(RunError::new("timeout", "timeout: 启动前已超时")),
+            cleanup_res,
+        );
+        return finish_run(
+            output_format,
+            Some(&pane.id),
+            None,
+            None,
+            false,
+            None,
+            expect_structured,
+            final_err,
+        );
     }
 
     let wake = Wake::new();
     let (ev_tx, ev_rx) = mpsc::channel();
-    let sink = EventSink {
-        buf: Vec::new(),
-        tx: ev_tx,
-        wake: wake.clone(),
-        stream_stdout: opts.output_format == OutputFormat::StreamJson,
-    };
-    let out = Out::new(Box::new(sink));
+    let out = Out::channel(
+        ev_tx,
+        wake.clone(),
+        output_format == OutputFormat::StreamJson,
+    );
 
     let mut engine = match Engine::open_with_wake(roots.clone(), &pane, out, wake) {
         Ok(e) => e,
         Err(open_err) => {
             let cleanup_res = guard.cleanup(None);
-            return finalize_run_and_cleanup(Err(open_err), cleanup_res);
+            let final_err = merge_run_and_cleanup_error(
+                Some(RunError::new("internal", format!("{open_err:#}"))),
+                cleanup_res,
+            );
+            return finish_run(
+                output_format,
+                Some(&pane.id),
+                None,
+                None,
+                false,
+                None,
+                expect_structured,
+                final_err,
+            );
         }
     };
 
-    let expect_structured = opts.launch.output_schema.is_some();
     configure_engine(&mut engine, opts.launch, prep, false);
     engine.stop_at = deadline;
     engine.stop_flag = Some(&RUN_INTERRUPTED);
 
     let mut tracker = RunTracker::new(pane.id.clone(), opts.auto_approve, opts.trust_dir);
-    let run_res = drive_run(
-        &mut engine,
-        &ev_rx,
-        &mut tracker,
-        &prompt,
-        deadline,
-        opts.output_format,
-        expect_structured,
-    );
+    let (turn_end, run_err) = match drive_run(&mut engine, &ev_rx, &mut tracker, &prompt, deadline)
+    {
+        Ok(te) => {
+            let err = turn_end_failure(&te, expect_structured);
+            (Some(te), err)
+        }
+        Err(e) => (None, Some(e)),
+    };
 
-    if tracker.human_takeover || (opts.keep_pane && run_res.is_ok()) {
+    // Inspect the input box before deciding to close the Pane so a human's half-typed draft is
+    // never lost. If the turn already completed normally, still output its result and exit 0.
+    let mut pane_kept = false;
+    let mut pane_kept_reason: Option<String> = None;
+    if tracker.human_takeover {
         guard.disarm();
+        pane_kept = true;
+        pane_kept_reason = tracker
+            .takeover_reason
+            .clone()
+            .or_else(|| Some("检测到人工接管".into()));
+    } else if engine.has_input_draft_fresh() {
+        guard.disarm();
+        pane_kept = true;
+        pane_kept_reason = Some("输入框里有未发送的草稿".into());
+    } else if opts.keep_pane && run_err.is_none() {
+        guard.disarm();
+        pane_kept = true;
+        pane_kept_reason = Some("--keep-pane".into());
     }
+
     let cleanup_res = guard.cleanup(Some(&mut engine));
-    finalize_run_and_cleanup(run_res, cleanup_res)
+    let final_err = merge_run_and_cleanup_error(run_err, cleanup_res);
+
+    finish_run(
+        output_format,
+        Some(&pane.id),
+        tracker.session_id.as_deref(),
+        turn_end.as_ref(),
+        pane_kept,
+        pane_kept_reason.as_deref(),
+        expect_structured,
+        final_err,
+    )
 }
 
-fn check_stop(deadline: Option<Instant>, timeout_secs: Option<f64>) -> Result<()> {
+fn check_stop(deadline: Option<Instant>) -> std::result::Result<(), RunError> {
     if run_interrupted() {
-        bail!("interrupted: 收到 SIGINT/SIGTERM，已中止");
+        return Err(RunError::new(
+            "interrupted",
+            "interrupted: 收到 SIGINT/SIGTERM，已中止",
+        ));
     }
     if deadline.is_some_and(|d| Instant::now() >= d) {
-        match timeout_secs {
-            Some(s) => bail!("timeout: 运行超过 {s} 秒"),
-            None => bail!("timeout: 运行超时"),
-        }
+        return Err(RunError::new("timeout", "timeout: 运行超时"));
     }
     Ok(())
 }
 
-/// Processes all currently queued events from `ev_rx`, executing auto-approvals when permitted.
-/// Returns `Ok(Some(turn_end))` once the matching `turn_end` completes.
+/// Drains ALL currently queued events from `ev_rx` through `tracker` before deciding whether to
+/// auto-approve or finish, so a human takeover event in the same batch (e.g. right after
+/// `turn_end` or `permission_request`) is never missed.
 fn drain_events(
     engine: &mut Engine,
     ev_rx: &Receiver<Value>,
     tracker: &mut RunTracker,
-) -> Result<Option<Value>> {
+) -> std::result::Result<Option<Value>, RunError> {
     let now = Instant::now();
+    let mut approvals = Vec::new();
+    let mut completed: Option<Value> = None;
+    let mut takeover: Option<RunError> = None;
+    let mut fail: Option<RunError> = None;
+
     while let Ok(ev) = ev_rx.try_recv() {
-        match tracker.on_event(&ev, now) {
+        let limit_aborted = if ev["type"] == "turn_end" {
+            engine.take_limit_aborted(ev["prompt_id"].as_str())
+        } else {
+            false
+        };
+        match tracker.on_event(&ev, now, limit_aborted) {
             RunEventAction::Continue => {}
-            RunEventAction::ApprovePermission(request_id) => {
+            RunEventAction::ApprovePermission(rid) => {
+                approvals.push(PendingApproval::Permission(rid));
+            }
+            RunEventAction::ApproveTrust(rid) => {
+                approvals.push(PendingApproval::Trust(rid));
+            }
+            RunEventAction::Completed(turn_end) => {
+                completed = Some(turn_end);
+            }
+            RunEventAction::HumanTakeover(msg) => {
+                if takeover.is_none() {
+                    takeover = Some(RunError::new("human_takeover", msg));
+                }
+            }
+            RunEventAction::Fail { code, message } => {
+                if fail.is_none() {
+                    fail = Some(RunError::new(code, message));
+                }
+            }
+        }
+    }
+
+    // If our turn already finished in this batch, return it (if a human also started typing or
+    // took over right after `turn_end`, `tracker.human_takeover` is already set so `cmd_run` will
+    // keep the Pane open while still outputting this turn's result).
+    if let Some(turn_end) = completed {
+        return Ok(Some(turn_end));
+    }
+    if let Some(err) = takeover {
+        return Err(err);
+    }
+    if let Some(err) = fail {
+        return Err(err);
+    }
+
+    for approval in approvals {
+        // Check the input box before every auto-approval: if a human is typing a draft, stop
+        // approving immediately and preserve the Pane.
+        if engine.has_input_draft() {
+            if let RunEventAction::HumanTakeover(msg) =
+                tracker.trigger_takeover("输入框里有未发送的草稿")
+            {
+                return Err(RunError::new("human_takeover", msg));
+            }
+            unreachable!();
+        }
+        match approval {
+            PendingApproval::Permission(request_id) => {
                 let res = engine.execute(&Command::AnswerPermission {
-                    request_id: request_id.clone(),
+                    request_id,
                     decision: Decision::Allow,
                     message: None,
                     interrupt: None,
                     updated_input: None,
                     updated_permissions: None,
                 });
-                if let Err((code, msg)) = res {
-                    // If the request disappeared right as we answered, a human likely answered it.
-                    if code == "unknown_request" || code == "not_waiting" {
-                        if let RunEventAction::HumanTakeover(m) =
-                            tracker.trigger_takeover("审批请求在自动批准前已被人工处理")
-                        {
-                            bail!(m);
-                        }
-                    } else {
-                        bail!("answer_permission 失败 ({code}): {msg}");
-                    }
+                if let Err((code, msg)) = res
+                    && code != "unknown_request"
+                    && code != "not_waiting"
+                {
+                    return Err(RunError::new(
+                        "internal",
+                        format!("answer_permission 失败 ({code}): {msg}"),
+                    ));
                 }
             }
-            RunEventAction::ApproveTrust(request_id) => {
+            PendingApproval::Trust(request_id) => {
                 let res = engine.execute(&Command::AnswerChoice {
                     request_id,
                     option_id: "1".into(),
                 });
-                if let Err((code, msg)) = res {
-                    if code == "unknown_request" || code == "not_waiting" {
-                        if let RunEventAction::HumanTakeover(m) =
-                            tracker.trigger_takeover("目录信任框在自动确认前已被人工处理")
-                        {
-                            bail!(m);
-                        }
-                    } else {
-                        bail!("answer_choice 失败 ({code}): {msg}");
-                    }
+                if let Err((code, msg)) = res
+                    && code != "unknown_request"
+                    && code != "not_waiting"
+                {
+                    return Err(RunError::new(
+                        "internal",
+                        format!("answer_choice 失败 ({code}): {msg}"),
+                    ));
                 }
             }
-            RunEventAction::Completed(turn_end) => return Ok(Some(turn_end)),
-            RunEventAction::HumanTakeover(msg) => bail!(msg),
-            RunEventAction::Fail { message, .. } => bail!(message),
         }
     }
-    if let Some(RunEventAction::Fail { message, .. }) = tracker.check_startup_dialog_timeout(now) {
-        bail!(message);
+
+    if let Some(RunEventAction::Fail { code, message }) = tracker.check_startup_dialog_timeout(now)
+    {
+        return Err(RunError::new(code, message));
     }
     Ok(None)
 }
@@ -685,37 +1078,48 @@ fn drive_run(
     tracker: &mut RunTracker,
     prompt: &str,
     deadline: Option<Instant>,
-    output_format: OutputFormat,
-    expect_structured: bool,
-) -> Result<()> {
+) -> std::result::Result<Value, RunError> {
     engine.settle();
     if let Some(f) = engine.fatal.take() {
-        bail!(f);
+        return Err(RunError::new("internal", f));
     }
     engine.ready();
     if engine.exited {
-        bail!("exited: Session 启动后立即退出");
+        return Err(RunError::new("exited", "exited: Session 启动后立即退出"));
     }
 
     // Phase 1: wait for Claude Code to become idle with its input box ready (handling startup
     // trust dialogs if `--trust-dir` was explicitly enabled).
+    let mut idle_without_input_since: Option<Instant> = None;
     loop {
-        check_stop(deadline, None)?;
+        check_stop(deadline)?;
         if let Some(f) = engine.fatal.take() {
-            bail!(f);
+            return Err(RunError::new("internal", f));
         }
         if engine.launch_failed {
-            return Err(engine.fail_launch());
+            let err = engine.fail_launch();
+            return Err(RunError::new("start_failed", format!("{err:#}")));
         }
         let seen = engine.wake.seen();
         engine.tick();
         engine.enforce_budget();
         let _ = drain_events(engine, ev_rx, tracker)?;
-        if engine.state == State::Idle && engine.session_id.is_some() && engine.input_ready() {
-            break;
+        if engine.state == State::Idle && engine.session_id.is_some() {
+            if engine.input_ready() {
+                break;
+            }
+            let since = idle_without_input_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= INPUT_READY_GRACE {
+                return Err(RunError::new(
+                    "needs_input",
+                    "needs_input: Session 已空闲但无法识别输入框",
+                ));
+            }
+        } else {
+            idle_without_input_since = None;
         }
         if engine.exited {
-            bail!("exited: Session 在就绪前已退出");
+            return Err(RunError::new("exited", "exited: Session 在就绪前已退出"));
         }
         let wait = deadline
             .map(|d| d.saturating_duration_since(Instant::now()).min(TICK))
@@ -724,7 +1128,7 @@ fn drive_run(
     }
 
     // Phase 2: send the prompt with `keep_draft: true` so we never clobber a human's draft.
-    check_stop(deadline, None)?;
+    check_stop(deadline)?;
     let prompt_data = match engine.execute(&Command::Prompt {
         input: Input::text(prompt),
         if_busy: None,
@@ -735,74 +1139,90 @@ fn drive_run(
             if let RunEventAction::HumanTakeover(msg) =
                 tracker.trigger_takeover("输入框里已有人工输入的内容")
             {
-                bail!(msg);
+                return Err(RunError::new("human_takeover", msg));
             }
             unreachable!();
         }
         Err((code, msg)) => {
-            check_stop(deadline, None)?;
-            bail!("{code}: {msg}");
+            check_stop(deadline)?;
+            return Err(RunError::new("bad_request", format!("{code}: {msg}")));
         }
     };
     let prompt_id = extract_prompt_id(&prompt_data)?;
-    tracker.mark_prompt_sent(prompt_id.clone());
+    tracker.mark_prompt_sent(prompt_id);
 
-    // Phase 3: wait for the matching `turn_end` (by `prompt_id`), draining any events that already
-    // arrived while `Command::Prompt` was confirming.
-    let turn_end = loop {
-        check_stop(deadline, None)?;
+    // Phase 3: wait for the matching `turn_end` (and any running background Agent/Workflow tasks
+    // until `settled`), draining all queued events before each decision.
+    loop {
+        check_stop(deadline)?;
         if let Some(f) = engine.fatal.take() {
-            bail!(f);
+            return Err(RunError::new("internal", f));
         }
         if let Some(done) = drain_events(engine, ev_rx, tracker)? {
-            break done;
+            return Ok(done);
         }
         let seen = engine.wake.seen();
         engine.tick();
         engine.enforce_budget();
+        engine.check_settled();
         if let Some(done) = drain_events(engine, ev_rx, tracker)? {
-            break done;
+            return Ok(done);
         }
         if engine.exited {
-            bail!("exited: Session 在收到 turn_end 前已退出");
+            return Err(RunError::new(
+                "exited",
+                "exited: Session 在收到 turn_end 前已退出",
+            ));
         }
         let wait = deadline
             .map(|d| d.saturating_duration_since(Instant::now()).min(IDLE_TICK))
             .unwrap_or(IDLE_TICK);
         engine.wake.wait(seen, wait);
-    };
-
-    emit_final_output(
-        output_format,
-        &tracker.holder_id,
-        tracker.session_id.as_deref(),
-        &turn_end,
-        expect_structured,
-    )
+    }
 }
 
-/// Formats and writes the final output for `text` and `json` modes (`stream-json` already wrote
-/// every protocol event live) and returns `Err` when the turn itself failed.
-fn emit_final_output(
+/// Emits final output AFTER pane cleanup has completed, then returns `Err` when `final_err` is
+/// `Some` so the process exits non-zero.
+#[allow(clippy::too_many_arguments)]
+fn finish_run(
     format: OutputFormat,
-    holder_id: &str,
+    holder_id: Option<&str>,
     session_id: Option<&str>,
-    turn_end: &Value,
+    turn_end: Option<&Value>,
+    pane_kept: bool,
+    pane_kept_reason: Option<&str>,
     expect_structured: bool,
+    final_err: Option<RunError>,
 ) -> Result<()> {
-    let summary = build_json_summary(holder_id, session_id, turn_end, expect_structured);
-    let turn_err = turn_end_failure(turn_end, expect_structured);
+    if pane_kept
+        && final_err.is_none()
+        && pane_kept_reason != Some("--keep-pane")
+        && let Some(hid) = holder_id
+    {
+        let reason = pane_kept_reason.unwrap_or("检测到人工操作");
+        eprintln!("ccrpc: {reason}，已保留 Pane {hid}");
+    }
 
     match format {
         OutputFormat::StreamJson => {}
         OutputFormat::Json => {
+            let summary = build_json_output(
+                holder_id,
+                session_id,
+                turn_end,
+                pane_kept,
+                pane_kept_reason,
+                final_err.as_ref(),
+            );
             let mut out = std::io::stdout().lock();
             writeln!(out, "{summary}")?;
             out.flush()?;
         }
         OutputFormat::Text => {
-            if turn_err.is_none() {
-                let text = format_text_output(turn_end, expect_structured);
+            if final_err.is_none()
+                && let Some(te) = turn_end
+            {
+                let text = format_text_output(te, expect_structured);
                 if !text.is_empty() {
                     let mut out = std::io::stdout().lock();
                     writeln!(out, "{text}")?;
@@ -812,8 +1232,8 @@ fn emit_final_output(
         }
     }
 
-    match turn_err {
-        Some(msg) => bail!(msg),
+    match final_err {
+        Some(e) => Err(anyhow!(e.message)),
         None => Ok(()),
     }
 }
@@ -825,48 +1245,85 @@ fn format_text_output(turn_end: &Value, expect_structured: bool) -> String {
     turn_end["last_text"].as_str().unwrap_or("").to_string()
 }
 
-fn turn_end_failure(turn_end: &Value, expect_structured: bool) -> Option<String> {
+/// Evaluates whether a finished `turn_end` should be reported as a failure.
+///
+/// - Any `error` -> failure.
+/// - `aborted == true` -> failure (e.g. `error_max_budget_usd`); normal completion with
+///   `stop_reason == "max_turns"` and `aborted == false` is NOT a failure.
+/// - `structured_output_error` or missing `structured_output` when `expect_structured` -> failure.
+fn turn_end_failure(turn_end: &Value, expect_structured: bool) -> Option<RunError> {
     if !turn_end["error"].is_null() {
-        return Some(format!("turn_error: {}", turn_end["error"]));
+        return Some(RunError::new(
+            "turn_error",
+            format!("turn_error: {}", turn_end["error"]),
+        ));
+    }
+    if turn_end["aborted"] == Value::Bool(true) {
+        let (code, detail) = match turn_end["stop_reason"].as_str() {
+            Some("max_budget_usd") => ("error_max_budget_usd", "达到费用上限，轮次被中止"),
+            Some("budget_unknown_pricing") => (
+                "error_budget_unknown_pricing",
+                "模型定价未知无法核算费用上限，轮次被中止",
+            ),
+            Some("max_turns") => ("error_max_turns", "达到轮次上限，轮次被中止"),
+            Some(other) => ("aborted", other),
+            None => ("aborted", "轮次被中止"),
+        };
+        return Some(RunError::new(code, format!("{code}: {detail}")));
     }
     if let Some(err) = turn_end["structured_output_error"].as_str() {
-        return Some(format!("structured_output_error: {err}"));
+        return Some(RunError::new(
+            "structured_output_error",
+            format!("structured_output_error: {err}"),
+        ));
     }
     if expect_structured && turn_end.get("structured_output").is_none() {
-        return Some("structured_output_error: 缺少结构化输出".into());
+        return Some(RunError::new(
+            "structured_output_error",
+            "structured_output_error: 缺少结构化输出",
+        ));
     }
     None
 }
 
 /// Builds the `--output-format json` summary object (intentionally omits any `"type"` field so
 /// protocol schema checks stay strictly scoped to JSONL RPC events).
-fn build_json_summary(
-    holder_id: &str,
+fn build_json_output(
+    holder_id: Option<&str>,
     session_id: Option<&str>,
-    turn_end: &Value,
-    expect_structured: bool,
+    turn_end: Option<&Value>,
+    pane_kept: bool,
+    pane_kept_reason: Option<&str>,
+    error: Option<&RunError>,
 ) -> Value {
-    let ok = turn_end_failure(turn_end, expect_structured).is_none();
     let mut obj = json!({
-        "ok": ok,
+        "ok": error.is_none(),
         "holder_id": holder_id,
         "session_id": session_id,
-        "prompt_id": turn_end["prompt_id"],
-        "text": turn_end["last_text"],
-        "aborted": turn_end["aborted"],
-        "error": turn_end["error"],
-        "duration_ms": turn_end["duration_ms"],
-        "usage": turn_end["usage"],
-        "api_cost": turn_end["api_cost"],
+        "error": error.map(|e| json!({"code": e.code, "message": e.message})),
     });
-    if let Some(so) = turn_end.get("structured_output") {
-        obj["structured_output"] = so.clone();
+    if let Some(te) = turn_end {
+        obj["prompt_id"] = te["prompt_id"].clone();
+        obj["text"] = te["last_text"].clone();
+        obj["aborted"] = te["aborted"].clone();
+        obj["duration_ms"] = te["duration_ms"].clone();
+        obj["usage"] = te["usage"].clone();
+        obj["api_cost"] = te["api_cost"].clone();
+        if let Some(so) = te.get("structured_output") {
+            obj["structured_output"] = so.clone();
+        }
+        if let Some(se) = te.get("structured_output_error") {
+            obj["structured_output_error"] = se.clone();
+        }
+        if let Some(sr) = te.get("stop_reason") {
+            obj["stop_reason"] = sr.clone();
+        }
     }
-    if let Some(se) = turn_end.get("structured_output_error") {
-        obj["structured_output_error"] = se.clone();
-    }
-    if let Some(sr) = turn_end.get("stop_reason") {
-        obj["stop_reason"] = sr.clone();
+    if pane_kept {
+        obj["pane_kept"] = json!(true);
+        if let Some(reason) = pane_kept_reason {
+            obj["pane_kept_reason"] = json!(reason);
+        }
     }
     obj
 }
@@ -876,21 +1333,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn validates_prompt_rejecting_bang_slash_and_empty() {
+    fn validates_prompt_rejecting_bang_slash_whitespace_and_empty() {
         assert_eq!(validate_run_prompt("hello world").unwrap(), "hello world");
         assert_eq!(
             validate_run_prompt("line 1\n/status on second line").unwrap(),
             "line 1\n/status on second line"
         );
-        // `!` prompts rejected via Engine::no_bang
-        let bang = validate_run_prompt("!echo hi").unwrap_err();
-        assert!(format!("{bang:#}").contains("bad_request"), "{bang:#}");
-        // Slash commands rejected cleanly
-        for slash in ["/status", "/cost", "/btw why?", "/clear", "/exit"] {
+        // `!` prompts rejected via Engine::no_bang (including with leading/trailing whitespace)
+        for bang in ["!echo hi", "  !echo hi\n"] {
+            let err = validate_run_prompt(bang).unwrap_err();
+            assert_eq!(err.code, "bad_request", "{bang:?}: {err:?}");
+        }
+        // Slash commands and /btw rejected cleanly even with trailing newline or leading spaces
+        for slash in [
+            "/status",
+            "/status\n",
+            "  /status  \n",
+            "/cost",
+            "/btw why?",
+            "  /btw why",
+            "/btw\nsecond line",
+            "/clear",
+            "/exit\n",
+        ] {
             let err = validate_run_prompt(slash).unwrap_err();
-            assert!(
-                format!("{err:#}").contains("bad_request"),
-                "expected {slash} to fail: {err:#}"
+            assert_eq!(
+                err.code, "bad_request",
+                "expected {slash:?} to fail with bad_request: {err:?}"
             );
         }
         // Empty / control-only prompt rejected
@@ -923,7 +1392,8 @@ mod tests {
         assert_eq!(
             t.on_event(
                 &json!({"type": "permission_request", "request_id": "toolu_1", "tool_name": "Bash"}),
-                now
+                now,
+                false,
             ),
             RunEventAction::ApprovePermission("toolu_1".into())
         );
@@ -931,6 +1401,7 @@ mod tests {
         let trust = t.on_event(
             &json!({"type": "choice", "request_id": "choice:1", "layout": "trust_folder", "title": "Trust"}),
             now,
+            false,
         );
         assert!(
             matches!(
@@ -946,6 +1417,7 @@ mod tests {
         let add_dir = t.on_event(
             &json!({"type": "choice", "request_id": "choice:2", "layout": "trust_add_dir", "title": "Add dir"}),
             now,
+            false,
         );
         assert!(
             matches!(
@@ -964,6 +1436,7 @@ mod tests {
             t2.on_event(
                 &json!({"type": "choice", "request_id": "choice:1", "layout": "trust_folder", "title": "Trust"}),
                 now,
+                false,
             ),
             RunEventAction::ApproveTrust("choice:1".into())
         );
@@ -971,6 +1444,7 @@ mod tests {
             t2.on_event(
                 &json!({"type": "choice", "request_id": "choice:2", "layout": "trust_add_dir", "title": "Add dir"}),
                 now,
+                false,
             ),
             RunEventAction::ApproveTrust("choice:2".into())
         );
@@ -978,6 +1452,7 @@ mod tests {
         let perm = t2.on_event(
             &json!({"type": "permission_request", "request_id": "toolu_2", "tool_name": "Edit"}),
             now,
+            false,
         );
         assert!(
             matches!(
@@ -1002,7 +1477,7 @@ mod tests {
         ];
         for ev in events {
             let mut t = RunTracker::new("h1".into(), true, true);
-            let act = t.on_event(&ev, now);
+            let act = t.on_event(&ev, now, false);
             assert!(
                 matches!(
                     act,
@@ -1020,7 +1495,8 @@ mod tests {
         assert_eq!(
             t.on_event(
                 &json!({"type": "dialog", "request_id": "dialog:1", "waiting_for": "startup"}),
-                now
+                now,
+                false,
             ),
             RunEventAction::Continue
         );
@@ -1038,34 +1514,152 @@ mod tests {
     }
 
     #[test]
-    fn matches_turn_end_strictly_by_prompt_id() {
+    fn startup_dialog_cleared_by_started_and_request_end_is_not_human_takeover() {
+        let now = Instant::now();
+        let mut t = RunTracker::new("h-slow".into(), true, false);
+        assert_eq!(
+            t.on_event(
+                &json!({"type": "dialog", "request_id": "dialog:1", "waiting_for": "startup"}),
+                now,
+                false,
+            ),
+            RunEventAction::Continue
+        );
+        assert_eq!(
+            t.on_event(&json!({"type": "started", "session_id": "s-1"}), now, false,),
+            RunEventAction::Continue
+        );
+        assert_eq!(
+            t.on_event(
+                &json!({"type": "request_end", "request_id": "dialog:1"}),
+                now,
+                false,
+            ),
+            RunEventAction::Continue
+        );
+        assert!(!t.human_takeover);
+    }
+
+    #[test]
+    fn matches_turn_end_and_waits_for_background_agent_or_workflow() {
         let now = Instant::now();
         let mut t = RunTracker::new("h1".into(), true, false);
         t.mark_prompt_sent("pid-ours".into());
 
-        // Background task notification or different prompt_id is ignored.
+        // `task_notification` turn_start does NOT count as human takeover.
         assert_eq!(
             t.on_event(
-                &json!({"type": "turn_end", "prompt_id": "pid-other", "trigger": "task_notification", "last_text": "bg", "aborted": false, "error": null}),
-                now
+                &json!({"type": "turn_start", "prompt_id": "pid-bg", "trigger": "task_notification"}),
+                now,
+                false,
             ),
             RunEventAction::Continue
         );
+        assert!(!t.human_takeover);
+
+        // Our turn ends while a background Agent is still running -> keep waiting.
         assert_eq!(
             t.on_event(
-                &json!({"type": "turn_end", "prompt_id": null, "trigger": "task_notification", "last_text": "bg", "aborted": false, "error": null}),
-                now
+                &json!({
+                    "type": "turn_end",
+                    "prompt_id": "pid-ours",
+                    "trigger": "prompt",
+                    "last_text": "Agent is running",
+                    "aborted": false,
+                    "error": null,
+                    "duration_ms": 1000,
+                    "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 1},
+                    "api_cost": 0.001,
+                    "background_tasks": [{"id": "a1", "kind": "agent", "status": "running"}]
+                }),
+                now,
+                false,
+            ),
+            RunEventAction::Continue
+        );
+        assert!(t.waiting_bg);
+
+        // Settled while Agent is still running -> keep waiting.
+        assert_eq!(
+            t.on_event(
+                &json!({"type": "settled", "background_tasks": [{"id": "a1", "kind": "agent", "status": "running"}]}),
+                now,
+                false,
             ),
             RunEventAction::Continue
         );
 
-        // Matching prompt_id completes the run.
-        let ours = json!({"type": "turn_end", "prompt_id": "pid-ours", "trigger": "prompt", "last_text": "done", "aborted": false, "error": null});
-        assert_eq!(t.on_event(&ours, now), RunEventAction::Completed(ours));
+        // Background Agent reports back via task_notification turn -> not takeover, accumulates usage & cost.
+        assert_eq!(
+            t.on_event(
+                &json!({"type": "turn_start", "prompt_id": "pid-notif", "trigger": "task_notification"}),
+                now,
+                false,
+            ),
+            RunEventAction::Continue
+        );
+        assert_eq!(
+            t.on_event(
+                &json!({
+                    "type": "turn_end",
+                    "prompt_id": "pid-notif",
+                    "trigger": "task_notification",
+                    "last_text": "Final agent result",
+                    "structured_output": {"result": "real"},
+                    "aborted": false,
+                    "error": null,
+                    "duration_ms": 2500,
+                    "usage": {"input_tokens": 50, "output_tokens": 30, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 2},
+                    "api_cost": 0.002,
+                    "background_tasks": []
+                }),
+                now,
+                false,
+            ),
+            RunEventAction::Continue
+        );
+        assert!(!t.human_takeover);
+
+        // Final `settled` with no running agent/workflow -> completes with final text & accumulated totals!
+        let done = match t.on_event(
+            &json!({"type": "settled", "background_tasks": [{"id": "sh1", "kind": "shell", "status": "running"}]}),
+            now,
+            false,
+        ) {
+            RunEventAction::Completed(v) => v,
+            other => panic!("expected Completed, got {other:?}"),
+        };
+        assert_eq!(done["prompt_id"], "pid-ours");
+        assert_eq!(done["last_text"], "Final agent result");
+        assert_eq!(done["structured_output"], json!({"result": "real"}));
+        assert_eq!(done["duration_ms"], 3500);
+        assert_eq!(done["usage"]["input_tokens"], 150);
+        assert_eq!(done["usage"]["output_tokens"], 50);
+        assert_eq!(done["usage"]["cache_read_input_tokens"], 15);
+        assert_eq!(done["usage"]["cache_creation_input_tokens"], 3);
+        assert_eq!(done["api_cost"], 0.003);
+
+        // Background shell alone does NOT keep `run` waiting.
+        let mut t2 = RunTracker::new("h2".into(), true, false);
+        t2.mark_prompt_sent("pid-shell".into());
+        let act = t2.on_event(
+            &json!({
+                "type": "turn_end",
+                "prompt_id": "pid-shell",
+                "trigger": "prompt",
+                "last_text": "started shell",
+                "aborted": false,
+                "error": null,
+                "background_tasks": [{"id": "s1", "kind": "shell", "status": "running"}]
+            }),
+            now,
+            false,
+        );
+        assert!(matches!(act, RunEventAction::Completed(_)), "{act:?}");
     }
 
     #[test]
-    fn human_takeover_stops_auto_approve_and_distinguishes_guardrail_abort() {
+    fn human_takeover_distinguishes_engine_limit_abort_from_human_esc_with_max_turns() {
         let now = Instant::now();
 
         // 1. Human typed item in queue -> HumanTakeover, and subsequent permissions are NOT approved.
@@ -1074,13 +1668,15 @@ mod tests {
         let act = t.on_event(
             &json!({"type": "queue", "items": [{"id": "q1", "kind": "typed", "text": "wait"}]}),
             now,
+            false,
         );
         assert!(matches!(act, RunEventAction::HumanTakeover(ref m) if m.contains("h-take")));
         assert!(t.human_takeover);
         assert_eq!(
             t.on_event(
                 &json!({"type": "permission_request", "request_id": "toolu_9", "tool_name": "Bash"}),
-                now
+                now,
+                false,
             ),
             RunEventAction::Continue
         );
@@ -1091,31 +1687,38 @@ mod tests {
         assert!(matches!(
             t.on_event(
                 &json!({"type": "turn_start", "prompt_id": "p2", "trigger": "prompt"}),
-                now
+                now,
+                false,
             ),
             RunEventAction::HumanTakeover(_)
         ));
 
-        // 3. Human-aborted turn_end (aborted=true, stop_reason=null) -> HumanTakeover.
-        let mut t = RunTracker::new("h-take3".into(), true, true);
+        // 3. Human pressed Esc even when `--max-turns 1` stamped `stop_reason: "max_turns"`
+        // (`limit_aborted == false`) -> MUST be HumanTakeover so the Pane is preserved!
+        let mut t = RunTracker::new("h-esc".into(), true, true);
         t.mark_prompt_sent("p1".into());
         assert!(matches!(
             t.on_event(
-                &json!({"type": "turn_end", "prompt_id": "p1", "aborted": true, "stop_reason": null, "error": null}),
-                now
+                &json!({"type": "turn_end", "prompt_id": "p1", "aborted": true, "stop_reason": "max_turns", "error": null}),
+                now,
+                false,
             ),
             RunEventAction::HumanTakeover(_)
         ));
+        assert!(t.human_takeover);
 
-        // 4. Guardrail-aborted turn_end (aborted=true, stop_reason="max_budget_usd") -> Completed (NOT takeover).
+        // 4. Engine actually aborted the turn for budget (`limit_aborted == true`) -> Completed
+        // (NOT takeover), and turn_end_failure marks it as failure!
         let mut t = RunTracker::new("h-guard".into(), true, true);
         t.mark_prompt_sent("p1".into());
         let guard_ev = json!({"type": "turn_end", "prompt_id": "p1", "aborted": true, "stop_reason": "max_budget_usd", "error": null});
-        assert_eq!(
-            t.on_event(&guard_ev, now),
-            RunEventAction::Completed(guard_ev)
-        );
+        let done = match t.on_event(&guard_ev, now, true) {
+            RunEventAction::Completed(v) => v,
+            other => panic!("expected Completed, got {other:?}"),
+        };
         assert!(!t.human_takeover);
+        let err = turn_end_failure(&done, false).expect("aborted turn must fail");
+        assert_eq!(err.code, "error_max_budget_usd");
 
         // 5. /btw, rewind, session_changed -> HumanTakeover.
         for ev in [
@@ -1125,65 +1728,91 @@ mod tests {
         ] {
             let mut t = RunTracker::new("h-ui".into(), true, true);
             assert!(
-                matches!(t.on_event(&ev, now), RunEventAction::HumanTakeover(_)),
+                matches!(
+                    t.on_event(&ev, now, false),
+                    RunEventAction::HumanTakeover(_)
+                ),
                 "expected takeover for {ev}"
             );
         }
-
-        // 6. Own answered request_end is NOT takeover, but externally answered request_end IS.
-        let mut t = RunTracker::new("h-req".into(), true, false);
-        assert_eq!(
-            t.on_event(
-                &json!({"type": "permission_request", "request_id": "toolu_a", "tool_name": "Bash"}),
-                now
-            ),
-            RunEventAction::ApprovePermission("toolu_a".into())
-        );
-        assert_eq!(
-            t.on_event(
-                &json!({"type": "request_end", "request_id": "toolu_a"}),
-                now
-            ),
-            RunEventAction::Continue
-        );
-        assert!(!t.human_takeover);
-
-        let mut t = RunTracker::new("h-req2".into(), false, false);
-        let _ = t.on_event(
-            &json!({"type": "permission_request", "request_id": "toolu_b", "tool_name": "Bash"}),
-            now,
-        );
-        assert!(matches!(
-            t.on_event(
-                &json!({"type": "request_end", "request_id": "toolu_b"}),
-                now
-            ),
-            RunEventAction::HumanTakeover(_)
-        ));
     }
 
     #[test]
-    fn cleanup_error_reports_holder_id_and_forces_nonzero_exit() {
+    fn aborted_fails_while_max_turns_normal_completion_succeeds() {
+        // `--max-budget-usd` aborted mid-turn -> MUST fail!
+        let budget_aborted = json!({
+            "prompt_id": "p1",
+            "last_text": null,
+            "aborted": true,
+            "stop_reason": "max_budget_usd",
+            "error": null
+        });
+        let err = turn_end_failure(&budget_aborted, false).unwrap();
+        assert_eq!(err.code, "error_max_budget_usd");
+        let summary = build_json_output(
+            Some("h1"),
+            Some("s1"),
+            Some(&budget_aborted),
+            false,
+            None,
+            Some(&err),
+        );
+        assert_eq!(summary["ok"], false);
+        assert_eq!(summary["error"]["code"], "error_max_budget_usd");
+
+        // `--max-turns 1` finished normally (`aborted: false, stop_reason: "max_turns"`) -> MUST succeed!
+        let max_turns_ok = json!({
+            "prompt_id": "p2",
+            "last_text": "all done",
+            "aborted": false,
+            "stop_reason": "max_turns",
+            "error": null
+        });
+        assert!(turn_end_failure(&max_turns_ok, false).is_none());
+        let summary_ok = build_json_output(
+            Some("h1"),
+            Some("s1"),
+            Some(&max_turns_ok),
+            false,
+            None,
+            None,
+        );
+        assert_eq!(summary_ok["ok"], true);
+        assert!(summary_ok["error"].is_null());
+        assert_eq!(summary_ok["stop_reason"], "max_turns");
+    }
+
+    #[test]
+    fn cleanup_error_reports_holder_id_and_unified_json_error() {
         let ce = cleanup_error("m9523c50cf1", "Pane 仍在运行");
         assert!(format!("{ce:#}").contains("m9523c50cf1"));
         assert!(format!("{ce:#}").contains("cleanup_failed"));
 
-        // Run succeeded, cleanup failed -> overall Err with holder_id.
-        let res = finalize_run_and_cleanup(Ok(()), Err(cleanup_error("h-dead", "kill failed")));
-        let msg = format!("{:#}", res.unwrap_err());
-        assert!(msg.contains("h-dead"), "{msg}");
+        // Run succeeded, cleanup failed -> overall error with cleanup_failed and holder_id.
+        let err =
+            merge_run_and_cleanup_error(None, Err(cleanup_error("h-dead", "kill failed"))).unwrap();
+        assert_eq!(err.code, "cleanup_failed");
+        assert!(err.message.contains("h-dead"), "{}", err.message);
 
-        // Both run and cleanup failed -> error includes both messages and holder_id.
-        let res = finalize_run_and_cleanup(
-            Err(anyhow!("timeout: 运行超时")),
-            Err(cleanup_error("h-leak", "still listed")),
+        // Timeout with no turn_end -> unified JSON still includes ok=false, holder_id, error.code.
+        let timeout_err = RunError::new("timeout", "timeout: 运行超时");
+        let j = build_json_output(
+            Some("h-to"),
+            Some("s-to"),
+            None,
+            false,
+            None,
+            Some(&timeout_err),
         );
-        let msg = format!("{:#}", res.unwrap_err());
-        assert!(msg.contains("timeout") && msg.contains("h-leak"), "{msg}");
+        assert_eq!(j["ok"], false);
+        assert_eq!(j["holder_id"], "h-to");
+        assert_eq!(j["session_id"], "s-to");
+        assert_eq!(j["error"]["code"], "timeout");
+        assert!(j.get("type").is_none());
     }
 
     #[test]
-    fn output_formatting_handles_text_structured_and_json_summary() {
+    fn output_formatting_handles_text_structured_and_pane_kept() {
         let te = json!({
             "prompt_id": "p1",
             "last_text": "hello",
@@ -1198,48 +1827,39 @@ mod tests {
         assert_eq!(format_text_output(&te, true), r#"{"answer":"42"}"#);
         assert!(turn_end_failure(&te, true).is_none());
 
-        let summary = build_json_summary("h1", Some("s1"), &te, true);
+        let summary = build_json_output(
+            Some("h1"),
+            Some("s1"),
+            Some(&te),
+            true,
+            Some("输入框里有未发送的草稿"),
+            None,
+        );
         assert_eq!(summary["ok"], true);
-        assert_eq!(summary["holder_id"], "h1");
-        assert_eq!(summary["session_id"], "s1");
+        assert_eq!(summary["pane_kept"], true);
+        assert_eq!(summary["pane_kept_reason"], "输入框里有未发送的草稿");
         assert_eq!(summary["structured_output"], json!({"answer": "42"}));
         assert!(summary.get("type").is_none());
 
-        let bad_so = json!({
-            "prompt_id": "p2",
-            "last_text": "oops",
-            "aborted": false,
-            "error": null,
-            "structured_output_error": "invalid schema"
-        });
-        assert!(
-            turn_end_failure(&bad_so, true)
-                .unwrap()
-                .contains("invalid schema")
-        );
-        assert_eq!(build_json_summary("h1", None, &bad_so, true)["ok"], false);
-
-        // Missing structured_output when expect_structured == true (e.g. guardrail stopped turn early):
+        // Missing structured_output when expect_structured == true -> failure.
         let missing_so = json!({
             "prompt_id": "p3",
-            "last_text": "stopped early",
-            "aborted": true,
-            "stop_reason": "max_turns",
+            "last_text": "no schema",
+            "aborted": false,
             "error": null
         });
-        assert!(
-            turn_end_failure(&missing_so, true)
-                .unwrap()
-                .contains("structured_output_error")
-        );
+        let err = turn_end_failure(&missing_so, true).unwrap();
+        assert_eq!(err.code, "structured_output_error");
         assert_eq!(
-            build_json_summary("h1", Some("s1"), &missing_so, true)["ok"],
+            build_json_output(
+                Some("h1"),
+                Some("s1"),
+                Some(&missing_so),
+                false,
+                None,
+                Some(&err)
+            )["ok"],
             false
-        );
-        assert!(turn_end_failure(&missing_so, false).is_none());
-        assert_eq!(
-            build_json_summary("h1", Some("s1"), &missing_so, false)["ok"],
-            true
         );
     }
 }

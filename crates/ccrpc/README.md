@@ -36,13 +36,11 @@ ccrpc new --cwd ~/proj
 
 它经 `toh new` 在 clay 里启动 `claude`，随后进入 RPC 循环：stdin 每行一条命令，stdout 每行一条响应或事件，stderr 只写错误。stdin 关闭即断开，Session 不受影响。
 
-一次性执行单条提示词并自动清理 Pane（同样走交互式 clay Pane，绝不用 `claude -p`；支持 `new` 的启动选项，但不接受 `--fork*`、`--subscribe-hooks`、`--mcp-bridge`、`--tool*`）：
+一次性执行单条提示词并清理 Pane（选项见 `ccrpc run --help`）：
 
 ```sh
-ccrpc run --cwd ~/proj --hidden --auto-approve --trust-dir --timeout 120 --output-format text|json|stream-json "概括这个仓库"
+ccrpc run --cwd ~/proj --hidden --auto-approve "概括这个仓库"
 ```
-
-`--auto-approve` 只批准工具权限（`permission_request`），不会自动通过目录信任框（需单独传 `--trust-dir`）；其余弹窗、提问或未识别界面均报 `needs_input` 并退出清理。提示词传 `-` 从 stdin 读取，拒绝 `!` 与单行斜杠命令（不产生 `turn_end`）；超时从创建 Pane 起算，启动失败、`SIGINT`/`SIGTERM` 均清理 Pane（清理失败则非零退出并带 `holder_id`）；若检测到人工接管共用 Pane，立即停止自动审批并保留 Pane（`--keep-pane` 可在正常结束时保留）。
 
 接入已经在 clay Pane 里跑着的 Session：
 

@@ -308,11 +308,7 @@ pub(super) fn configure_engine(
     e.made_pane = prep.fork.is_none();
     e.launch_prompt_due = launch_prompt_due && prep.fork.is_none();
     // Not those ccrpc adds itself: `plan` typed by hand is not `--permission-mode`'s.
-    e.launch_args = if launch_prompt_due {
-        opts.extra_claude_args
-    } else {
-        Vec::new()
-    };
+    e.launch_args = opts.extra_claude_args;
     e.fork = prep.fork;
 }
 

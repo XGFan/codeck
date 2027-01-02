@@ -97,6 +97,28 @@ pub fn new_pane(roots: &Roots, args: &[String]) -> Result<Pane> {
     parse("new --json", &run(roots, &all)?)
 }
 
+/// Like [`new_pane`], but runs `toh new` in its own process group so a terminal `SIGINT` (Ctrl-C)
+/// delivered to the caller's process group does not kill `toh new` mid-creation before it prints
+/// the new Pane's ID (allowing the caller to clean up the created Pane).
+pub fn new_pane_isolated(roots: &Roots, args: &[String]) -> Result<Pane> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = command(roots);
+    cmd.args(["new", "--json"])
+        .args(args)
+        .stdin(Stdio::null())
+        .process_group(0);
+    let out = cmd
+        .output()
+        .context("运行 toh 失败（toh 在 PATH 里吗？）")?;
+    if !out.status.success() {
+        bail!(
+            "toh new 失败：{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    parse("new --json", &out.stdout)
+}
+
 /// `toh hide|show <id>`.
 pub fn place(roots: &Roots, verb: &str, id: &str) -> Result<()> {
     run(roots, &[verb, id]).map(|_| ())

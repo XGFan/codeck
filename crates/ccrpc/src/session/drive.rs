@@ -855,6 +855,7 @@ impl Engine {
             return;
         }
         crate::clog!("abort: limit reached");
+        self.limit_aborted_active = true;
         if self.launch_turn {
             self.turns.confirm();
         }

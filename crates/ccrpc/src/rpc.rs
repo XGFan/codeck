@@ -1284,10 +1284,20 @@ pub fn response_err(id: Option<&str>, command: &str, code: &str, message: &str) 
     })
 }
 
-/// 线程安全地往 stdout 写一行 JSON。
+/// 线程安全地往 stdout 写一行 JSON，或直接把事件 [`Value`] 交给进程内通道。
 #[derive(Clone)]
 pub struct Out {
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    sink: OutSink,
+}
+
+#[derive(Clone)]
+enum OutSink {
+    Writer(Arc<Mutex<Box<dyn Write + Send>>>),
+    Channel {
+        tx: std::sync::mpsc::Sender<Value>,
+        wake: Arc<crate::wake::Wake>,
+        tee: Option<Arc<Mutex<Box<dyn Write + Send>>>>,
+    },
 }
 
 impl Out {
@@ -1297,22 +1307,52 @@ impl Out {
 
     pub fn new(w: Box<dyn Write + Send>) -> Out {
         Out {
-            writer: Arc::new(Mutex::new(w)),
+            sink: OutSink::Writer(Arc::new(Mutex::new(w))),
+        }
+    }
+
+    /// Sends every emitted [`Value`] directly to `tx` (waking `wake`), encoding to stdout only
+    /// when `stream_stdout` is true (`ccrpc run --output-format stream-json`).
+    pub fn channel(
+        tx: std::sync::mpsc::Sender<Value>,
+        wake: Arc<crate::wake::Wake>,
+        stream_stdout: bool,
+    ) -> Out {
+        let tee = stream_stdout.then(|| {
+            Arc::new(Mutex::new(
+                Box::new(std::io::stdout()) as Box<dyn Write + Send>
+            ))
+        });
+        Out {
+            sink: OutSink::Channel { tx, wake, tee },
         }
     }
 
     /// 紧凑 JSON + `\n`，写完 flush；写失败静默忽略。U+2028 / U+2029 写成 `\u2028` / `\u2029`：
     /// 按 Unicode 行分隔符切行的读法（如 Node 的 readline）不会把一条记录切断。
     pub fn send(&self, v: &Value) {
-        let Ok(json) = serde_json::to_vec(v) else {
-            return;
-        };
-        let mut line = escape_line_separators(json);
-        line.push(b'\n');
-        if let Ok(mut w) = self.writer.lock() {
-            let _ = w.write_all(&line);
-            let _ = w.flush();
+        match &self.sink {
+            OutSink::Writer(writer) => write_json_line(writer, v),
+            OutSink::Channel { tx, wake, tee } => {
+                if let Some(writer) = tee {
+                    write_json_line(writer, v);
+                }
+                let _ = tx.send(v.clone());
+                wake.bump();
+            }
         }
+    }
+}
+
+fn write_json_line(writer: &Arc<Mutex<Box<dyn Write + Send>>>, v: &Value) {
+    let Ok(json) = serde_json::to_vec(v) else {
+        return;
+    };
+    let mut line = escape_line_separators(json);
+    line.push(b'\n');
+    if let Ok(mut w) = writer.lock() {
+        let _ = w.write_all(&line);
+        let _ = w.flush();
     }
 }
 
