@@ -280,7 +280,8 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     e.starting_marker = starting_marker;
     e.made_pane = fork.is_none();
     e.launch_prompt_due = fork.is_none();
-    e.launch_args = claude_args;
+    // Not those ccrpc adds itself: `plan` typed by hand is not `--permission-mode`'s.
+    e.launch_args = opts.extra_claude_args;
     e.fork = fork;
     run_engine(e)
 }

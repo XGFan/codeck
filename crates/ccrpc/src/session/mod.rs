@@ -302,7 +302,7 @@ pub struct Engine {
     /// `new`: a prompt among claude's arguments may have gone in before the hook socket was bound
     /// (see [`Engine::see_launch_prompt`]).
     pub(super) launch_prompt_due: bool,
-    /// claude's arguments, that prompt among them.
+    /// claude's arguments as the caller gave them, that prompt among them.
     pub(super) launch_args: Vec<String>,
     /// claude was idle before any turn.
     launch_idle: bool,
@@ -1740,7 +1740,15 @@ impl Engine {
             Command::SetLimits {
                 max_turns,
                 max_budget_usd,
-            } => Ok(self.guardrails.set_limits(*max_turns, *max_budget_usd)),
+            } => {
+                // A turn limit holds for input to come: the launch prompt, let through by the
+                // limits so far, keeps its turn.
+                if self.launch_turn && self.guardrails.check_before_input(false).is_ok() {
+                    self.turns.confirm();
+                    self.launch_turn = false;
+                }
+                Ok(self.guardrails.set_limits(*max_turns, *max_budget_usd))
+            }
             Command::Steer { input } => self.steer_input(input),
             Command::Abort => self.abort(),
             Command::CloseBtw => self.close_btw(),
