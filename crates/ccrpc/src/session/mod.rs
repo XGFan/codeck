@@ -1134,6 +1134,9 @@ impl Engine {
             self.on_tx(ev);
         }
         self.read_title();
+        // Taken before the hooks are read: a call's PreToolUse, which says whether a Subagent makes it,
+        // came before it.
+        let mcp_events = self.take_mcp_events();
         let defer_early_hooks =
             self.quiet && self.hook_subs.read().is_ok_and(|g| !g.list().is_empty());
         if !defer_early_hooks {
@@ -1164,7 +1167,7 @@ impl Engine {
             self.answered_until = None;
         }
         self.prune_dead_hooks();
-        self.poll_mcp_bridge();
+        self.on_mcp_events(mcp_events);
         self.update_state();
         if !defer_early_hooks {
             self.see_launch_prompt();

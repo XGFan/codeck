@@ -448,6 +448,37 @@ impl TurnTracker {
         !prompt_id.is_empty() && self.ended_prompts.contains(prompt_id)
     }
 
+    /// Whether a Stop for `prompt_id` is one of a turn's, running or not seen yet. Otherwise it is
+    /// late (e.g. killed by abort while a queued turn opened provisionally) or unrelated, and dropped.
+    pub(super) fn takes_stop(&self, prompt_id: Option<&str>) -> bool {
+        // One running under a known id takes no other's, unless it moved (see [`Self::moved`]).
+        let open = !self.running() || self.stats.prompt_id.is_none() || self.stats.moved;
+        let Some(id) = prompt_id else {
+            return self.active && open; // An uncorrelated Stop does not establish a turn.
+        };
+        // Its turn ended, yet one runs under the same id: a teammate's message made claude go on.
+        if self.active && self.stats.prompt_id.as_deref() == Some(id) {
+            return true;
+        }
+        open && !self.ended_prompts.contains(id)
+    }
+
+    /// The id in the `turn_end` of the turn a Stop for `prompt_id` ends (a moved turn's Stop has
+    /// another); `None` when it is dropped.
+    pub(super) fn stopping(&self, prompt_id: Option<&str>) -> Option<String> {
+        if !self.takes_stop(prompt_id) {
+            return None;
+        }
+        let current = match &self.stop_pending {
+            // Its Stop came already: one without an id adds nothing to it.
+            Some(_) if prompt_id.is_none() => return None,
+            Some(p) => p.prompt_id.as_deref() == prompt_id,
+            None => self.active,
+        };
+        let id = self.stats.prompt_id.as_deref().filter(|_| current);
+        id.or(prompt_id).map(str::to_string)
+    }
+
     /// Drops an unconfirmed provisional turn (e.g. a launch prompt blocked by `UserPromptSubmit`).
     pub(super) fn drop_provisional(&mut self) {
         if self.active && self.stats.provisional {
@@ -591,13 +622,7 @@ impl TurnTracker {
 
     fn stop(&mut self, stop: Stop, now: Instant) -> Vec<TurnOut> {
         let pid = &stop.prompt_id;
-        // A late Stop for a turn that already ended (e.g. killed by abort while a queued turn
-        // opened provisionally) must be dropped unless a new turn is explicitly running under
-        // that same prompt_id (such as a teammate continuation).
-        if let Some(id) = pid
-            && self.ended_prompts.contains(id)
-            && !(self.active && self.stats.prompt_id.as_deref() == Some(id.as_str()))
-        {
+        if !self.takes_stop(pid.as_deref()) {
             return Vec::new();
         }
         if let Some(pending) = &mut self.stop_pending {
@@ -628,13 +653,7 @@ impl TurnTracker {
         }
         let mut out = Vec::new();
         if !self.active {
-            let Some(id) = pid else {
-                return out; // An uncorrelated Stop does not establish a turn.
-            };
-            if self.ended_prompts.contains(id) {
-                return out;
-            }
-            self.stats = TurnStats::start(Some(id.clone()), "prompt");
+            self.stats = TurnStats::start(pid.clone(), "prompt");
             // A Stop proves the turn ran, not when it began or how much it used.
             self.stats.started = None;
             self.stats.cost = None;
@@ -642,11 +661,6 @@ impl TurnTracker {
             self.pending_steers.clear();
             self.active = true;
             out.push(TurnOut::Opened);
-        } else if self.stats.prompt_id.is_some()
-            && self.stats.prompt_id != *pid
-            && !self.stats.moved
-        {
-            return out;
         }
         if self.stats.prompt_id.is_none() {
             self.stats.prompt_id = pid.clone();
@@ -1102,6 +1116,9 @@ impl Engine {
             input: i.clone(),
             reply: None,
         };
+        if !self.turns.running() {
+            self.structured.prompt_submitted();
+        }
         let out = self.turns.on_hook(&msg, Instant::now(), busy);
         self.apply_turns(out);
     }
@@ -1109,6 +1126,12 @@ impl Engine {
     /// Applies built-in `Stop` / `StopFailure` turn tracking. Called immediately when unblocked,
     /// or after `answer_hook` allows a blocking `Stop`.
     pub(super) fn apply_stop(&mut self, event: &str, i: &Value, busy: bool) {
+        let pid = i["prompt_id"].as_str().filter(|p| !p.is_empty());
+        if i["agent_id"].is_null()
+            && let Some(turn) = self.turns.stopping(pid)
+        {
+            self.structured.stopped(turn);
+        }
         let msg = HookMsg {
             event: event.to_string(),
             input: i.clone(),
@@ -1530,6 +1553,36 @@ mod tests {
             assert!(hook(&mut t, now, "Stop", payload).is_empty());
         }
         assert!(!t.active());
+    }
+
+    /// A teammate's message makes claude go on under the same prompt id: that Stop counts again.
+    #[test]
+    fn a_stop_counts_for_a_turn_going_on_under_an_ended_prompt_id() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        submit(&mut t, now, "p1", "go");
+        assert!(t.takes_stop(Some("p1")));
+        assert!(!t.takes_stop(Some("other")) && !t.takes_stop(None));
+        stop(&mut t, now, "p1", "first");
+        marker(&mut t, now, 5);
+        assert!(!t.takes_stop(Some("p1")) && !t.takes_stop(None));
+        assert!(t.takes_stop(Some("wake")), "a turn not seen yet");
+        submit(&mut t, now, "p1", "from a teammate");
+        assert!(t.takes_stop(Some("p1")));
+    }
+
+    #[test]
+    fn a_stop_tells_which_turn_end_it_leads_to() {
+        let (mut t, now) = (TurnTracker::new(), Instant::now());
+        submit(&mut t, now, "p1", "go");
+        t.moved();
+        assert_eq!(t.stopping(Some("bg-1")).as_deref(), Some("p1"));
+        stop(&mut t, now, "bg-1", "done");
+        assert_eq!(t.stopping(Some("bg-1")).as_deref(), Some("p1"));
+        assert_eq!(t.stopping(None), None);
+        // The next turn's, before the transcript has the first one.
+        assert_eq!(t.stopping(Some("p2")).as_deref(), Some("p2"));
+        marker(&mut t, now, 5);
+        assert_eq!(t.stopping(Some("p1")), None, "late");
     }
 
     #[test]

@@ -40,6 +40,9 @@ pub(super) struct StructuredOutputState {
     last_validation_error: Option<String>,
     /// Number of times main-line `Stop` has been blocked for structured output in the current turn.
     stop_blocks: u8,
+    /// What turns came to whose `Stop` was let through, by prompt id, until their `turn_end` goes
+    /// out: that waits for the transcript, and the next turn may submit its own meanwhile.
+    stopped: Vec<(String, Result<Value, String>)>,
 }
 
 impl StructuredOutputState {
@@ -95,9 +98,19 @@ impl StructuredOutputState {
     /// Returns `Some(reason)` when blocking (at most [`MAX_STOP_BLOCKS`] times per turn), or
     /// `None` to let the turn end (when disabled, already satisfied, retries exhausted, or a turn
     /// / budget guardrail limit is already reached).
-    pub(super) fn on_stop_check(&mut self, limit_reached: bool) -> Option<String> {
+    pub(super) fn on_stop_check(
+        &mut self,
+        prompt_id: Option<&str>,
+        limit_reached: bool,
+    ) -> Option<String> {
+        // Another `Stop` of a turn let through once: a hook of the user's made it go on.
+        let let_through = self
+            .stopped
+            .iter()
+            .any(|(p, _)| Some(p.as_str()) == prompt_id);
         if self.schema.is_none()
             || self.turn_output.is_some()
+            || let_through
             || limit_reached
             || self.stop_blocks >= MAX_STOP_BLOCKS
         {
@@ -114,38 +127,64 @@ impl StructuredOutputState {
         })
     }
 
-    /// Finalizes the turn on `turn_end`, returning the outcome to attach (if enabled) and
-    /// resetting per-turn capture and retry state.
+    /// A `Stop` of the turn `prompt_id` was let through: what comes from now on is the next turn's.
+    pub(super) fn stopped(&mut self, prompt_id: String) {
+        if self.schema.is_none() {
+            return;
+        }
+        let result = self.take_current();
+        match self.stopped.iter_mut().find(|(p, _)| *p == prompt_id) {
+            // Stopped again: what it submitted stands unless it submitted anew.
+            Some((_, r)) if result.is_ok() => *r = result,
+            Some(_) => {}
+            None => self.stopped.push((prompt_id, result)),
+        }
+    }
+
+    /// What the current turn came to, leaving nothing of it for the next.
+    fn take_current(&mut self) -> Result<Value, String> {
+        let error = self.last_validation_error.take();
+        self.stop_blocks = 0;
+        self.turn_output.take().ok_or_else(|| match error {
+            Some(err) => format!("输出不符合 JSON Schema：{err}"),
+            None => "模型未调用 structured_output 提交结果".into(),
+        })
+    }
+
+    /// A prompt opens a turn: nothing an interrupted one left (never reported, when only its `Stop`
+    /// would have told of it) is this one's.
+    pub(super) fn prompt_submitted(&mut self) {
+        let _ = self.take_current();
+    }
+
+    /// Finalizes the turn on `turn_end`, returning the outcome to attach (if enabled). One that had
+    /// no `Stop` (interrupted) is the current one.
     pub(super) fn finish_turn(
         &mut self,
+        prompt_id: Option<&str>,
         aborted: bool,
         has_error: bool,
     ) -> Option<TurnStructuredOutcome> {
-        let captured = self.turn_output.take();
-        let last_err = self.last_validation_error.take();
-        self.stop_blocks = 0;
-
         self.schema.as_ref()?;
-
-        if let Some(val) = captured {
-            return Some(TurnStructuredOutcome::Valid(val));
-        }
-
-        if aborted || has_error {
-            return Some(TurnStructuredOutcome::AbortedOrError);
-        }
-
-        Some(TurnStructuredOutcome::Invalid(match last_err {
-            Some(err) => format!("输出不符合 JSON Schema：{err}"),
-            None => "模型未调用 structured_output 提交结果".into(),
-        }))
+        let stopped = self
+            .stopped
+            .iter()
+            .position(|(p, _)| Some(p.as_str()) == prompt_id);
+        let result = match stopped {
+            Some(i) => self.stopped.remove(i).1,
+            None => self.take_current(),
+        };
+        Some(match result {
+            Ok(val) => TurnStructuredOutcome::Valid(val),
+            Err(_) if aborted || has_error => TurnStructuredOutcome::AbortedOrError,
+            Err(err) => TurnStructuredOutcome::Invalid(err),
+        })
     }
 
     /// Resets per-turn state on `session_changed` (`/clear`), keeping the process-wide schema.
     pub(super) fn on_session_changed(&mut self) {
-        self.turn_output = None;
-        self.last_validation_error = None;
-        self.stop_blocks = 0;
+        let _ = self.take_current();
+        self.stopped.clear();
     }
 }
 
@@ -211,14 +250,9 @@ impl Engine {
             return None;
         }
         let pid = input["prompt_id"].as_str().filter(|p| !p.is_empty());
-        if pid.is_some_and(|id| self.turns.prompt_ended(id)) {
-            return None;
-        }
-        if pid.is_none() && !self.turns.active() {
-            return None;
-        }
+        let turn = self.turns.stopping(pid)?;
         let limit_reached = self.guardrails.limit_reached().is_some();
-        let reason = self.structured.on_stop_check(limit_reached);
+        let reason = self.structured.on_stop_check(Some(&turn), limit_reached);
         if let Some(r) = &reason {
             crate::clog!("structured_output blocking Stop: {r}");
         }
@@ -230,7 +264,8 @@ impl Engine {
     pub(super) fn finish_structured_turn(&mut self, turn_end: &mut Value) {
         let aborted = turn_end["aborted"] == Value::Bool(true);
         let has_error = !turn_end["error"].is_null();
-        let outcome = self.structured.finish_turn(aborted, has_error);
+        let pid = turn_end["prompt_id"].as_str();
+        let outcome = self.structured.finish_turn(pid, aborted, has_error);
         apply_turn_outcome(turn_end, outcome);
     }
 }
@@ -289,7 +324,7 @@ mod tests {
         assert!(!r2.is_error);
         assert!(r2.message.contains("accepted"));
 
-        let outcome = st.finish_turn(false, false);
+        let outcome = st.finish_turn(None, false, false);
         assert_eq!(
             outcome,
             Some(TurnStructuredOutcome::Valid(json!({"a": 42})))
@@ -307,12 +342,12 @@ mod tests {
         assert!(r.message.contains("main agent"), "got: {}", r.message);
 
         // Stop still sees no valid main-line output and blocks.
-        let reason = st.on_stop_check(false);
+        let reason = st.on_stop_check(None, false);
         assert!(reason.is_some());
         assert!(reason.unwrap().contains(STRUCTURED_OUTPUT_MCP_TOOL));
 
         // Finishing without a main-line call emits Invalid, NOT the subagent's value.
-        let outcome = st.finish_turn(false, false);
+        let outcome = st.finish_turn(None, false, false);
         assert!(matches!(outcome, Some(TurnStructuredOutcome::Invalid(_))));
     }
 
@@ -322,27 +357,27 @@ mod tests {
         st.set_initial_schema(Some(schema_a()));
 
         // 1st Stop without output -> blocks with tool name reminder.
-        let r1 = st.on_stop_check(false).unwrap();
+        let r1 = st.on_stop_check(None, false).unwrap();
         assert!(r1.contains(STRUCTURED_OUTPUT_MCP_TOOL), "{r1}");
 
         // Invalid call records validation error, which is included in the 2nd Stop block reason.
         let bad = st.on_tool_call(json!({"a": "nope"}), false);
         assert!(bad.is_error);
-        let r2 = st.on_stop_check(false).unwrap();
+        let r2 = st.on_stop_check(None, false).unwrap();
         assert!(r2.contains(STRUCTURED_OUTPUT_MCP_TOOL), "{r2}");
         assert!(r2.contains(&bad.message), "{r2}");
 
         // 3rd Stop -> retries exhausted (max 2), lets turn end with structured_output_error.
-        assert_eq!(st.on_stop_check(false), None);
-        let outcome = st.finish_turn(false, false);
+        assert_eq!(st.on_stop_check(None, false), None);
+        let outcome = st.finish_turn(None, false, false);
         assert!(matches!(outcome, Some(TurnStructuredOutcome::Invalid(_))));
 
         // Next turn starts with fresh retry counter; valid output -> Stop does NOT block.
         let ok = st.on_tool_call(json!({"a": 7}), false);
         assert!(!ok.is_error);
-        assert_eq!(st.on_stop_check(false), None);
+        assert_eq!(st.on_stop_check(None, false), None);
         assert_eq!(
-            st.finish_turn(false, false),
+            st.finish_turn(None, false, false),
             Some(TurnStructuredOutcome::Valid(json!({"a": 7})))
         );
     }
@@ -351,13 +386,46 @@ mod tests {
     fn stop_does_not_block_when_guardrail_limit_reached_or_disabled() {
         let mut st = StructuredOutputState::default();
         // Disabled -> never blocks.
-        assert_eq!(st.on_stop_check(false), None);
+        assert_eq!(st.on_stop_check(None, false), None);
 
         st.set_initial_schema(Some(schema_a()));
         // Guardrail limit reached -> does not block.
-        assert_eq!(st.on_stop_check(true), None);
-        let outcome = st.finish_turn(false, false);
+        assert_eq!(st.on_stop_check(None, true), None);
+        let outcome = st.finish_turn(None, false, false);
         assert!(matches!(outcome, Some(TurnStructuredOutcome::Invalid(_))));
+    }
+
+    /// `turn_end` waits for the transcript: what the next turn submits meanwhile is its own.
+    #[test]
+    fn a_turn_keeps_its_result_while_the_next_one_runs() {
+        let mut st = StructuredOutputState::default();
+        st.set_initial_schema(Some(schema_a()));
+        st.on_tool_call(json!({"a": 1}), false);
+        assert_eq!(st.on_stop_check(Some("p1"), false), None);
+        st.stopped("p1".into());
+        // Stopped once more (a hook of the user's made claude go on): it submitted already.
+        assert_eq!(st.on_stop_check(Some("p1"), false), None);
+        st.stopped("p1".into());
+
+        assert!(st.on_stop_check(Some("p2"), false).is_some());
+        st.on_tool_call(json!({"a": 2}), false);
+        st.stopped("p2".into());
+        for (pid, a) in [("p1", 1), ("p2", 2)] {
+            assert_eq!(
+                st.finish_turn(Some(pid), false, false),
+                Some(TurnStructuredOutcome::Valid(json!({"a": a})))
+            );
+        }
+
+        // Interrupted after it submitted, and never reported: not the next prompt's.
+        st.on_tool_call(json!({"a": 3}), false);
+        st.prompt_submitted();
+        assert!(st.on_stop_check(Some("p4"), false).is_some());
+        st.stopped("p4".into());
+        assert!(matches!(
+            st.finish_turn(Some("p4"), false, false),
+            Some(TurnStructuredOutcome::Invalid(_))
+        ));
     }
 
     #[test]

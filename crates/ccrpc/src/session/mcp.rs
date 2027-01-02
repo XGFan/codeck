@@ -95,13 +95,14 @@ impl Engine {
 
     /// Drains pending events from the opt-in MCP bridge. Zero-overhead when `self.mcp_bridge` is
     /// `None`.
-    pub(super) fn poll_mcp_bridge(&mut self) {
-        let mut events = Vec::new();
-        if let Some(bridge) = &self.mcp_bridge {
-            while let Some(ev) = bridge.try_recv() {
-                events.push(ev);
-            }
-        }
+    pub(super) fn take_mcp_events(&self) -> Vec<BridgeEvent> {
+        self.mcp_bridge
+            .iter()
+            .flat_map(|b| std::iter::from_fn(|| b.try_recv()))
+            .collect()
+    }
+
+    pub(super) fn on_mcp_events(&mut self, events: Vec<BridgeEvent>) {
         for ev in events {
             match ev {
                 BridgeEvent::ToolCall {
