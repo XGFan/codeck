@@ -1735,7 +1735,15 @@ impl Engine {
             Command::SetLimits {
                 max_turns,
                 max_budget_usd,
-            } => Ok(self.guardrails.set_limits(*max_turns, *max_budget_usd)),
+            } => {
+                // A turn limit holds for input to come: the launch prompt, let through by the
+                // limits so far, keeps its turn.
+                if self.launch_turn && self.guardrails.check_before_input(false).is_ok() {
+                    self.turns.confirm();
+                    self.launch_turn = false;
+                }
+                Ok(self.guardrails.set_limits(*max_turns, *max_budget_usd))
+            }
             Command::Steer { input } => self.steer_input(input),
             Command::Abort => self.abort(),
             Command::CloseBtw => self.close_btw(),

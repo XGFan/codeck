@@ -1497,6 +1497,26 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_limit_lowered_under_the_launch_prompt_spares_its_turn() {
+        // One turn in the history: a limit of 2 lets the prompt through, one of 1 does not.
+        for (at_launch, spared) in [(2, true), (1, false)] {
+            let mut h = fake_holder(box_screen(""), false);
+            let e = &mut h.engine;
+            e.guardrails.seed_turn_end();
+            e.set_initial_limits(Some(at_launch), None);
+            e.launch_prompt_due = true;
+            e.apply_user_prompt_submit(&json!({"prompt_id": "p1", "prompt": "fix it"}), false);
+            e.see_launch_prompt();
+            e.state = State::Busy;
+            e.handle_line(r#"{"id":"l1","type":"set_limits","max_turns":1}"#);
+            e.enforce_budget();
+            let esc = h.inputs.lock().unwrap().iter().any(|i| i == b"\x1b");
+            assert_eq!(!esc, spared, "{at_launch}");
+            h.engine.conn.detach();
+        }
+    }
+
+    #[test]
     fn a_hook_queued_before_its_subscription_was_dropped_is_not_held() {
         let mut h = fake_holder(box_screen(""), false);
         h.engine.quiet = false;
