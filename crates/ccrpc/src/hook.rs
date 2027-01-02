@@ -189,13 +189,6 @@ impl Drop for StartingMarker {
 /// How long an early hook from `ccrpc new --subscribe-hooks` waits for `HookServer` to bind.
 const WAIT_SOCKET_MAX: Duration = Duration::from_secs(5);
 
-/// Marker file listing active blocking hook subscriptions for `claude_pid`.
-/// Absent when no blocking hooks are subscribed, so unsubscribed hooks exit immediately after
-/// writing to the socket without waiting for the server.
-pub fn blocking_marker_path(state: &Path, claude_pid: u32) -> PathBuf {
-    socket_path(state, claude_pid).with_extension("blocking")
-}
-
 fn sync_blocking_marker(path: &Path, subs: &HookSubscriptions) -> Result<()> {
     let blocking: Vec<&HookSub> = subs
         .list()
@@ -890,12 +883,6 @@ pub fn allow_output(updated_permissions: Option<Value>, updated_input: Option<Va
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": d}})
 }
 
-/// PermissionRequest output denying the call. Without a message it interrupts the turn, as the
-/// dialog's No does; with one the model gets it as feedback and goes on.
-pub fn deny_output(message: Option<&str>) -> Value {
-    deny_output_with(message, None)
-}
-
 /// PermissionRequest output denying the call with optional explicit `interrupt`.
 pub fn deny_output_with(message: Option<&str>, interrupt: Option<bool>) -> Value {
     let mut d = serde_json::Map::new();
@@ -1095,11 +1082,11 @@ mod tests {
     #[test]
     fn deny_interrupts_unless_there_is_feedback() {
         assert_eq!(
-            deny_output(None)["hookSpecificOutput"]["decision"],
+            deny_output_with(None, None)["hookSpecificOutput"]["decision"],
             json!({"behavior": "deny", "interrupt": true})
         );
         assert_eq!(
-            deny_output(Some("用 cargo"))["hookSpecificOutput"]["decision"],
+            deny_output_with(Some("用 cargo"), None)["hookSpecificOutput"]["decision"],
             json!({"behavior": "deny", "message": "用 cargo"})
         );
     }
@@ -1276,12 +1263,12 @@ mod tests {
             json!({"answers": {}})
         );
         assert_eq!(
-            checked_decision(&deny_output(None)).unwrap(),
-            deny_output(None)
+            checked_decision(&deny_output_with(None, None)).unwrap(),
+            deny_output_with(None, None)
         );
         assert_eq!(
-            checked_decision(&deny_output(Some("no"))).unwrap(),
-            deny_output(Some("no"))
+            checked_decision(&deny_output_with(Some("no"), None)).unwrap(),
+            deny_output_with(Some("no"), None)
         );
         let extra = json!({"hookSpecificOutput": {"decision": {"behavior": "allow", "extra": 1}},
             "systemMessage": "x"});

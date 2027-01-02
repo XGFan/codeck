@@ -70,21 +70,6 @@ impl Input {
                 .collect(),
         }
     }
-
-    /// The text for showing: `text`, or the parts' text joined with an `[Image]` where each
-    /// image goes.
-    pub fn display_text(&self) -> String {
-        match self {
-            Input::Text { text, .. } => text.clone(),
-            Input::Parts(parts) => parts
-                .iter()
-                .map(|p| match p {
-                    Part::Text(t) => t.as_str(),
-                    Part::Image(_) => "[Image]",
-                })
-                .collect(),
-        }
-    }
 }
 
 /// What `prompt` does when the Session is busy (instead of failing with `not_idle`).
@@ -1426,7 +1411,6 @@ mod tests {
             }
         );
         assert_eq!(want.typed_text(), "AAA ");
-        assert_eq!(want.display_text(), "AAA [Image][Image]");
         let r =
             parse(r#"{"type":"steer","parts":[{"image":"a.png"},{"text":" look"}],"text":null}"#);
         let Command::Steer { input } = r.command else {
