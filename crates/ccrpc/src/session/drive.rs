@@ -67,7 +67,11 @@ impl Engine {
             if cond(self) {
                 return true;
             }
-            if self.exited || self.launch_failed || Instant::now() >= deadline {
+            if self.exited
+                || self.launch_failed
+                || self.wait_stopped()
+                || Instant::now() >= deadline
+            {
                 return false;
             }
             self.wake.wait(seen, TICK);
@@ -103,7 +107,11 @@ impl Engine {
             {
                 return Some((v, s));
             }
-            if self.exited || self.launch_failed || Instant::now() >= deadline {
+            if self.exited
+                || self.launch_failed
+                || self.wait_stopped()
+                || Instant::now() >= deadline
+            {
                 return None;
             }
             self.conn.wait_change(seen, TICK);
@@ -1237,7 +1245,7 @@ fn queue_input(text: &str, images: Option<&[String]>) -> Option<rpc::Input> {
 }
 
 /// A single line starting with `/name`: a slash command.
-fn is_slash_command(text: &str) -> bool {
+pub(super) fn is_slash_command(text: &str) -> bool {
     !text.contains('\n')
         && text
             .strip_prefix('/')

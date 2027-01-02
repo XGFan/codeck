@@ -42,6 +42,7 @@ mod pending_texts;
 mod reported;
 mod requests;
 mod rewind;
+mod run;
 mod startup;
 mod structured;
 mod tasks;
@@ -53,6 +54,7 @@ use self::guardrails::GuardrailLedger;
 use self::model::Model;
 use self::requests::{HookPrompt, HookRequest, PreTool};
 use self::rewind::RewindReq;
+pub use self::run::cmd_run;
 pub use self::startup::{Reported, cmd_attach, cmd_new, resolve_target};
 use self::turn::{Marks, TurnTracker, Typed};
 
@@ -419,6 +421,9 @@ pub struct Engine {
     /// When a command that may write to the Pane last ran : a turn it
     /// starts may not show yet.
     commanded_at: Option<Instant>,
+    /// Optional deadline / interrupt flag (`ccrpc run`) so blocking waits exit promptly.
+    pub(super) stop_at: Option<Instant>,
+    pub(super) stop_flag: Option<&'static std::sync::atomic::AtomicBool>,
 }
 
 /// How long after `ready` a `new` Pane may go without a claude process before `start_failed`.
@@ -513,9 +518,13 @@ impl Engine {
     /// Connects to `pane`'s Holder. The PTY keeps the size people's Clients set: shown in the
     /// caller's UI and on ToH at once, either side may type (ADR-0001).
     pub fn open(roots: Roots, pane: &Pane, out: Out) -> Result<Engine> {
+        Self::open_with_wake(roots, pane, out, Wake::new())
+    }
+
+    /// Connects to `pane`'s Holder sharing a caller-supplied [`Wake`] handle (`ccrpc run`).
+    pub fn open_with_wake(roots: Roots, pane: &Pane, out: Out, wake: Arc<Wake>) -> Result<Engine> {
         let conn = HolderConn::connect(&pane.socket)?;
         let size = conn.size();
-        let wake = Wake::new();
         conn.set_wake(wake.clone());
         let fs = FsWatch::new(wake.clone());
         Ok(Engine {
@@ -632,7 +641,26 @@ impl Engine {
             compacted: None,
             settle_armed: false,
             commanded_at: None,
+            stop_at: None,
+            stop_flag: None,
         })
+    }
+
+    /// Whether a caller-supplied deadline or interrupt flag (`ccrpc run`) has fired.
+    pub(super) fn wait_stopped(&self) -> bool {
+        self.stop_at.is_some_and(|d| Instant::now() >= d)
+            || self
+                .stop_flag
+                .is_some_and(|f| f.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Whether the prompt input box is drawn on screen right now.
+    pub(super) fn input_ready(&self) -> bool {
+        self.state != State::Exited
+            && self
+                .screen()
+                .ok()
+                .is_some_and(|s| recognize::input_text(&s).is_some())
     }
 
     /// `new`'s `--max-turns` / `--max-budget-usd`.
@@ -1620,11 +1648,7 @@ impl Engine {
             code_calls: self.code_calls.open(),
             pending_texts: self.pending_texts.open(),
             feedback_draft: self.feedback.as_ref().map_or(Value::Null, public_draft),
-            input_ready: self.state != State::Exited
-                && self
-                    .screen()
-                    .ok()
-                    .is_some_and(|s| recognize::input_text(&s).is_some()),
+            input_ready: self.input_ready(),
             settled: self.settled_now(),
         }
     }
