@@ -790,7 +790,7 @@ fn emit_final_output(
     turn_end: &Value,
     expect_structured: bool,
 ) -> Result<()> {
-    let summary = build_json_summary(holder_id, session_id, turn_end);
+    let summary = build_json_summary(holder_id, session_id, turn_end, expect_structured);
     let turn_err = turn_end_failure(turn_end, expect_structured);
 
     match format {
@@ -840,8 +840,13 @@ fn turn_end_failure(turn_end: &Value, expect_structured: bool) -> Option<String>
 
 /// Builds the `--output-format json` summary object (intentionally omits any `"type"` field so
 /// protocol schema checks stay strictly scoped to JSONL RPC events).
-fn build_json_summary(holder_id: &str, session_id: Option<&str>, turn_end: &Value) -> Value {
-    let ok = turn_end["error"].is_null() && turn_end.get("structured_output_error").is_none();
+fn build_json_summary(
+    holder_id: &str,
+    session_id: Option<&str>,
+    turn_end: &Value,
+    expect_structured: bool,
+) -> Value {
+    let ok = turn_end_failure(turn_end, expect_structured).is_none();
     let mut obj = json!({
         "ok": ok,
         "holder_id": holder_id,
@@ -1193,7 +1198,7 @@ mod tests {
         assert_eq!(format_text_output(&te, true), r#"{"answer":"42"}"#);
         assert!(turn_end_failure(&te, true).is_none());
 
-        let summary = build_json_summary("h1", Some("s1"), &te);
+        let summary = build_json_summary("h1", Some("s1"), &te, true);
         assert_eq!(summary["ok"], true);
         assert_eq!(summary["holder_id"], "h1");
         assert_eq!(summary["session_id"], "s1");
@@ -1212,6 +1217,29 @@ mod tests {
                 .unwrap()
                 .contains("invalid schema")
         );
-        assert_eq!(build_json_summary("h1", None, &bad_so)["ok"], false);
+        assert_eq!(build_json_summary("h1", None, &bad_so, true)["ok"], false);
+
+        // Missing structured_output when expect_structured == true (e.g. guardrail stopped turn early):
+        let missing_so = json!({
+            "prompt_id": "p3",
+            "last_text": "stopped early",
+            "aborted": true,
+            "stop_reason": "max_turns",
+            "error": null
+        });
+        assert!(
+            turn_end_failure(&missing_so, true)
+                .unwrap()
+                .contains("structured_output_error")
+        );
+        assert_eq!(
+            build_json_summary("h1", Some("s1"), &missing_so, true)["ok"],
+            false
+        );
+        assert!(turn_end_failure(&missing_so, false).is_none());
+        assert_eq!(
+            build_json_summary("h1", Some("s1"), &missing_so, false)["ok"],
+            true
+        );
     }
 }
