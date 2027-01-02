@@ -161,8 +161,21 @@ fn attach(roots: &Roots, args: &[String]) -> Result<()> {
     run_engine(Engine::open(roots.clone(), &pane, Out::stdout())?)
 }
 
-fn new(roots: &Roots, args: &[String]) -> Result<()> {
-    let opts = crate::launch::LaunchOptions::parse_new(args)?;
+/// Everything prepared before `toh::new_pane` for `ccrpc new` and `ccrpc run`.
+pub(super) struct PreparedLaunch {
+    pub(super) toh_args: Vec<String>,
+    pub(super) mcp_bridge: Option<crate::mcp::McpBridgeServer>,
+    pub(super) extra_registered: Vec<String>,
+    pub(super) starting_marker: Option<hook::StartingMarker>,
+    pub(super) fork: Option<ForkJob>,
+}
+
+/// Validates plugin availability, starts opt-in MCP bridge / extra hooks when requested, and
+/// builds the `toh new` argument vector shared by `ccrpc new` and `ccrpc run`.
+pub(super) fn prepare_launch(
+    roots: &Roots,
+    opts: &crate::launch::LaunchOptions,
+) -> Result<PreparedLaunch> {
     if let Some(log) = &opts.log {
         crate::log::open(log)?;
     }
@@ -269,20 +282,42 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     }
     toh_args.push("claude".into());
     toh_args.extend(claude_args.iter().cloned());
-    let pane = toh::new_pane(roots, &toh_args)?;
-    let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
+    Ok(PreparedLaunch {
+        toh_args,
+        mcp_bridge,
+        extra_registered,
+        starting_marker,
+        fork,
+    })
+}
+
+/// Applies prepared launch state onto a newly opened [`Engine`].
+pub(super) fn configure_engine(
+    e: &mut Engine,
+    opts: crate::launch::LaunchOptions,
+    prep: PreparedLaunch,
+    launch_prompt_due: bool,
+) {
     e.set_initial_limits(opts.max_turns, opts.max_budget_usd);
-    e.set_initial_hooks(opts.subscribe_hooks, extra_registered);
+    e.set_initial_hooks(opts.subscribe_hooks, prep.extra_registered);
     e.set_initial_output_schema(opts.output_schema);
-    if let Some(bridge) = mcp_bridge {
+    if let Some(bridge) = prep.mcp_bridge {
         e.set_mcp_bridge(bridge);
     }
-    e.starting_marker = starting_marker;
-    e.made_pane = fork.is_none();
-    e.launch_prompt_due = fork.is_none();
+    e.starting_marker = prep.starting_marker;
+    e.made_pane = prep.fork.is_none();
+    e.launch_prompt_due = launch_prompt_due && prep.fork.is_none();
     // Not those ccrpc adds itself: `plan` typed by hand is not `--permission-mode`'s.
     e.launch_args = opts.extra_claude_args;
-    e.fork = fork;
+    e.fork = prep.fork;
+}
+
+fn new(roots: &Roots, args: &[String]) -> Result<()> {
+    let opts = crate::launch::LaunchOptions::parse_new(args)?;
+    let prep = prepare_launch(roots, &opts)?;
+    let pane = toh::new_pane(roots, &prep.toh_args)?;
+    let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
+    configure_engine(&mut e, opts, prep, true);
     run_engine(e)
 }
 

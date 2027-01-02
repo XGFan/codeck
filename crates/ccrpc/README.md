@@ -36,6 +36,12 @@ ccrpc new --cwd ~/proj
 
 它经 `toh new` 在 clay 里启动 `claude`，随后进入 RPC 循环：stdin 每行一条命令，stdout 每行一条响应或事件，stderr 只写错误。stdin 关闭即断开，Session 不受影响。
 
+跑一条提示词，输出结果后关掉 Pane（见 `ccrpc run --help`）：
+
+```sh
+ccrpc run --hidden --auto-approve "概括这个仓库"
+```
+
 接入已经在 clay Pane 里跑着的 Session：
 
 ```sh
@@ -104,7 +110,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 
 每行一个 JSON 对象，`type` 区分种类。`id` 可选，字符串或数字，响应里原样带回。字段见 [docs/protocol.schema.json](docs/protocol.schema.json)。
 
-命令（`data` 见 spec）：
+命令：
 
 | 命令 | 说明 |
 |---|---|
@@ -185,10 +191,10 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 
 ## 边界
 
-- 必须装 ccrpc 插件：只含 hooks，只在 clay Pane 里生效，不占上下文，不改变 Claude Code 表现。默认不加 MCP、不用 `-p`；自定义工具与结构化输出要显式启用（ADR-0006、0007）。
+- 必须装 ccrpc 插件：只含 hooks，只在 clay Pane 里生效，不占上下文，不改变 Claude Code 表现。默认不加 MCP；自定义工具与结构化输出要显式启用（ADR-0006、0007）。
 - 写只经 Holder 的 PTY 与插件的审批回复；读用 transcript、进程文件、屏幕与插件报来的事件；Claude Code 配置目录下的文件只读（插件由 `claude plugin` 命令安装），ToH 状态目录里的文件不读，只用 `toh` 命令与 Holder socket。
 - 只服务本机 clay 里的 Session，调用方也只在 Host 本机；与人共用 Pane，读不懂屏幕时才调尺寸。
-- 命令按到达顺序逐条执行；排队只有 Claude Code 自己的队列（`queue`）。例外：命令等待期间，不写入、不等待的命令（`get_state`、`get_screen`、`get_messages` 等）立即作答（`get_messages` 读好再回，后面的命令不等它），`abort` 在那条命令按完最后一个键后立即执行；它们只可能先于正在执行的那条，绝不先于更早收到的命令（见 spec 5 节）。
+- 命令按到达顺序逐条执行；排队只有 Claude Code 自己的队列（`queue`）。例外：命令等待期间，不写入、不等待的命令（`get_state`、`get_screen`、`get_messages` 等）立即作答（`get_messages` 读好再回，后面的命令不等它），`abort` 在那条命令按完最后一个键后立即执行；它们只可能先于正在执行的那条，绝不先于更早收到的命令。
 - 屏幕识别只认布局库里的布局：实测的内置布局（Claude Code 2.1.316 到 2.1.358，默认与全屏 TUI），或分析器分析得出的布局；认不出、分析不出就发 `unrecognized` 或 `dialog`，不猜、不按键。
 
 ## 测试
@@ -209,4 +215,4 @@ CCRPC_E2E_API_KEY=… cargo test --test e2e -- --ignored --nocapture --test-thre
 
 可选变量：`CCRPC_E2E_TUI=fullscreen`（用全屏 TUI 跑）、`CCRPC_E2E_BASE_URL`、`CCRPC_E2E_MODEL`、`CCRPC_E2E_TOH`（用哪个 `toh`；缺省用仓库同级目录的 `toh/target/debug/toh`，没有则用 PATH 里的）。
 
-协议消息的 JSON Schema 在 [docs/protocol.schema.json](docs/protocol.schema.json)，待办在 [TODO.md](TODO.md)。
+待办在 [TODO.md](TODO.md)。

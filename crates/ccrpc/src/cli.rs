@@ -25,6 +25,10 @@ const USAGE: &str = "用法：ccrpc [--toh-state-dir DIR] [--claude-config-dir D
             [--mcp-bridge] [--tool JSON|@FILE]… [--tool-file FILE]…
             [--output-schema JSON|@FILE] [-- claude 参数…]
   ccrpc new … --fork <sessionId> [--fork-at <uuid>] [--fork-restore conversation|both] [--fork-title 标题] [-- claude 参数…]
+  ccrpc run [new 选项（不含 --fork/--subscribe-hooks/--mcp-bridge/--tool*）]
+            [--auto-approve] [--trust-dir] [--timeout 秒]
+            [--output-format text|json|stream-json] [--keep-pane]
+            [--prompt 提示词 | <提示词 | ->] [-- claude 参数…]
   ccrpc attach [--log FILE] <Holder ID | sessionId>
   ccrpc ls [--json [--watch]]
   ccrpc hide | show <Holder ID>
@@ -76,6 +80,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         }
         Some("debug") => cmd_debug(&roots, &args[1..]),
         Some("new") => crate::session::cmd_new(&roots, &args[1..]),
+        Some("run") => crate::session::cmd_run(&roots, &args[1..]),
         Some("attach") => crate::session::cmd_attach(&roots, &args[1..]),
         Some("-h" | "--help" | "help") => {
             println!("{USAGE}");

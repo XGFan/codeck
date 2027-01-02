@@ -5454,3 +5454,417 @@ fn mock_model_structured_output_coexists_with_custom_tool() {
         "structured_output must never emit tool_call_request"
     );
 }
+
+/// Lists live ToH Panes inside an isolated test `Env`. Fails loudly if `toh ls --json` fails.
+fn list_env_panes(env: &Env) -> Vec<Value> {
+    let mut cmd =
+        std::process::Command::new(toh_bin().unwrap_or_else(|| std::path::PathBuf::from("toh")));
+    cmd.args(["ls", "--json"])
+        .env("TOH_STATE_DIR", &env.toh_dir)
+        .env_remove("TOH_CONFIG");
+    for k in HOST_TERMINAL_VARS {
+        cmd.env_remove(k);
+    }
+    let out = cmd.output().expect("failed to execute toh ls --json");
+    assert!(
+        out.status.success(),
+        "toh ls --json failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice::<Value>(&out.stdout)
+        .expect("toh ls --json did not return valid JSON")
+        .as_array()
+        .expect("toh ls --json did not return a JSON array")
+        .clone()
+}
+
+/// Step 6: `ccrpc run` happy path with `--hidden`, `--auto-approve`, and `--output-schema`,
+/// verifying tool approval, structured JSON output, and automatic pane cleanup.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_run_happy_path_auto_approve_and_structured_output() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+
+    // 1. Auto-approve tool permission (`MOCK-TOOL` runs `touch mock-tool.txt`).
+    let out = ccrpc_cmd(&env)
+        .args([
+            "run",
+            "--cwd",
+            env.work.to_str().unwrap(),
+            "--hidden",
+            "--auto-approve",
+            "--output-format",
+            "json",
+            "MOCK-TOOL",
+            "--",
+            "--plugin-dir",
+            env.plugin_dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ccrpc run --auto-approve failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(summary["ok"], true, "{summary}");
+    assert!(env.work.join("mock-tool.txt").is_file());
+    assert!(
+        list_env_panes(&env).is_empty(),
+        "pane should be cleaned up after ccrpc run completes"
+    );
+
+    // 2. Structured output (`MOCK-STRUCTURED-OK`) in `--output-format json`.
+    let schema = r#"{"type":"object","properties":{"answer":{"type":"string"},"confidence":{"type":"number"}},"required":["answer","confidence"],"additionalProperties":false}"#;
+    let out2 = ccrpc_cmd(&env)
+        .args([
+            "run",
+            "--cwd",
+            env.work.to_str().unwrap(),
+            "--hidden",
+            "--output-schema",
+            schema,
+            "--output-format",
+            "json",
+            "MOCK-STRUCTURED-OK",
+            "--",
+            "--plugin-dir",
+            env.plugin_dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "ccrpc run --output-schema failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let summary2: Value = serde_json::from_slice(&out2.stdout).unwrap();
+    assert_eq!(summary2["ok"], true, "{summary2}");
+    assert_eq!(
+        summary2["structured_output"],
+        json!({"answer": "forty-two", "confidence": 0.95}),
+        "{summary2}"
+    );
+    assert!(
+        list_env_panes(&env).is_empty(),
+        "pane should be cleaned up after structured ccrpc run"
+    );
+}
+
+/// Step 6: `!` prompts and slash commands (e.g. `/status`) are rejected cleanly without hanging
+/// or leaking a Pane.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_run_rejects_bang_and_slash_commands() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    for prompt in ["!echo should-not-run", "/status"] {
+        let out = ccrpc_cmd(&env)
+            .args([
+                "run",
+                "--cwd",
+                env.work.to_str().unwrap(),
+                "--hidden",
+                prompt,
+                "--",
+                "--plugin-dir",
+                env.plugin_dir.to_str().unwrap(),
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "expected ccrpc run {prompt:?} to fail cleanly"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("bad_request"),
+            "expected bad_request for {prompt:?}, got: {stderr}"
+        );
+        assert!(
+            list_env_panes(&env).is_empty(),
+            "rejected prompt {prompt:?} must not leave any pane behind"
+        );
+    }
+}
+
+/// Step 6: `ccrpc run` cleans up the Pane when `--timeout` expires mid-run and emits JSON with
+/// `error.code == "timeout"` in `--output-format json`.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_run_cleans_up_pane_on_timeout() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let out = ccrpc_cmd(&env)
+        .args([
+            "run",
+            "--cwd",
+            env.work.to_str().unwrap(),
+            "--hidden",
+            "--timeout",
+            "3",
+            "--output-format",
+            "json",
+            "MOCK-SLOW",
+            "--",
+            "--plugin-dir",
+            env.plugin_dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "expected timeout to exit non-zero");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("timeout"),
+        "expected timeout error in stderr, got: {stderr}"
+    );
+    let summary: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "expected JSON on stdout on timeout: {e}; stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    });
+    assert_eq!(summary["ok"], false, "{summary}");
+    assert_eq!(summary["error"]["code"], "timeout", "{summary}");
+    assert!(summary["holder_id"].is_string(), "{summary}");
+    assert!(
+        list_env_panes(&env).is_empty(),
+        "pane must disappear after --timeout"
+    );
+}
+
+/// Step 6: `ccrpc run` waits for a background Agent to finish and report back before exiting,
+/// then cleans up the Pane.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_run_waits_for_background_agent() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let out = ccrpc_cmd(&env)
+        .args([
+            "run",
+            "--cwd",
+            env.work.to_str().unwrap(),
+            "--hidden",
+            "--auto-approve",
+            "--output-format",
+            "json",
+            "MOCK-SUBAGENT go",
+            "--",
+            "--plugin-dir",
+            env.plugin_dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "ccrpc run MOCK-SUBAGENT failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(summary["ok"], true, "{summary}");
+    assert!(
+        env.work.join("mock-tool.txt").is_file(),
+        "background Agent's Bash tool should have finished before ccrpc run exited"
+    );
+    assert!(
+        list_env_panes(&env).is_empty(),
+        "pane must disappear after background Agent completes"
+    );
+}
+
+/// Step 6: When a human types a draft into the input box (without pressing Enter) during a run,
+/// the finished turn still outputs its result with exit code 0 while preserving the Pane.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_run_preserves_pane_with_draft() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let child = ccrpc_cmd(&env)
+        .args([
+            "run",
+            "--cwd",
+            env.work.to_str().unwrap(),
+            "--hidden",
+            "--output-format",
+            "json",
+            "MOCK-SLOW",
+            "--",
+            "--plugin-dir",
+            env.plugin_dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // Wait until the Pane appears, then wait briefly for the prompt to be submitted before typing a draft.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let pane = loop {
+        let panes = list_env_panes(&env);
+        if let Some(p) = panes.first().cloned() {
+            break p;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected pane to be created before typing draft"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let holder_id = pane["id"].as_str().unwrap().to_string();
+    let shell_pid = pane["shell_pid"].as_u64().unwrap() as i32;
+
+    // Wait until Claude is busy streaming MOCK-SLOW (~8s) so we type the draft mid-turn
+    // (not before prompt submission).
+    let busy_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let ls_out = ccrpc_cmd(&env)
+            .args(["ls", "--json"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        if ls_out.status.success()
+            && let Ok(rows) = serde_json::from_slice::<Value>(&ls_out.stdout)
+            && rows.as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|r| r["holder_id"] == holder_id && r["status"] == "busy")
+            })
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < busy_deadline,
+            "expected Claude to become busy on MOCK-SLOW before typing draft"
+        );
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let keys_out = ccrpc_cmd(&env)
+        .args(["debug", "keys", &holder_id, "text:half-typed-draft"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        keys_out.status.success(),
+        "debug keys failed: {}",
+        String::from_utf8_lossy(&keys_out.stderr)
+    );
+
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Clean up the kept pane at the end of the test regardless of assertions below.
+    let panes_after = list_env_panes(&env);
+    if shell_pid > 1 {
+        // SAFETY: terminating the test Pane's shell after verifying it was preserved.
+        unsafe { libc::kill(shell_pid, libc::SIGHUP) };
+    }
+    assert!(
+        out.status.success(),
+        "expected exit 0 when turn completed with draft: stdout={stdout} stderr={stderr}"
+    );
+    let summary: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(summary["ok"], true, "{summary}");
+    assert_eq!(summary["pane_kept"], true, "{summary}");
+    assert!(
+        stderr.contains(&holder_id),
+        "expected stderr to mention kept pane {holder_id}: {stderr}"
+    );
+    assert!(
+        panes_after.iter().any(|p| p["id"] == holder_id),
+        "pane {holder_id} must remain alive when input box has a draft"
+    );
+}
+
+/// Step 6: `--max-budget-usd` aborting a turn mid-flight MUST exit non-zero with `ok: false`
+/// and clean up the Pane.
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_run_fails_on_max_budget_usd() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let out = ccrpc_cmd(&env)
+        .args([
+            "run",
+            "--cwd",
+            env.work.to_str().unwrap(),
+            "--hidden",
+            "--auto-approve",
+            "--max-budget-usd",
+            "0.000001",
+            "--output-format",
+            "json",
+            "MOCK-TOOL please",
+            "--",
+            "--plugin-dir",
+            env.plugin_dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "expected --max-budget-usd abort to exit non-zero: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(summary["ok"], false, "{summary}");
+    assert_eq!(summary["aborted"], true, "{summary}");
+    assert_eq!(summary["stop_reason"], "max_budget_usd", "{summary}");
+    assert_eq!(
+        summary["error"]["code"], "error_max_budget_usd",
+        "{summary}"
+    );
+    assert!(
+        list_env_panes(&env).is_empty(),
+        "pane must disappear after --max-budget-usd abort"
+    );
+}
+
+/// Step 6: `ccrpc run` cleans up the Pane on `SIGINT` (Ctrl-C).
+#[test]
+#[ignore = "real Claude Code against a local mock model; needs toh and claude"]
+fn mock_model_run_cleans_up_pane_on_sigint() {
+    let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
+    let child = ccrpc_cmd(&env)
+        .args([
+            "run",
+            "--cwd",
+            env.work.to_str().unwrap(),
+            "--hidden",
+            "MOCK-SLOW",
+            "--",
+            "--plugin-dir",
+            env.plugin_dir.to_str().unwrap(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // Wait until the Pane actually appears in `toh ls --json`, then send SIGINT.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && list_env_panes(&env).is_empty() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !list_env_panes(&env).is_empty(),
+        "expected pane to be created before sending SIGINT"
+    );
+    // SAFETY: sending SIGINT to the child `ccrpc run` process spawned by this test.
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success(), "expected SIGINT to exit non-zero");
+    assert!(
+        list_env_panes(&env).is_empty(),
+        "pane must disappear after SIGINT"
+    );
+}

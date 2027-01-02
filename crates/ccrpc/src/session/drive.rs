@@ -67,7 +67,11 @@ impl Engine {
             if cond(self) {
                 return true;
             }
-            if self.exited || self.launch_failed || Instant::now() >= deadline {
+            if self.exited
+                || self.launch_failed
+                || self.wait_stopped()
+                || Instant::now() >= deadline
+            {
                 return false;
             }
             self.wake.wait(seen, TICK);
@@ -103,7 +107,11 @@ impl Engine {
             {
                 return Some((v, s));
             }
-            if self.exited || self.launch_failed || Instant::now() >= deadline {
+            if self.exited
+                || self.launch_failed
+                || self.wait_stopped()
+                || Instant::now() >= deadline
+            {
                 return None;
             }
             self.conn.wait_change(seen, TICK);
@@ -847,6 +855,7 @@ impl Engine {
             return;
         }
         crate::clog!("abort: limit reached");
+        self.limit_aborted_active = true;
         if self.launch_turn {
             self.turns.confirm();
         }

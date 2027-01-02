@@ -2,6 +2,7 @@
 //! cleanly to interactive `claude` CLI arguments (never `-p` / `--print`).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
@@ -469,6 +470,127 @@ impl LaunchOptions {
     }
 }
 
+/// Output format for `ccrpc run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputFormat {
+    #[default]
+    Text,
+    Json,
+    StreamJson,
+}
+
+impl OutputFormat {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            "stream-json" => Ok(Self::StreamJson),
+            other => bail!("--output-format 不支持 {other}（可选 text、json、stream-json）"),
+        }
+    }
+}
+
+/// Parsed options for `ccrpc run`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunOptions {
+    pub launch: LaunchOptions,
+    /// Prompt text (`"-"` means read from stdin).
+    pub prompt: String,
+    /// Auto-approve tool `permission_request` events ONLY (never directory-trust dialogs).
+    pub auto_approve: bool,
+    /// Auto-approve startup directory-trust dialogs (`trust_folder` / `trust_add_dir`).
+    pub trust_dir: bool,
+    /// Overall run timeout starting from pane creation.
+    pub timeout: Option<Duration>,
+    pub output_format: OutputFormat,
+    /// Keep the Pane open on normal completion (default: close it).
+    pub keep_pane: bool,
+}
+
+impl RunOptions {
+    /// Parses `ccrpc run` arguments, reusing [`parse_shared_flag`] for launch options and
+    /// rejecting interactive-only options (`--tool`, `--tool-file`, `--mcp-bridge`,
+    /// `--subscribe-hooks`, `--fork*`).
+    pub fn parse_run(args: &[String]) -> Result<Self> {
+        let (flag_args, extra) = match args.iter().position(|a| a == "--") {
+            Some(i) => (&args[..i], &args[i + 1..]),
+            None => (args, &[][..]),
+        };
+        let mut launch = LaunchOptions::default();
+        let mut prompt: Option<String> = None;
+        let mut auto_approve = false;
+        let mut trust_dir = false;
+        let mut timeout = None;
+        let mut output_format = OutputFormat::Text;
+        let mut keep_pane = false;
+
+        let mut it = flag_args.iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--tool" | "--tool-file" | "--mcp-bridge" | "--subscribe-hooks" => {
+                    bail!(
+                        "run：不支持 {a}（ccrpc run 没有交互式 RPC 调用方来回复 tool_call_request 或 hook_event）"
+                    );
+                }
+                "--fork" | "--fork-at" | "--fork-restore" | "--fork-title" => {
+                    bail!("run：不支持 {a}（请使用 ccrpc new {a}）");
+                }
+                "--auto-approve" => auto_approve = true,
+                "--trust-dir" => trust_dir = true,
+                "--keep-pane" => keep_pane = true,
+                "--timeout" => {
+                    let raw = it.next().context("--timeout 需要秒数（正数）")?;
+                    let secs: f64 = raw.parse().context("--timeout 必须是正数（秒）")?;
+                    if !secs.is_finite() || secs <= 0.0 || secs > 86_400.0 * 365.0 {
+                        bail!("--timeout 必须是正数（秒）");
+                    }
+                    timeout = Some(Duration::from_secs_f64(secs));
+                }
+                "--output-format" => {
+                    let raw = it.next().context("--output-format 需要格式名")?;
+                    output_format = OutputFormat::parse(raw)?;
+                }
+                "--prompt" => {
+                    if prompt.is_some() {
+                        bail!("run：只能指定一条提示词");
+                    }
+                    prompt = Some(it.next().context("--prompt 需要提示词")?.clone());
+                }
+                _ => {
+                    if parse_shared_flag(&mut launch, a, &mut it)? {
+                        continue;
+                    }
+                    if a == "-" || !a.starts_with('-') {
+                        if prompt.is_some() {
+                            bail!("run：多余的参数 {a}；claude 的参数放在 -- 之后");
+                        }
+                        prompt = Some(a.clone());
+                    } else {
+                        bail!("run：不认识的参数 {a}；claude 的参数放在 -- 之后");
+                    }
+                }
+            }
+        }
+        if let Some(first) = extra.first()
+            && !first.starts_with('-')
+        {
+            bail!("run：-- 后面只能放 claude 选项（不能放提示词 {first:?}），提示词请放在 -- 之前");
+        }
+        launch.extra_claude_args = extra.to_vec();
+        launch.validate_no_print_mode()?;
+        let prompt = prompt.context("run：缺少提示词（用法：ccrpc run [选项] <提示词 | ->）")?;
+        Ok(Self {
+            launch,
+            prompt,
+            auto_approve,
+            trust_dir,
+            timeout,
+            output_format,
+            keep_pane,
+        })
+    }
+}
+
 fn merge_custom_tools(out: &mut Vec<crate::mcp::ToolDef>, incoming: Vec<crate::mcp::ToolDef>) {
     for tool in incoming {
         if let Some(existing) = out.iter_mut().find(|t| t.name == tool.name) {
@@ -891,6 +1013,114 @@ mod tests {
             assert!(
                 LaunchOptions::parse_new(&s(bad)).is_err(),
                 "expected {bad:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_run_options_with_shared_and_run_specific_flags() {
+        let schema =
+            r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}"#;
+        let opts = RunOptions::parse_run(&s(&[
+            "--cwd",
+            "/tmp/proj",
+            "--hidden",
+            "--model",
+            "claude-sonnet-4-6",
+            "--effort",
+            "high",
+            "--permission-mode",
+            "accept_edits",
+            "--allowed-tools",
+            "Read,Grep",
+            "--add-dir",
+            "/tmp/extra",
+            "--max-turns",
+            "4",
+            "--max-budget-usd",
+            "0.5",
+            "--output-schema",
+            schema,
+            "--auto-approve",
+            "--trust-dir",
+            "--timeout",
+            "45.5",
+            "--output-format",
+            "json",
+            "--keep-pane",
+            "Summarize this repo",
+            "--",
+            "--plugin-dir",
+            "/tmp/plug",
+        ]))
+        .unwrap();
+
+        assert_eq!(opts.launch.cwd.as_deref(), Some("/tmp/proj"));
+        assert!(opts.launch.hidden);
+        assert_eq!(opts.launch.model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(opts.launch.effort.as_deref(), Some("high"));
+        assert_eq!(opts.launch.permission_mode.as_deref(), Some("acceptEdits"));
+        assert_eq!(opts.launch.max_turns, Some(4));
+        assert_eq!(opts.launch.max_budget_usd, Some(0.5));
+        assert!(opts.launch.output_schema.is_some());
+        assert!(opts.launch.mcp_bridge_enabled());
+        assert!(opts.auto_approve);
+        assert!(opts.trust_dir);
+        assert_eq!(opts.timeout, Some(Duration::from_secs_f64(45.5)));
+        assert_eq!(opts.output_format, OutputFormat::Json);
+        assert!(opts.keep_pane);
+        assert_eq!(opts.prompt, "Summarize this repo");
+        assert_eq!(
+            opts.launch.extra_claude_args,
+            vec!["--plugin-dir", "/tmp/plug"]
+        );
+
+        // `-` and `--prompt` both work.
+        let stdin_opts =
+            RunOptions::parse_run(&s(&["--output-format", "stream-json", "-"])).unwrap();
+        assert_eq!(stdin_opts.prompt, "-");
+        assert_eq!(stdin_opts.output_format, OutputFormat::StreamJson);
+        assert!(!stdin_opts.auto_approve);
+        assert!(!stdin_opts.trust_dir);
+
+        let flag_prompt = RunOptions::parse_run(&s(&["--prompt", "-leading-dash"])).unwrap();
+        assert_eq!(flag_prompt.prompt, "-leading-dash");
+        assert_eq!(flag_prompt.output_format, OutputFormat::Text);
+    }
+
+    #[test]
+    fn run_rejects_unsupported_combinations_and_invalid_args() {
+        for bad in [
+            // Interactive-only options rejected in `ccrpc run`
+            &["--mcp-bridge", "hi"][..],
+            &["--tool", r#"{"name":"t"}"#, "hi"][..],
+            &["--tool-file", "/tmp/t.json", "hi"][..],
+            &["--subscribe-hooks", "Stop:observe", "hi"][..],
+            &["--fork", "abc", "hi"][..],
+            &["--fork-at", "u1", "hi"][..],
+            &["--fork-restore", "both", "hi"][..],
+            &["--fork-title", "t", "hi"][..],
+            // Never `-p` / `--print` or positional prompt after `--`
+            &["hi", "--", "-p"][..],
+            &["hi", "--", "--print"][..],
+            &["hi", "--", "extra prompt"][..],
+            // Missing or duplicate prompt
+            &[][..],
+            &["--hidden"][..],
+            &["first", "second"][..],
+            &["--prompt", "a", "b"][..],
+            // Invalid run-specific values
+            &["--timeout", "0", "hi"][..],
+            &["--timeout", "-5", "hi"][..],
+            &["--timeout", "NaN", "hi"][..],
+            &["--timeout", "inf", "hi"][..],
+            &["--timeout", "abc", "hi"][..],
+            &["--output-format", "yaml", "hi"][..],
+            &["--unknown", "hi"][..],
+        ] {
+            assert!(
+                RunOptions::parse_run(&s(bad)).is_err(),
+                "expected ccrpc run {bad:?} to fail"
             );
         }
     }
