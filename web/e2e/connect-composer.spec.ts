@@ -695,7 +695,6 @@ test("斜杠命令：Connect 后插件有改动时提示 Reload，忙时不提�
             source,
             handling: "text",
             argsHandling: "text",
-            interactive: false,
           },
         ]),
       [name, source] as const,
@@ -798,7 +797,6 @@ test("斜杠命令：输入置灰命令的全名回车是拦下，不补全成�
         source: "user",
         handling: "text",
         argsHandling: "text",
-        interactive: false,
       },
     ]),
   );

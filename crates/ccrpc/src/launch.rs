@@ -387,11 +387,6 @@ impl LaunchOptions {
         self.mcp_bridge || !self.custom_tools.is_empty() || self.output_schema.is_some()
     }
 
-    /// Builds the interactive `claude` CLI argument list (never includes `-p`).
-    pub fn build_claude_args(&self) -> Result<Vec<String>> {
-        self.build_claude_args_with_bridge(None)
-    }
-
     /// Builds the interactive `claude` CLI argument list, optionally appending the private
     /// bridge `--mcp-config` path without dropping or overwriting user `--mcp-config` entries
     /// (including when `--strict-mcp-config` is passed).
@@ -661,7 +656,7 @@ mod tests {
         assert!(opts.hidden);
         assert_eq!(opts.size, (140, 45));
 
-        let claude = opts.build_claude_args().unwrap();
+        let claude = opts.build_claude_args_with_bridge(None).unwrap();
         assert!(
             claude
                 .windows(2)
@@ -757,7 +752,7 @@ mod tests {
     #[test]
     fn disables_builtin_tools_with_empty_tools_flag() {
         let opts = LaunchOptions::parse_new(&s(&["--tools", ""])).unwrap();
-        let claude = opts.build_claude_args().unwrap();
+        let claude = opts.build_claude_args_with_bridge(None).unwrap();
         assert_eq!(claude, vec!["--tools", ""]);
     }
 
@@ -779,7 +774,7 @@ mod tests {
             .unwrap();
         assert_eq!(opts.max_turns, Some(3));
         assert_eq!(opts.max_budget_usd, Some(0.25));
-        let claude = opts.build_claude_args().unwrap();
+        let claude = opts.build_claude_args_with_bridge(None).unwrap();
         assert!(
             claude.is_empty(),
             "guardrails must stay in ccrpc: {claude:?}"
@@ -828,7 +823,7 @@ mod tests {
                 },
             ]
         );
-        assert!(opts.build_claude_args().unwrap().is_empty());
+        assert!(opts.build_claude_args_with_bridge(None).unwrap().is_empty());
 
         for bad in [
             &["--subscribe-hooks", ""][..],
@@ -857,7 +852,12 @@ mod tests {
         // Default: zero overhead, bridge disabled.
         let plain = LaunchOptions::parse_new(&s(&[])).unwrap();
         assert!(!plain.mcp_bridge_enabled());
-        assert!(plain.build_claude_args().unwrap().is_empty());
+        assert!(
+            plain
+                .build_claude_args_with_bridge(None)
+                .unwrap()
+                .is_empty()
+        );
 
         // --mcp-bridge alone enables bridge with no initial tools.
         let empty_bridge = LaunchOptions::parse_new(&s(&["--mcp-bridge"])).unwrap();
@@ -943,7 +943,12 @@ mod tests {
         let plain = LaunchOptions::parse_new(&s(&[])).unwrap();
         assert!(plain.output_schema.is_none());
         assert!(!plain.mcp_bridge_enabled());
-        assert!(plain.build_claude_args().unwrap().is_empty());
+        assert!(
+            plain
+                .build_claude_args_with_bridge(None)
+                .unwrap()
+                .is_empty()
+        );
 
         // --output-schema enables MCP bridge and auto-allows mcp__ccrpc__structured_output.
         let opts = LaunchOptions::parse_new(&s(&[
