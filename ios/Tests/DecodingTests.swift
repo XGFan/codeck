@@ -106,6 +106,15 @@ final class DecodingTests: XCTestCase {
         guard case .pricesChanged = try HostEvent.decode(Data(#"{"event": "prices-changed-event", "payload": null}"#.utf8)) else {
             return XCTFail()
         }
+        let workerFiles = #"{"event": "worker-files-changed-event", "payload": {"sessionIds": ["w1", "w2"]}}"#
+        guard case .workerFilesChanged(let workerIds) = try HostEvent.decode(Data(workerFiles.utf8)) else {
+            return XCTFail()
+        }
+        XCTAssertEqual(workerIds, ["w1", "w2"])
+        let haaWorkers = #"{"event": "haa-workers-event", "payload": {"workers": "[{\"id\":\"w1\"}]"}}"#
+        guard case .haaWorkers = try HostEvent.decode(Data(haaWorkers.utf8)) else {
+            return XCTFail()
+        }
         guard case .other("connect-state") = try HostEvent.decode(Data(#"{"event": "connect-state", "payload": {}}"#.utf8)) else {
             return XCTFail()
         }

@@ -68,7 +68,7 @@ final class HostModel {
     /// The Host's Connects and `ccrpc ls`.
     let connect = ConnectStore()
 
-    @ObservationIgnored private var rawEventSubscribers: [UUID: (String) -> Void] = [:]
+    @ObservationIgnored private var rawEventSubscribers: [UUID: (HostEvent, String) -> Void] = [:]
     @ObservationIgnored private let store: HostStore
     @ObservationIgnored private let makeClient: (PairedHost, PinnedSession) -> HostClient
     @ObservationIgnored private let makeStream: (PairedHost, PinnedSession) -> EventStream
@@ -115,8 +115,8 @@ final class HostModel {
         if let saved = store.load() { use(saved) }
     }
 
-    /// Subscribes to raw WebSocket event text for the current Host; returns a cancellation closure.
-    func subscribeRawEvents(_ handler: @escaping (String) -> Void) -> () -> Void {
+    /// Subscribes to decoded WebSocket events and their raw JSON text for the current Host; returns a cancellation closure.
+    func subscribeRawEvents(_ handler: @escaping (HostEvent, String) -> Void) -> () -> Void {
         let id = UUID()
         rawEventSubscribers[id] = handler
         return { [weak self] in
@@ -124,12 +124,18 @@ final class HostModel {
         }
     }
 
-    /// Delivers a raw event text to all active subscribers (used by `EventStream` and tests).
-    func emitRawEvent(_ text: String) {
+    /// Delivers a decoded event and its raw JSON text to all active subscribers (used by `EventStream` and tests).
+    func emitRawEvent(_ event: HostEvent, text: String) {
         guard !needsPairing else { return }
         for handler in rawEventSubscribers.values {
-            handler(text)
+            handler(event, text)
         }
+    }
+
+    /// Convenience for tests: decodes `text` once and delivers both the decoded event and raw JSON text.
+    func emitRawEvent(_ text: String) {
+        guard let event = try? HostEvent.decode(Data(text.utf8)) else { return }
+        emitRawEvent(event, text: text)
     }
 
     /// DEBUG-only plaintext loopback path (`127.0.0.1`, no fingerprint, no token).
@@ -407,9 +413,9 @@ final class HostModel {
         connect.reset(client: client)
 
         let stream = makeStream(paired, pinned)
-        stream.onRawMessage = { [weak self] text in
+        stream.onRawMessage = { [weak self] event, text in
             guard let self, self.generation == gen, !self.needsPairing else { return }
-            self.emitRawEvent(text)
+            self.emitRawEvent(event, text: text)
         }
         stream.onEvent = { [weak self] event in
             guard let self, self.generation == gen, !self.needsPairing else { return }
@@ -604,7 +610,7 @@ final class HostModel {
             connect.lsEnded(message)
         case .attention(let ids):
             done = Set(ids)
-        case .indexStatus, .pricesChanged, .other:
+        case .indexStatus, .pricesChanged, .workerFilesChanged, .haaWorkers, .other:
             break
         }
     }
@@ -666,6 +672,11 @@ final class HostModel {
         let gen = generation
         guard let ids = try? await client.attentionDone(), generation == gen else { return }
         done = Set(ids)
+    }
+
+    /// The last reported Live state for `sessionId`, if currently Live.
+    func liveState(for sessionId: String) -> LiveState? {
+        liveStates[sessionId]
     }
 
     /// Applies a full Live snapshot; a Live Session missing from the list means the list is stale.

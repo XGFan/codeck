@@ -187,6 +187,10 @@ struct TranscriptWebView: UIViewRepresentable {
             self.eventBridge = TranscriptEventBridge(
                 boundHostGeneration: boundGen,
                 currentHostGeneration: { [weak model] in model?.generation ?? -1 },
+                liveState: { [weak model] sessionId in
+                    guard let model, model.generation == boundGen else { return nil }
+                    return model.liveState(for: sessionId)
+                },
                 subscribe: { [weak model] handler in
                     guard let model, model.generation == boundGen else { return {} }
                     return model.subscribeRawEvents(handler)
@@ -288,6 +292,7 @@ struct TranscriptWebView: UIViewRepresentable {
 
         private func open(_ url: URL) {
             let (sessionId, agents) = HostWebBridge.shown(by: url)
+            eventBridge.didOpen(url: url)
             web.callAsyncJavaScript(
                 "const p = window.codeckPage; p?.open?.(id, agents); return p?.open != null",
                 arguments: ["id": sessionId, "agents": agents],

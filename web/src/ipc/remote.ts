@@ -334,8 +334,9 @@ export function createRemoteApi(target: string | RemoteTransport): RemoteApi {
     },
     onHaaWorkers: async (cb) => {
       const give = (raw: string) => {
+        if (!haaId) return;
         const workers = parseHaaWorkers(raw);
-        if (workers && haaId) cb(haaId, workers);
+        if (workers) cb(haaId, workers);
       };
       // What came or was asked for after a read went out is newer than its answer.
       let latest = 0;

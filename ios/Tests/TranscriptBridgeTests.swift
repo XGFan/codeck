@@ -689,7 +689,7 @@ final class TranscriptBridgeTests: XCTestCase {
 
         // Second subscriber receives events independently; unsubscribing does not affect others.
         var otherReceived: [String] = []
-        let unsubOther = model.subscribeRawEvents { otherReceived.append($0) }
+        let unsubOther = model.subscribeRawEvents { _, text in otherReceived.append(text) }
         let msg2 = #"{"event":"prices-changed-event","payload":null}"#
         model.emitRawEvent(msg2)
         XCTAssertEqual(pushed, [HostWebBridge.syntheticHello, liveMsg, msg2])
@@ -780,9 +780,274 @@ final class TranscriptBridgeTests: XCTestCase {
         XCTAssertEqual(pushed.count, 2)
         XCTAssertEqual(pushed.last, HostWebBridge.syntheticHello)
 
-        let liveEvent = #"{"event":"live-changed-event","payload":{"live":[]}}"#
+        let liveEvent = #"{"event":"live-changed-event","payload":{"live":[{"sessionId":"s1","state":{"status":"busy","rawStatus":null,"waitingFor":null,"pid":null}}]}}"#
         model.emitRawEvent(liveEvent)
         XCTAssertEqual(pushed.last, liveEvent)
+    }
+
+    // MARK: Event Bridge Filtering (Allowlist, Session Scope, Live Transitions & Preloaded open(_:))
+
+    func testEventBridgeDropsNonTranscriptEventsWithoutPushing() throws {
+        let suite = "TranscriptBridgeTests.dropNonTranscript.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostStore(defaults: defaults, keychain: BridgeMemoryKeychain(), allowLoopback: false)
+        let model = HostModel(store: store)
+
+        let url = HostWebBridge.transcriptURL(sessionId: "s1")
+        var pushed: [String] = []
+        let bridge = TranscriptEventBridge(
+            boundHostGeneration: 1,
+            currentHostGeneration: { 1 },
+            liveState: { model.liveState(for: $0) },
+            subscribe: { model.subscribeRawEvents($0) },
+            push: { pushed.append($0) }
+        )
+
+        bridge.didStartNavigation()
+        bridge.didCommit(url: url)
+        XCTAssertTrue(bridge.pageDidReady(frameURL: url))
+        XCTAssertEqual(pushed, [HostWebBridge.syntheticHello])
+        pushed.removeAll()
+
+        let droppedFrames = [
+            #"{"event":"connect-state-event","payload":{"conn":"c1","sessionId":"s1","state":"busy"}}"#,
+            #"{"event":"connect-removed-event","payload":{"conn":"c1"}}"#,
+            #"{"event":"ccrpc-ls-event","payload":{"ls":"[]"}}"#,
+            #"{"event":"ccrpc-ls-ended-event","payload":{"message":"ended"}}"#,
+            #"{"event":"attention-event","payload":{"done":["s1"]}}"#,
+            #"{"event":"index-status-event","payload":{"state":"idle","indexed":1,"total":1}}"#,
+            #"{"event":"future-unknown-event","payload":{"foo":"bar"}}"#,
+        ]
+        for frame in droppedFrames {
+            model.emitRawEvent(frame)
+        }
+        XCTAssertEqual(pushed, [])
+
+        // Always-forwarded events still arrive intact.
+        let hello = #"{"event":"hello","payload":{"apiVersion":2}}"#
+        let prices = #"{"event":"prices-changed-event","payload":null}"#
+        model.emitRawEvent(hello)
+        model.emitRawEvent(prices)
+        XCTAssertEqual(pushed, [hello, prices])
+    }
+
+    func testEventBridgeFiltersByActiveSessionAndWorkerScope() throws {
+        let suite = "TranscriptBridgeTests.sessionFilter.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostStore(defaults: defaults, keychain: BridgeMemoryKeychain(), allowLoopback: false)
+        let model = HostModel(store: store)
+
+        let workerURL = HostWebBridge.transcriptURL(sessionId: "s1", agents: ["haa:w1"])
+        XCTAssertEqual(HostWebBridge.workerSessionId(from: ["haa:w1"]), "w1")
+        XCTAssertNil(HostWebBridge.workerSessionId(from: ["subagent-1"]))
+        XCTAssertNil(HostWebBridge.workerSessionId(from: ["haa:"]))
+
+        var pushed: [String] = []
+        let bridge = TranscriptEventBridge(
+            boundHostGeneration: 1,
+            currentHostGeneration: { 1 },
+            liveState: { model.liveState(for: $0) },
+            subscribe: { model.subscribeRawEvents($0) },
+            push: { pushed.append($0) }
+        )
+
+        bridge.didStartNavigation()
+        bridge.didCommit(url: workerURL)
+        XCTAssertTrue(bridge.pageDidReady(frameURL: workerURL))
+        pushed.removeAll()
+
+        // Unrelated sessions-changed and worker-files-changed are dropped.
+        model.emitRawEvent(#"{"event":"sessions-changed-event","payload":{"changed":["s2"],"removed":["s3"],"projectsChanged":false}}"#)
+        model.emitRawEvent(#"{"event":"worker-files-changed-event","payload":{"sessionIds":["w2"]}}"#)
+        XCTAssertEqual(pushed, [])
+
+        // Matching active sessionId or workerSessionId in changed, removed, or worker-files-changed are forwarded.
+        let s1Changed = #"{"event":"sessions-changed-event","payload":{"changed":["s1"],"removed":[],"projectsChanged":false}}"#
+        let w1Removed = #"{"event":"sessions-changed-event","payload":{"changed":[],"removed":["w1"],"projectsChanged":false}}"#
+        let w1Files = #"{"event":"worker-files-changed-event","payload":{"sessionIds":["w2","w1"]}}"#
+        let s1Files = #"{"event":"worker-files-changed-event","payload":{"sessionIds":["s1"]}}"#
+        let haaWorkers = #"{"event":"haa-workers-event","payload":{"workers":"[{\"id\":\"w1\"}]"}}"#
+        model.emitRawEvent(s1Changed)
+        model.emitRawEvent(w1Removed)
+        model.emitRawEvent(w1Files)
+        model.emitRawEvent(s1Files)
+        // Viewing a `haa:` worker panel forwards `haa-workers-event` even when parent session is not live.
+        model.emitRawEvent(haaWorkers)
+        XCTAssertEqual(pushed, [s1Changed, w1Removed, w1Files, s1Files, haaWorkers])
+    }
+
+    func testEventBridgeForwardsLiveTransitionsAndGatesHaaWorkersOnLiveState() throws {
+        let suite = "TranscriptBridgeTests.liveFilter.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostStore(defaults: defaults, keychain: BridgeMemoryKeychain(), allowLoopback: false)
+        let model = HostModel(store: store)
+
+        let url = HostWebBridge.transcriptURL(sessionId: "s1")
+        var pushed: [String] = []
+        let bridge = TranscriptEventBridge(
+            boundHostGeneration: 1,
+            currentHostGeneration: { 1 },
+            liveState: { model.liveState(for: $0) },
+            subscribe: { model.subscribeRawEvents($0) },
+            push: { pushed.append($0) }
+        )
+
+        bridge.didStartNavigation()
+        bridge.didCommit(url: url)
+        XCTAssertTrue(bridge.pageDidReady(frameURL: url))
+        pushed.removeAll()
+
+        let haaWorkers = #"{"event":"haa-workers-event","payload":{"workers":"[]"}}"#
+        // Idle session drops haa-workers-event and unrelated live-changed-event snapshots.
+        model.emitRawEvent(haaWorkers)
+        model.emitRawEvent(#"{"event":"live-changed-event","payload":{"live":[{"sessionId":"s2","state":{"status":"busy","rawStatus":null,"waitingFor":null,"pid":2}}]}}"#)
+        XCTAssertEqual(pushed, [])
+
+        // Active session enters live set -> forwarded, and subsequent haa-workers-event is forwarded.
+        let s1Busy = #"{"event":"live-changed-event","payload":{"live":[{"sessionId":"s1","state":{"status":"busy","rawStatus":null,"waitingFor":null,"pid":1}},{"sessionId":"s2","state":{"status":"busy","rawStatus":null,"waitingFor":null,"pid":2}}]}}"#
+        model.emitRawEvent(s1Busy)
+        model.emitRawEvent(haaWorkers)
+        XCTAssertEqual(pushed, [s1Busy, haaWorkers])
+
+        // Unrelated session changes while s1 stays identically busy -> dropped.
+        model.emitRawEvent(#"{"event":"live-changed-event","payload":{"live":[{"sessionId":"s1","state":{"status":"busy","rawStatus":null,"waitingFor":null,"pid":1}}]}}"#)
+        XCTAssertEqual(pushed.count, 2)
+
+        // Active session changes state (busy -> waiting) -> forwarded.
+        let s1Waiting = #"{"event":"live-changed-event","payload":{"live":[{"sessionId":"s1","state":{"status":"waiting","rawStatus":"waiting","waitingFor":"permission","pid":1}}]}}"#
+        model.emitRawEvent(s1Waiting)
+        XCTAssertEqual(pushed.last, s1Waiting)
+
+        // Active session leaves live set -> forwarded, and subsequent haa-workers-event is dropped again.
+        let s1Gone = #"{"event":"live-changed-event","payload":{"live":[]}}"#
+        model.emitRawEvent(s1Gone)
+        model.emitRawEvent(haaWorkers)
+        XCTAssertEqual(pushed, [s1Busy, haaWorkers, s1Waiting, s1Gone])
+
+        // Repeated empty snapshot while already non-live -> dropped.
+        model.emitRawEvent(s1Gone)
+        XCTAssertEqual(pushed.count, 4)
+    }
+
+    func testEventBridgeUpdatesScopeOnDidOpenForPreloadedEmptyPage() throws {
+        let suite = "TranscriptBridgeTests.preloadedOpen.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostStore(defaults: defaults, keychain: BridgeMemoryKeychain(), allowLoopback: false)
+        let model = HostModel(store: store)
+        // Seed s2 as already live in HostModel before opening it in a preloaded page.
+        model.apply(LiveChanged(live: [
+            LiveEntry(sessionId: "s2", state: LiveState(status: .busy, rawStatus: nil, waitingFor: nil, pid: 42)),
+        ]))
+
+        let emptyNav = HostWebBridge.withNavID(HostWebBridge.emptyPageURL, navID: "pre-1")
+        var pushed: [String] = []
+        let bridge = TranscriptEventBridge(
+            boundHostGeneration: 1,
+            currentHostGeneration: { 1 },
+            liveState: { model.liveState(for: $0) },
+            subscribe: { model.subscribeRawEvents($0) },
+            push: { pushed.append($0) }
+        )
+
+        bridge.didStartNavigation(expectedNavID: "pre-1")
+        bridge.didCommit(url: emptyNav)
+        XCTAssertTrue(bridge.pageDidReady(frameURL: emptyNav))
+        XCTAssertNil(bridge.activeSessionId)
+        pushed.removeAll()
+
+        // While still on emptyPageURL, session-scoped events are dropped.
+        let s2Changed = #"{"event":"sessions-changed-event","payload":{"changed":["s2"],"removed":[],"projectsChanged":false}}"#
+        model.emitRawEvent(s2Changed)
+        XCTAssertEqual(pushed, [])
+
+        // Switching to s2 in place via open(_:) updates activeSessionId and seeds live state from HostModel.
+        bridge.didOpen(url: HostWebBridge.transcriptURL(sessionId: "s2"))
+        XCTAssertEqual(bridge.activeSessionId, "s2")
+        let haaWorkers = #"{"event":"haa-workers-event","payload":{"workers":"[]"}}"#
+        let s2LeavesLive = #"{"event":"live-changed-event","payload":{"live":[]}}"#
+        model.emitRawEvent(s2Changed)
+        model.emitRawEvent(haaWorkers)
+        model.emitRawEvent(s2LeavesLive)
+        XCTAssertEqual(pushed, [s2Changed, haaWorkers, s2LeavesLive])
+    }
+
+    func testEventBridgeMultiSessionBackgroundWorkloadProducesZeroIPCCallsAndBytes() throws {
+        let suite = "TranscriptBridgeTests.benchmark.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = HostStore(defaults: defaults, keychain: BridgeMemoryKeychain(), allowLoopback: false)
+        let model = HostModel(store: store)
+
+        let idleURL = HostWebBridge.transcriptURL(sessionId: "idle-session")
+        var forwardedCalls = 0
+        var forwardedBytes = 0
+        let bridge = TranscriptEventBridge(
+            boundHostGeneration: 1,
+            currentHostGeneration: { 1 },
+            liveState: { model.liveState(for: $0) },
+            subscribe: { model.subscribeRawEvents($0) },
+            push: { text in
+                forwardedCalls += 1
+                forwardedBytes += text.utf8.count
+            }
+        )
+
+        bridge.didStartNavigation()
+        bridge.didCommit(url: idleURL)
+        XCTAssertTrue(bridge.pageDidReady(frameURL: idleURL))
+        // Reset counters after the initial synthetic hello.
+        forwardedCalls = 0
+        forwardedBytes = 0
+
+        let bgSessions = (1...5).map { "bg-\($0)" }
+        let bgWorkers = (1...5).map { "worker-\($0)" }
+        let toolPayload = String(repeating: "x", count: 32 * 1024)
+
+        // Replay 10s of 5 active background sessions: 500 connect-state-event (10 Hz * 5 * 10s)
+        // + 100 sessions-changed + 50 worker-files-changed + 20 live-changed + 20 haa-workers
+        // + 10 index-status + 5 attention + 5 ccrpc-ls + 1 connect-removed + 1 ccrpc-ls-ended = 712 frames.
+        for i in 0..<500 {
+            let sid = bgSessions[i % bgSessions.count]
+            let text = #"{"event":"connect-state-event","payload":{"conn":"c\#(i % 5)","sessionId":"\#(sid)","state":"busy","detail":"\#(toolPayload)"}}"#
+            model.emitRawEvent(.connectState(ConnState(conn: "c\(i % 5)")), text: text)
+        }
+        for i in 0..<100 {
+            let sid = bgSessions[i % bgSessions.count]
+            let text = #"{"event":"sessions-changed-event","payload":{"changed":["\#(sid)"],"removed":[],"projectsChanged":false}}"#
+            model.emitRawEvent(.sessionsChanged(SessionsChanged(changed: [sid], removed: [], projectsChanged: false)), text: text)
+        }
+        for i in 0..<50 {
+            let wid = bgWorkers[i % bgWorkers.count]
+            let text = #"{"event":"worker-files-changed-event","payload":{"sessionIds":["\#(wid)"]}}"#
+            model.emitRawEvent(.workerFilesChanged(sessionIds: [wid]), text: text)
+        }
+        for i in 0..<20 {
+            let sid = bgSessions[i % bgSessions.count]
+            let entry = LiveEntry(sessionId: sid, state: LiveState(status: i.isMultiple(of: 2) ? .busy : .waiting, rawStatus: nil, waitingFor: nil, pid: i))
+            let text = #"{"event":"live-changed-event","payload":{"live":[{"sessionId":"\#(sid)","state":{"status":"busy","rawStatus":null,"waitingFor":null,"pid":\#(i)}}]}}"#
+            model.emitRawEvent(.liveChanged(LiveChanged(live: [entry])), text: text)
+        }
+        for _ in 0..<20 {
+            model.emitRawEvent(.haaWorkers, text: #"{"event":"haa-workers-event","payload":{"workers":"[]"}}"#)
+        }
+        for _ in 0..<10 {
+            model.emitRawEvent(.indexStatus, text: #"{"event":"index-status-event","payload":{}}"#)
+        }
+        for _ in 0..<5 {
+            model.emitRawEvent(.attention(done: bgSessions), text: #"{"event":"attention-event","payload":{"done":["bg-1"]}}"#)
+        }
+        for _ in 0..<5 {
+            model.emitRawEvent(.ccrpcLs("[]"), text: #"{"event":"ccrpc-ls-event","payload":{"ls":"[]"}}"#)
+        }
+        model.emitRawEvent(.connectRemoved(conn: "c0"), text: #"{"event":"connect-removed-event","payload":{"conn":"c0"}}"#)
+        model.emitRawEvent(.ccrpcLsEnded(message: "done"), text: #"{"event":"ccrpc-ls-ended-event","payload":{"message":"done"}}"#)
+
+        XCTAssertEqual(forwardedCalls, 0)
+        XCTAssertEqual(forwardedBytes, 0)
     }
 
     private func parseJSONDict(_ text: String?) -> [String: Any]? {

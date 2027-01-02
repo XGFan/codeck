@@ -42,6 +42,10 @@ enum HostEvent: Sendable {
     case ccrpcLsEnded(message: String)
     /// The 「已完成」 Sessions, all of them.
     case attention(done: [String])
+    /// Files of haa Worker conversations changed (`worker-files-changed-event`).
+    case workerFilesChanged(sessionIds: [String])
+    /// `haa ls --all --json --watch` updated the Worker list (`haa-workers-event`).
+    case haaWorkers
     /// An event this version of the app does not use (later additions).
     case other(String)
 
@@ -52,6 +56,7 @@ enum HostEvent: Sendable {
     private struct Ls: Decodable { var ls: String }
     private struct LsEnded: Decodable { var message: String }
     private struct Attention: Decodable { var done: [String] }
+    private struct WorkerFilesChanged: Decodable { var sessionIds: [String] }
 
     static func decode(_ data: Data) throws -> HostEvent {
         let decoder = JSONDecoder()
@@ -77,6 +82,10 @@ enum HostEvent: Sendable {
             return .ccrpcLsEnded(message: try decoder.decode(Payload<LsEnded>.self, from: data).payload.message)
         case "attention-event":
             return .attention(done: try decoder.decode(Payload<Attention>.self, from: data).payload.done)
+        case "worker-files-changed-event":
+            return .workerFilesChanged(sessionIds: try decoder.decode(Payload<WorkerFilesChanged>.self, from: data).payload.sessionIds)
+        case "haa-workers-event":
+            return .haaWorkers
         default:
             return .other(name)
         }

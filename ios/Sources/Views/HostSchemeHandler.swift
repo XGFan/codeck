@@ -51,6 +51,13 @@ enum HostWebBridge {
         )
     }
 
+    /// Extracts the `haa:` worker session ID from the top of the `agents` stack, if viewing a worker panel.
+    static func workerSessionId(from agents: [String]) -> String? {
+        guard let last = agents.last, last.hasPrefix("haa:") else { return nil }
+        let id = String(last.dropFirst(4))
+        return id.isEmpty ? nil : id
+    }
+
     /// Appends (or replaces) a per-navigation `nav=<navID>` query item so reloading the same
     /// logical URL produces a distinct document URL for `ready` and message matching.
     static func withNavID(_ url: URL, navID: String = UUID().uuidString) -> URL {
@@ -424,30 +431,36 @@ final class HostRPCMessageHandler: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
-/// Manages pushing raw Host events into a Transcript page after `didCommit` and a matching `ready` message.
-/// Bound to a single Host generation and tracks committed page URL + reload generation so stale pages
-/// never receive events.
+/// Manages pushing filtered Host events into a Transcript page after `didCommit` and a matching `ready` message.
+/// Bound to a single Host generation and tracks committed page URL, active session/worker scope, and reload
+/// generation so stale pages never receive events and irrelevant background events never cross WebKit IPC.
 @MainActor
 final class TranscriptEventBridge {
     let boundHostGeneration: Int
     private let currentHostGeneration: () -> Int
-    private let subscribe: (@escaping (String) -> Void) -> () -> Void
+    private let liveState: (String) -> LiveState?
+    private let subscribe: (@escaping (HostEvent, String) -> Void) -> () -> Void
     private let push: (String) -> Void
 
     private var pageGeneration = 0
     private var expectedNavID: String?
     private var committedURL: URL?
+    private(set) var activeSessionId: String?
+    private(set) var activeWorkerSessionId: String?
+    private var activeLiveState: LiveState?
     private var ready = false
     private var unsubscribe: (() -> Void)?
 
     init(
         boundHostGeneration: Int,
         currentHostGeneration: @escaping () -> Int,
-        subscribe: @escaping (@escaping (String) -> Void) -> () -> Void,
+        liveState: @escaping (String) -> LiveState? = { _ in nil },
+        subscribe: @escaping (@escaping (HostEvent, String) -> Void) -> () -> Void,
         push: @escaping (String) -> Void
     ) {
         self.boundHostGeneration = boundHostGeneration
         self.currentHostGeneration = currentHostGeneration
+        self.liveState = liveState
         self.subscribe = subscribe
         self.push = push
     }
@@ -457,6 +470,7 @@ final class TranscriptEventBridge {
     func didStartNavigation(expectedNavID: String? = nil) {
         stop()
         committedURL = nil
+        updateScope(url: nil)
         self.expectedNavID = expectedNavID
     }
 
@@ -465,13 +479,22 @@ final class TranscriptEventBridge {
         stop()
         guard currentHostGeneration() == boundHostGeneration else {
             committedURL = nil
+            updateScope(url: nil)
             return
         }
         if let expectedNavID, HostWebBridge.navID(of: url) != expectedNavID {
             committedURL = nil
+            updateScope(url: nil)
             return
         }
         committedURL = url
+        updateScope(url: url)
+    }
+
+    /// Updates the displayed session and optional `haa:` worker scope when a reused or preloaded page switches
+    /// sessions in place via `window.codeckPage.open(...)` without a navigation.
+    func didOpen(url: URL) {
+        updateScope(url: url)
     }
 
     /// Called only on a real `{ type: "ready" }` message from the page (never on the 1.5s display fallback).
@@ -501,12 +524,58 @@ final class TranscriptEventBridge {
         if ready, unsubscribe == nil { start() }
     }
 
+    /// Evaluates whether `event` should be forwarded to the currently displayed page, updating tracked live state.
+    func shouldForward(_ event: HostEvent) -> Bool {
+        switch event {
+        case .hello, .pricesChanged:
+            return true
+        case .sessionsChanged(let change):
+            return matchesActiveSession(change.changed) || matchesActiveSession(change.removed)
+        case .workerFilesChanged(let sessionIds):
+            return matchesActiveSession(sessionIds)
+        case .liveChanged(let snapshot):
+            guard let sessionId = activeSessionId else { return false }
+            let nextState = snapshot.live.first(where: { $0.sessionId == sessionId })?.state
+            guard nextState != activeLiveState else { return false }
+            activeLiveState = nextState
+            return true
+        case .haaWorkers:
+            return activeWorkerSessionId != nil || activeLiveState != nil
+        case .connectState, .connectRemoved, .ccrpcLs, .ccrpcLsEnded, .attention, .indexStatus, .other:
+            return false
+        }
+    }
+
+    private func updateScope(url: URL?) {
+        guard let url else {
+            activeSessionId = nil
+            activeWorkerSessionId = nil
+            activeLiveState = nil
+            return
+        }
+        let shown = HostWebBridge.shown(by: url)
+        activeSessionId = shown.sessionId.isEmpty ? nil : shown.sessionId
+        activeWorkerSessionId = HostWebBridge.workerSessionId(from: shown.agents)
+        syncLiveState()
+    }
+
+    private func syncLiveState() {
+        activeLiveState = activeSessionId.flatMap(liveState)
+    }
+
+    private func matchesActiveSession(_ ids: [String]) -> Bool {
+        if let activeSessionId, ids.contains(activeSessionId) { return true }
+        if let activeWorkerSessionId, ids.contains(activeWorkerSessionId) { return true }
+        return false
+    }
+
     private func start() {
         let pageGen = pageGeneration
+        syncLiveState()
         // Push a synthetic hello first so the page runs its initial resync after mounting subscriptions (and takes
         // what it missed while paused).
         push(HostWebBridge.syntheticHello)
-        unsubscribe = subscribe { [weak self] text in
+        unsubscribe = subscribe { [weak self] event, text in
             guard let self else { return }
             guard self.ready,
                   self.pageGeneration == pageGen,
@@ -515,6 +584,7 @@ final class TranscriptEventBridge {
                 self.stop()
                 return
             }
+            guard self.shouldForward(event) else { return }
             self.push(text)
         }
     }

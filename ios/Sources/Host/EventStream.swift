@@ -6,8 +6,8 @@ import Foundation
 final class EventStream {
     /// Every decoded event, `hello` included.
     var onEvent: (HostEvent) -> Void = { _ in }
-    /// Every raw text message received on the socket, forwarded verbatim to the Transcript page.
-    var onRawMessage: (String) -> Void = { _ in }
+    /// Every decoded event alongside its raw text message, for Transcript pages to filter before forwarding.
+    var onRawMessage: (HostEvent, String) -> Void = { _, _ in }
     /// The socket closed or could not connect; `attempt` counts consecutive failures from 0.
     var onDisconnect: (_ attempt: Int, _ certificateChanged: Bool) -> Void = { _, _ in }
 
@@ -79,20 +79,22 @@ final class EventStream {
             do {
                 while !Task.isCancelled {
                     let data: Data
+                    let text: String?
                     switch try await task.receive() {
-                    case .string(let text):
-                        onRawMessage(text)
-                        data = Data(text.utf8)
+                    case .string(let s):
+                        text = s
+                        data = Data(s.utf8)
                     case .data(let bytes):
-                        if let text = String(data: bytes, encoding: .utf8) {
-                            onRawMessage(text)
-                        }
+                        text = String(data: bytes, encoding: .utf8)
                         data = bytes
                     @unknown default:
                         continue
                     }
                     guard let event = try? HostEvent.decode(data) else { continue }
                     if case .hello = event { attempt = 0 }
+                    if let text {
+                        onRawMessage(event, text)
+                    }
                     onEvent(event)
                 }
             } catch {

@@ -77,4 +77,43 @@ describe("remote api", () => {
     stub({ body: { result: [1] } });
     await expect(createRemoteApi("http://h:1").listProjects()).resolves.toEqual([1]);
   });
+
+  it("skips parsing haa-workers-event inner JSON when haaWatch is inactive", async () => {
+    let emit: ((text: string) => void) | null = null;
+    const api = createRemoteApi({
+      rpc: async () => ({ result: "[]" }),
+      events: {
+        subscribe(onMessage) {
+          emit = onMessage;
+          return () => {
+            emit = null;
+          };
+        },
+      },
+    });
+    const received: unknown[] = [];
+    const unlisten = await api.onHaaWorkers((id, workers) => received.push([id, workers]));
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      const inner = JSON.stringify([{ id: "w1", owner: "s1", name: "alpha", state: "running", tokens: 1 }]);
+      const frame = JSON.stringify({ event: "haa-workers-event", payload: { workers: inner } });
+
+      // While haaId is 0, only the outer envelope is parsed; parseHaaWorkers is skipped.
+      emit!(frame);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(received).toEqual([]);
+
+      // Once haaWatch is active, both outer envelope and inner workers JSON are parsed.
+      parseSpy.mockClear();
+      await api.haaWatch(true, 7);
+      await vi.waitFor(() => expect(received).toHaveLength(1));
+      parseSpy.mockClear();
+      emit!(frame);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(received.at(-1)).toEqual([7, [expect.objectContaining({ id: "w1", name: "alpha" })]]);
+    } finally {
+      parseSpy.mockRestore();
+      unlisten();
+    }
+  });
 });
