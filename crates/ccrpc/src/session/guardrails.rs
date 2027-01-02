@@ -114,15 +114,21 @@ impl GuardrailLedger {
         }
     }
 
-    /// A `turn_end` is about to go out: the limit now reached, if any.
-    pub fn record_turn_end(&mut self) -> Option<GuardrailStop> {
-        self.turns_used += 1;
+    /// Whether a turn or budget limit is already reached (e.g. used to avoid blocking `Stop`
+    /// for structured output retries once a guardrail has been hit).
+    pub fn limit_reached(&self) -> Option<GuardrailStop> {
         self.budget_reached().or_else(|| {
             self.limits
                 .max_turns
                 .is_some_and(|max| self.turns_used >= max)
                 .then_some(GuardrailStop::MaxTurns)
         })
+    }
+
+    /// A `turn_end` is about to go out: the limit now reached, if any.
+    pub fn record_turn_end(&mut self) -> Option<GuardrailStop> {
+        self.turns_used += 1;
+        self.limit_reached()
     }
 
     fn total_cost_usd(&self) -> Option<f64> {

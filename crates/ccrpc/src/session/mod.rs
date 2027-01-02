@@ -43,6 +43,7 @@ mod reported;
 mod requests;
 mod rewind;
 mod startup;
+mod structured;
 mod tasks;
 mod turn;
 
@@ -227,6 +228,8 @@ pub struct Engine {
     mcp_bridge: Option<crate::mcp::McpBridgeServer>,
     /// In-flight custom tool calls awaiting `answer_tool_call`.
     pending_tool_calls: mcp::PendingToolCalls,
+    /// Structured output JSON Schema & per-turn capture state.
+    structured: structured::StructuredOutputState,
     /// Monotonic counter incremented when a blocking `UserPromptSubmit` hook blocks a prompt.
     blocked_prompt_seq: u64,
     /// Something typed by hand was in the input box as that prompt was blocked: Claude Code adds the
@@ -299,7 +302,7 @@ pub struct Engine {
     /// `new`: a prompt among claude's arguments may have gone in before the hook socket was bound
     /// (see [`Engine::see_launch_prompt`]).
     pub(super) launch_prompt_due: bool,
-    /// claude's arguments, that prompt among them.
+    /// claude's arguments as the caller gave them, that prompt among them.
     pub(super) launch_args: Vec<String>,
     /// claude was idle before any turn.
     launch_idle: bool,
@@ -526,6 +529,7 @@ impl Engine {
             pending_hook_seq: 0,
             mcp_bridge: None,
             pending_tool_calls: mcp::PendingToolCalls::default(),
+            structured: structured::StructuredOutputState::default(),
             blocked_prompt_seq: 0,
             blocked_over_draft: false,
             pre_tools: VecDeque::new(),
@@ -955,6 +959,7 @@ impl Engine {
                 self.info_sent = None;
                 self.clear_pending_hooks();
                 self.clear_pending_tool_calls();
+                self.structured.on_session_changed();
                 self.reported.clear();
                 self.announced = None;
                 self.tasks_sent = None;
@@ -1129,6 +1134,9 @@ impl Engine {
             self.on_tx(ev);
         }
         self.read_title();
+        // Taken before the hooks are read: a call's PreToolUse, which says whether a Subagent makes it,
+        // came before it.
+        let mcp_events = self.take_mcp_events();
         let defer_early_hooks =
             self.quiet && self.hook_subs.read().is_ok_and(|g| !g.list().is_empty());
         if !defer_early_hooks {
@@ -1159,7 +1167,7 @@ impl Engine {
             self.answered_until = None;
         }
         self.prune_dead_hooks();
-        self.poll_mcp_bridge();
+        self.on_mcp_events(mcp_events);
         self.update_state();
         if !defer_early_hooks {
             self.see_launch_prompt();
@@ -1735,7 +1743,15 @@ impl Engine {
             Command::SetLimits {
                 max_turns,
                 max_budget_usd,
-            } => Ok(self.guardrails.set_limits(*max_turns, *max_budget_usd)),
+            } => {
+                // A turn limit holds for input to come: the launch prompt, let through by the
+                // limits so far, keeps its turn.
+                if self.launch_turn && self.guardrails.check_before_input(false).is_ok() {
+                    self.turns.confirm();
+                    self.launch_turn = false;
+                }
+                Ok(self.guardrails.set_limits(*max_turns, *max_budget_usd))
+            }
             Command::Steer { input } => self.steer_input(input),
             Command::Abort => self.abort(),
             Command::CloseBtw => self.close_btw(),

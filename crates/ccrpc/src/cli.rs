@@ -22,7 +22,8 @@ const USAGE: &str = "用法：ccrpc [--toh-state-dir DIR] [--claude-config-dir D
             [--add-dir DIR]… [--mcp-config PATH|JSON]… [--strict-mcp-config]
             [--setting-sources LIST] [--agents JSON|@FILE]
             [--max-turns N] [--max-budget-usd USD] [--subscribe-hooks LIST]
-            [--mcp-bridge] [--tool JSON|@FILE]… [--tool-file FILE]… [-- claude 参数…]
+            [--mcp-bridge] [--tool JSON|@FILE]… [--tool-file FILE]…
+            [--output-schema JSON|@FILE] [-- claude 参数…]
   ccrpc new … --fork <sessionId> [--fork-at <uuid>] [--fork-restore conversation|both] [--fork-title 标题] [-- claude 参数…]
   ccrpc attach [--log FILE] <Holder ID | sessionId>
   ccrpc ls [--json [--watch]]

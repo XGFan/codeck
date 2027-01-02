@@ -43,6 +43,7 @@ anyhow = "1"
 base64 = "0.22"
 ruzstd = "0.9.1"
 alacritty_terminal = "0.26"
+jsonschema = { version = "0.68.0", default-features = false }
 toh-proto = { git = "ssh://git@github.com/XGFan/toh.git", branch = "master" }
 
 tauri = { version = "2.12.1", features = ["specta"] }

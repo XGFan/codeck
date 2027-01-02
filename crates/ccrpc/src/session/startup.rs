@@ -190,10 +190,15 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     };
     let mcp_bridge = if opts.mcp_bridge_enabled() {
         let exe = std::env::current_exe().context("找不到当前 ccrpc 可执行文件路径")?;
-        Some(crate::mcp::McpBridgeServer::start(
+        let internal_tool = opts
+            .output_schema
+            .as_ref()
+            .map(crate::structured::CompiledSchema::mcp_tool_def);
+        Some(crate::mcp::McpBridgeServer::start_with_internal(
             &hook::state_dir(),
             &exe,
             opts.custom_tools.clone(),
+            internal_tool,
         )?)
     } else {
         None
@@ -268,13 +273,15 @@ fn new(roots: &Roots, args: &[String]) -> Result<()> {
     let mut e = Engine::open(roots.clone(), &pane, Out::stdout())?;
     e.set_initial_limits(opts.max_turns, opts.max_budget_usd);
     e.set_initial_hooks(opts.subscribe_hooks, extra_registered);
+    e.set_initial_output_schema(opts.output_schema);
     if let Some(bridge) = mcp_bridge {
         e.set_mcp_bridge(bridge);
     }
     e.starting_marker = starting_marker;
     e.made_pane = fork.is_none();
     e.launch_prompt_due = fork.is_none();
-    e.launch_args = claude_args;
+    // Not those ccrpc adds itself: `plan` typed by hand is not `--permission-mode`'s.
+    e.launch_args = opts.extra_claude_args;
     e.fork = fork;
     run_engine(e)
 }
