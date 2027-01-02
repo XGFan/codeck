@@ -31,6 +31,8 @@ struct Inner {
     cv: Condvar,
     /// Also woken on every frame (the engine loop).
     wake: Mutex<Option<Arc<Wake>>>,
+    #[cfg(test)]
+    screen_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl Inner {
@@ -83,6 +85,8 @@ impl HolderConn {
             }),
             cv: Condvar::new(),
             wake: Mutex::new(None),
+            #[cfg(test)]
+            screen_calls: std::sync::atomic::AtomicUsize::new(0),
         });
         let writer = Arc::new(Mutex::new(stream));
         let shared = inner.clone();
@@ -192,7 +196,45 @@ impl HolderConn {
 
     /// Current screen as kept from the stream.
     pub fn screen(&self) -> Screen {
+        #[cfg(test)]
+        self.inner
+            .screen_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.lock().vt.screen()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(vt: Vt) -> HolderConn {
+        let (a, _b) = UnixStream::pair().unwrap();
+        let size = vt.size();
+        HolderConn {
+            writer: Arc::new(Mutex::new(a)),
+            inner: Arc::new(Inner {
+                m: Mutex::new(Shared {
+                    vt,
+                    seen: 1,
+                    snaps: 1,
+                    size: Some(size),
+                    exit: None,
+                    closed: false,
+                }),
+                cv: Condvar::new(),
+                wake: Mutex::new(None),
+                screen_calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn screen_calls(&self) -> usize {
+        self.inner
+            .screen_calls
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bump_generation(&self) {
+        self.inner.lock().seen += 1;
     }
 
     /// Screen generation: changes whenever the screen may have changed.

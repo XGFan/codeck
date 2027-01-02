@@ -1621,3 +1621,86 @@ fn queue_texts(t: &Tailer) -> Vec<String> {
         .map(|q| q.text.clone().unwrap_or_default())
         .collect()
 }
+
+#[test]
+fn poll_handles_unchanged_grown_truncated_and_missing_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("s.jsonl");
+
+    // Missing file: empty poll, main_len is None.
+    let mut t = Tailer::new(&main);
+    assert!(t.poll().is_empty());
+    assert_eq!(t.main_len(), None);
+    assert_eq!(t.read_to(), 0);
+
+    // Initial write.
+    let l1 = prompt("u1", None, "first", 1);
+    let l2 = prompt("u2", Some("u1"), "second", 2);
+    write_lines(&main, std::slice::from_ref(&l1));
+    let len1 = std::fs::metadata(&main).unwrap().len();
+    let evs = t.poll();
+    assert_eq!(t.main_len(), Some(len1));
+    assert_eq!(t.read_to(), len1);
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, TxEvent::UserPrompt { text, .. } if text == "first"))
+    );
+
+    // Unchanged file: short-circuits cleanly, keeps main_len and offset.
+    assert!(t.poll().is_empty());
+    assert_eq!(t.main_len(), Some(len1));
+    assert_eq!(t.read_to(), len1);
+
+    // Grown file: reads only the appended line.
+    write_lines(&main, &[l1, l2]);
+    let len2 = std::fs::metadata(&main).unwrap().len();
+    assert!(len2 > len1);
+    let evs = t.poll();
+    assert_eq!(t.main_len(), Some(len2));
+    assert_eq!(t.read_to(), len2);
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, TxEvent::UserPrompt { text, .. } if text == "second"))
+    );
+
+    // Truncated / replaced with a shorter file: resets and re-reads from 0.
+    let shorter = prompt("u3", None, "reset", 3);
+    write_lines(&main, &[shorter]);
+    let len3 = std::fs::metadata(&main).unwrap().len();
+    assert!(len3 < len2);
+    let evs = t.poll();
+    assert_eq!(t.main_len(), Some(len3));
+    assert_eq!(t.read_to(), len3);
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, TxEvent::UserPrompt { text, .. } if text == "reset"))
+    );
+
+    // Truncated to 0 bytes: resets offset to 0, main_len is Some(0), no events.
+    std::fs::write(&main, b"").unwrap();
+    assert!(t.poll().is_empty());
+    assert_eq!(t.main_len(), Some(0));
+    assert_eq!(t.read_to(), 0);
+}
+
+#[test]
+fn poll_subagents_in_deterministic_btreemap_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("s.jsonl");
+    write_lines(&main, &[prompt("u1", None, "go", 1)]);
+    let sub_dir = subagents_dir(&main);
+    std::fs::create_dir_all(&sub_dir).unwrap();
+    for id in ["z_agent", "a_agent", "m_agent"] {
+        write_lines(
+            &sub_dir.join(format!("agent-{id}.jsonl")),
+            &[prompt(&format!("u-{id}"), None, id, 1)],
+        );
+    }
+    let mut t = Tailer::new(&main);
+    let evs = t.poll();
+    let order: Vec<&str> = blocks(&evs)
+        .into_iter()
+        .filter_map(|b| b.agent_id.as_deref())
+        .collect();
+    assert_eq!(order, vec!["a_agent", "m_agent", "z_agent"]);
+}

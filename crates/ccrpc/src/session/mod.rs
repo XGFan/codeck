@@ -334,6 +334,9 @@ pub struct Engine {
     followed: Option<u32>,
     /// The Pane's claude's `parkedJobId`, as last read.
     parked_job: Option<String>,
+    /// Metadata caches for the Pane's and followed background claude's `<pid>.json` files.
+    pane_pf_cache: procfile::ProcfileCache,
+    followed_pf_cache: procfile::ProcfileCache,
     /// The Pane's claude's lock, kept while its conversation is followed in the background: no
     /// other ccrpc attaches meanwhile (even while the background claude is stopped).
     pane_lock: Option<std::fs::File>,
@@ -582,6 +585,8 @@ impl Engine {
             claude_pid: None,
             followed: None,
             parked_job: None,
+            pane_pf_cache: procfile::ProcfileCache::default(),
+            followed_pf_cache: procfile::ProcfileCache::default(),
             pane_lock: None,
             claude_seen_at: None,
             last_locate: None,
@@ -735,6 +740,8 @@ impl Engine {
             && let Some(p) = locate::find_claude_under(&table, self.shell_pid)
         {
             self.claude_pid = Some(p.pid);
+            self.pane_pf_cache.invalidate();
+            self.followed_pf_cache.invalidate();
             self.claude_seen_at = Some(Instant::now());
             // Listen before reading the check-in: a SessionStart in between still reaches us.
             match HookServer::bind_with_subs(
@@ -823,6 +830,14 @@ impl Engine {
         let Some(pane_pid) = self.claude_pid else {
             return;
         };
+        if let (Some(b), Some(job)) = (self.followed, self.parked_job.as_deref())
+            && let Some((changed, pf)) = self.followed_pf_cache.job_process_at(&self.roots, b, job)
+        {
+            if changed || self.pf.is_none() {
+                self.pf = Some(pf.clone());
+            }
+            return;
+        }
         let (pid, pf, sid, path) =
             match locate::moved(&self.roots, &self.state_dir, self.parked_job.as_deref()) {
                 locate::Moved::In { pf, checkin } => {
@@ -900,6 +915,8 @@ impl Engine {
             }
         }
         self.followed = pid;
+        self.followed_pf_cache.invalidate();
+        self.pane_pf_cache.invalidate();
         if pf.is_some() {
             self.pf = pf;
         }
@@ -1106,21 +1123,20 @@ impl Engine {
                 self.gone();
                 return;
             }
-            if let Some((pf, job)) = procfile::read_with_job(&self.roots, pid) {
-                self.parked_job = job.parked_job_id;
-                if self.followed.is_none() {
-                    self.pf = Some(pf);
+            if let Some((changed, pf, job)) = self.pane_pf_cache.read_with_job(&self.roots, pid) {
+                if changed {
+                    if self.parked_job != job.parked_job_id {
+                        self.parked_job = job.parked_job_id.clone();
+                        self.followed_pf_cache.invalidate();
+                    }
+                    if self.followed.is_none() {
+                        self.pf = Some(pf.clone());
+                    }
+                } else if self.followed.is_none() && self.pf.is_none() {
+                    self.pf = Some(pf.clone());
                 }
             }
             self.follow_moved();
-            if let Some(b) = self.followed
-                && let Some(pf) = self
-                    .parked_job
-                    .as_deref()
-                    .and_then(|j| procfile::job_process_at(&self.roots, b, j))
-            {
-                self.pf = Some(pf);
-            }
         }
         self.follow_checkin();
         self.update_watches();
@@ -1323,14 +1339,17 @@ impl Engine {
 
     /// The title, once the transcript grew (titles are appended like everything else).
     fn read_title(&mut self) {
-        let Some(path) = self.tailer.as_ref().map(|t| t.main_path().to_path_buf()) else {
+        let Some((path, len)) = self
+            .tailer
+            .as_ref()
+            .and_then(|t| Some((t.main_path().to_path_buf(), t.main_len()?)))
+        else {
             return;
         };
-        let len = std::fs::metadata(&path).ok().map(|m| m.len());
-        if len.is_none() || len == self.title_len {
+        if Some(len) == self.title_len {
             return;
         }
-        self.title_len = len;
+        self.title_len = Some(len);
         self.title = self.title_tail.read(&path);
     }
 
@@ -1343,14 +1362,15 @@ impl Engine {
             && self
                 .looked_at
                 .is_none_or(|t| t.elapsed() >= Duration::from_millis(300));
-        if fresh && let Ok(s) = self.screen() {
+        let screen = if fresh { self.screen().ok() } else { None };
+        if let Some(s) = screen.as_ref() {
             if let Some(m) = recognize::permission_mode(&s.lines) {
                 self.screen_mode = Some(m.name().to_string());
             }
             if let Some(e) = recognize::effort(&s.lines) {
                 self.effort = Some(e);
             }
-            self.see_feedback_draft(&s);
+            self.see_feedback_draft(s);
         }
         self.feedback_draft_gone();
         let info = self.session_info();
@@ -1373,9 +1393,8 @@ impl Engine {
             self.progress_sent = None;
             return;
         }
-        let Some(sp) = self
-            .screen()
-            .ok()
+        let Some(sp) = screen
+            .as_ref()
             .and_then(|s| recognize::spinner(&s.lines))
             // The `/btw` panel's own, not the turn's.
             .filter(|sp| sp.verb != "Answering")
@@ -2537,5 +2556,309 @@ mod tests {
         assert!(!is_answer_tool_call_line(&other_bad));
         let steer = rpc::parse_line(r#"{"id":"5","type":"steer","text":"hi"}"#);
         assert!(!is_answer_tool_call_line(&steer));
+    }
+
+    #[derive(Clone, Default)]
+    struct CaptureBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl CaptureBuf {
+        fn events(&self) -> Vec<Value> {
+            let bytes = self.0.lock().unwrap();
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect()
+        }
+    }
+
+    fn test_engine(
+        roots: Roots,
+        state_dir: PathBuf,
+        vt: crate::screen::Vt,
+    ) -> (Engine, CaptureBuf) {
+        let cap = CaptureBuf::default();
+        let out = Out::new(Box::new(cap.clone()));
+        let conn = HolderConn::for_test(vt);
+        let size = conn.size();
+        let wake = Wake::new();
+        let fs = FsWatch::new(wake.clone());
+        let engine = Engine {
+            roots,
+            state_dir,
+            hooks: None,
+            starting_marker: None,
+            hook_subs: Arc::new(RwLock::new(hook::HookSubscriptions::default())),
+            extra_hook_events: HashSet::new(),
+            pending_hooks: Vec::new(),
+            pending_hook_seq: 0,
+            mcp_bridge: None,
+            pending_tool_calls: mcp::PendingToolCalls::default(),
+            blocked_prompt_seq: 0,
+            blocked_over_draft: false,
+            pre_tools: VecDeque::new(),
+            code_calls: code_calls::CodeCalls::default(),
+            pending_texts: pending_texts::PendingTexts::default(),
+            requests: Vec::new(),
+            hook_prompts: VecDeque::new(),
+            hook_seq: 0,
+            hook_tasks: Vec::new(),
+            idle_at: None,
+            no_checkin_since: None,
+            answered_until: None,
+            exiting: false,
+            exit_dismissed_at: None,
+            history: HistoryWorker::start(wake.clone()),
+            pages: VecDeque::new(),
+            model: None,
+            effort: None,
+            model_efforts: HashMap::new(),
+            context_tokens: None,
+            context_window: None,
+            hook_mode: None,
+            screen_mode: None,
+            info_sent: None,
+            title: None,
+            title_tail: Default::default(),
+            title_len: None,
+            feedback: None,
+            feedback_gone_since: None,
+            btw: btw::BtwWatch::default(),
+            looked_gen: u64::MAX,
+            looked_at: None,
+            progress_sent: None,
+            fatal: None,
+            fatal_reported: false,
+            made_pane: false,
+            launch_prompt_due: false,
+            launch_args: Vec::new(),
+            launch_idle: false,
+            launch_turn: false,
+            launch_failed: false,
+            launch_no_claude: false,
+            startup_trust: false,
+            ready_at: None,
+            launch_looked: None,
+            holder_id: "h1".into(),
+            shell_pid: 1,
+            conn,
+            out,
+            wake,
+            fs,
+            size,
+            grown_at: std::cell::Cell::new(None),
+            claude_pid: None,
+            followed: None,
+            parked_job: None,
+            pane_pf_cache: procfile::ProcfileCache::default(),
+            followed_pf_cache: procfile::ProcfileCache::default(),
+            pane_lock: None,
+            claude_seen_at: None,
+            last_locate: None,
+            checkins_seen: HashSet::new(),
+            pf: None,
+            session_id: None,
+            ready_sent: false,
+            tailer: None,
+            state: State::Starting,
+            raw_since: None,
+            recorded_asks: Vec::new(),
+            recorded_read_at: None,
+            turns: TurnTracker::new(),
+            guardrails: GuardrailLedger::new(),
+            library: Library::load(PathBuf::new()),
+            analyzer: None,
+            analysis: None,
+            analyzed: HashSet::new(),
+            analyses: VecDeque::new(),
+            choice_seq: 0,
+            rewind: None,
+            rewind_seq: 0,
+            rewound: None,
+            fork: None,
+            announced: None,
+            reported: Default::default(),
+            screen_seq: 0,
+            startup_checked: None,
+            startup_last: None,
+            startup_dialog: None,
+            queue: Vec::new(),
+            queue_images: HashMap::new(),
+            pending_images: None,
+            marks: Marks::default(),
+            resolved: HashSet::new(),
+            tasks_sent: None,
+            procfile_warned: false,
+            exited: false,
+            quiet: false,
+            input: None,
+            deferred: VecDeque::new(),
+            abort_point: false,
+            compactions: 0,
+            compacted: None,
+            settle_armed: false,
+            commanded_at: None,
+        };
+        (engine, cap)
+    }
+
+    #[test]
+    fn look_at_screen_extracts_vt_once_per_fresh_window_while_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = Roots {
+            toh_state: None,
+            claude_config: dir.path().to_path_buf(),
+        };
+        let mut vt = crate::screen::Vt::new(120, 40);
+        vt.feed(
+            concat!(
+                "✻ Thinking… (12s · 1.2k tokens)\r\n",
+                "────────────────────────────────────────\r\n",
+                "❯ \r\n",
+                "⏵⏵ accept edits on (shift+tab to cycle) · ◉ high · /effort"
+            )
+            .as_bytes(),
+        );
+        let (mut engine, cap) = test_engine(roots, dir.path().join("state"), vt);
+        engine.state = State::Busy;
+
+        // First fresh window: extracts VT exactly once, updating mode/effort AND emitting progress.
+        engine.look_at_screen();
+        assert_eq!(engine.conn.screen_calls(), 1);
+        let evs = cap.events();
+        assert!(
+            evs.iter().any(|e| e["type"] == "session_info"),
+            "expected session_info in {evs:?}"
+        );
+        assert!(
+            evs.iter()
+                .any(|e| e["type"] == "progress" && e["verb"] == "Thinking"),
+            "expected progress event in {evs:?}"
+        );
+
+        // Within the 300ms window, even if PTY generation advances, VT is not extracted again.
+        engine.conn.bump_generation();
+        engine.look_at_screen();
+        assert_eq!(engine.conn.screen_calls(), 1);
+
+        // Once 300ms elapses and generation changed, extracts VT exactly once again.
+        engine.looked_at = Some(Instant::now() - Duration::from_millis(350));
+        engine.look_at_screen();
+        assert_eq!(engine.conn.screen_calls(), 2);
+    }
+
+    #[test]
+    fn follow_moved_detects_restarted_background_job_on_new_pid() {
+        let cc = tempfile::tempdir().unwrap();
+        let st = tempfile::tempdir().unwrap();
+        let sessions = cc.path().join("sessions");
+        let proj = cc.path().join("projects/-w");
+        let st_sessions = st.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(&st_sessions).unwrap();
+
+        let tx_path = proj.join("job-sid.jsonl");
+        std::fs::write(&tx_path, "").unwrap();
+
+        let me = std::process::id();
+        let dead_pid = 999_999u32;
+
+        // Write a dead procfile for the old followed PID, and a live procfile + check-in for the
+        // restarted PID (`me`).
+        std::fs::write(
+            sessions.join(format!("{dead_pid}.json")),
+            json!({
+                "pid": dead_pid,
+                "sessionId": "job-sid",
+                "status": "busy",
+                "kind": "bg",
+                "jobId": "job-sid"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            sessions.join(format!("{me}.json")),
+            json!({
+                "pid": me,
+                "sessionId": "job-sid",
+                "status": "busy",
+                "kind": "bg",
+                "jobId": "job-sid"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            st_sessions.join(format!("{me}.json")),
+            serde_json::to_string(&hook::CheckIn {
+                hook_protocol: hook::HOOK_PROTOCOL,
+                plugin_version: "0.1.0".into(),
+                claude_pid: me,
+                holder_id: "other-pane".into(),
+                session_id: "job-sid".into(),
+                transcript_path: tx_path.display().to_string(),
+                source: "resume".into(),
+                cwd: "/w".into(),
+                model: None,
+                extra_hooks: Vec::new(),
+                at: 0,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let roots = Roots {
+            toh_state: None,
+            claude_config: cc.path().to_path_buf(),
+        };
+        let (mut engine, _cap) = test_engine(
+            roots,
+            st.path().to_path_buf(),
+            crate::screen::Vt::new(80, 24),
+        );
+        engine.claude_pid = Some(12345);
+        engine.parked_job = Some("job-sid".into());
+        engine.followed = Some(dead_pid);
+
+        // Old followed PID is dead: direct check fails, falls back to sessions/ scan, and switches
+        // to the restarted PID (`me`).
+        engine.follow_moved();
+        assert_eq!(engine.followed, Some(me));
+        assert_eq!(engine.pf.as_ref().and_then(|p| p.pid), Some(me));
+        assert_eq!(engine.session_id.as_deref(), Some("job-sid"));
+
+        // Steady-state follow_moved() on live `me` stays on `me` via direct check and updates pf
+        // when `<me>.json` changes.
+        let tmp = sessions.join(format!("{me}.json.tmp"));
+        std::fs::write(
+            &tmp,
+            json!({
+                "pid": me,
+                "sessionId": "job-sid",
+                "status": "idle",
+                "kind": "bg",
+                "jobId": "job-sid"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::rename(&tmp, sessions.join(format!("{me}.json"))).unwrap();
+        engine.follow_moved();
+        assert_eq!(engine.followed, Some(me));
+        assert_eq!(
+            engine.pf.as_ref().and_then(|p| p.status.as_deref()),
+            Some("idle")
+        );
     }
 }

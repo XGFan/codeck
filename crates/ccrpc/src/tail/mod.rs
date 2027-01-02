@@ -6,7 +6,7 @@
 //! `teammates`, `branch` (the Main Line moving), `workflows`; `read` reads the files and `records`
 //! reads Claude Code's own records.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -173,7 +173,8 @@ impl Origin<'_> {
 pub struct Tailer {
     main: PathBuf,
     offset: u64,
-    subs: HashMap<String, SubFile>,
+    main_len: Option<u64>,
+    subs: BTreeMap<String, SubFile>,
     pending: HashMap<String, PendingTool>,
     seq: u64,
     last_text: Option<String>,
@@ -218,7 +219,8 @@ impl Tailer {
         Tailer {
             main: main.to_path_buf(),
             offset: 0,
-            subs: HashMap::new(),
+            main_len: None,
+            subs: BTreeMap::new(),
             pending: HashMap::new(),
             seq: 0,
             last_text: None,
@@ -328,6 +330,11 @@ impl Tailer {
         &self.main
     }
 
+    /// Length of the main transcript file as observed by the last [`Tailer::poll`].
+    pub fn main_len(&self) -> Option<u64> {
+        self.main_len
+    }
+
     /// The main line's last `SendFeedback` call: `(tool_use id, input)`.
     pub fn last_feedback(&self) -> Option<&(String, Value)> {
         self.last_feedback.as_ref()
@@ -372,6 +379,7 @@ impl Tailer {
         self.subs.values_mut().for_each(|s| rebase(&mut s.path));
         self.persisted.values_mut().for_each(rebase);
         self.main = main.to_path_buf();
+        self.main_len = None;
     }
 
     pub fn poll(&mut self) -> Vec<TxEvent> {
@@ -381,7 +389,9 @@ impl Tailer {
         // gave (Subagent / Workflow progress, the Workflow Runs reported) and the usage already
         // reported carry over, so none of it is reported twice.
         // A missing file is not one: it may have moved ([`Tailer::moved_to`]).
-        if std::fs::metadata(&self.main).is_ok_and(|m| m.len() < self.offset) {
+        let main_len = std::fs::metadata(&self.main).ok().map(|m| m.len());
+        self.main_len = main_len;
+        if main_len.is_some_and(|len| len < self.offset) {
             let old = std::mem::replace(self, Tailer::new(&self.main));
             self.copied_from(old.copied);
             self.queue.continue_numbering(&old.queue);
@@ -391,9 +401,13 @@ impl Tailer {
             self.workflows.keep_seen(old.workflows);
             self.usage_seen = old.usage_seen;
             self.last_discover = old.last_discover;
+            self.main_len = main_len;
         }
-        if let Ok(chunk) = read_lines(&self.main, self.offset) {
+        if main_len.is_some_and(|len| len > self.offset)
+            && let Ok(chunk) = read_lines(&self.main, self.offset)
+        {
             self.offset = chunk.consumed_to;
+            self.main_len = Some(chunk.file_len);
             self.capped |= chunk.capped;
             for l in &chunk.lines {
                 if (self.main_only || self.keep_offsets)
@@ -427,13 +441,9 @@ impl Tailer {
             self.last_discover = Some(Instant::now());
             self.discover_subs();
         }
-        let mut ids: Vec<String> = self.subs.keys().cloned().collect();
-        ids.sort();
         let now = Instant::now();
-        for id in ids {
-            let Some(sf) = self.subs.get_mut(&id) else {
-                continue;
-            };
+        let mut ready = Vec::new();
+        for (id, sf) in &mut self.subs {
             // Long-quiet files (finished Subagent Runs) are looked at less often.
             if now.duration_since(sf.changed_at) >= COLD_AFTER
                 && sf
@@ -452,25 +462,29 @@ impl Tailer {
                 continue;
             }
             sf.changed_at = now;
-            let (path, offset) = (sf.path.clone(), sf.offset);
-            let run = sf.run_id.clone();
+            if let Ok(chunk) = read_lines(&sf.path, sf.offset) {
+                sf.offset = chunk.consumed_to;
+                ready.push((
+                    id.clone(),
+                    sf.run_id.clone(),
+                    sf.parent_tool_use_id.clone(),
+                    chunk,
+                ));
+            }
+        }
+        for (id, run, parent_tool_use_id, chunk) in ready {
             let parent = match &run {
                 Some(r) => self.workflows.tool_of(r),
-                None => sf.parent_tool_use_id.clone(),
+                None => parent_tool_use_id,
             };
-            if let Ok(chunk) = read_lines(&path, offset) {
-                if let Some(s) = self.subs.get_mut(&id) {
-                    s.offset = chunk.consumed_to;
-                }
-                self.capped |= chunk.capped;
-                for l in chunk.lines {
-                    let from = Origin {
-                        agent: Some(&id),
-                        parent: parent.as_deref(),
-                        run: run.as_deref(),
-                    };
-                    self.on_entry(&l, from, &mut out);
-                }
+            self.capped |= chunk.capped;
+            for l in chunk.lines {
+                let from = Origin {
+                    agent: Some(&id),
+                    parent: parent.as_deref(),
+                    run: run.as_deref(),
+                };
+                self.on_entry(&l, from, &mut out);
             }
         }
         if discover {

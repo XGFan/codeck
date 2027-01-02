@@ -25,6 +25,8 @@ pub(super) struct Chunk {
     pub(super) consumed_to: u64,
     /// The read stopped at the size cap: more complete lines may follow.
     pub(super) capped: bool,
+    /// Length of the file when it was read.
+    pub(super) file_len: u64,
 }
 
 /// Reads the complete lines of `path` from byte `from` (read-only; a partial last line is left
@@ -48,6 +50,7 @@ pub(super) fn read_lines(path: &Path, from: u64) -> std::io::Result<Chunk> {
         // A file that shrank: continue from its new end.
         consumed_to: c.consumed_to.min(c.file_len),
         capped: c.capped,
+        file_len: c.file_len,
     })
 }
 
