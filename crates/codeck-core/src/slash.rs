@@ -321,7 +321,6 @@ impl Known {
             source: SlashSource::Builtin,
             handling: self.handling,
             args_handling: self.args,
-            interactive: false,
         }
     }
 
@@ -415,7 +414,6 @@ pub fn slash_commands(listed: Option<&[Value]>) -> Vec<SlashCommand> {
         if c.source == SlashSource::Builtin {
             c.aliases.retain(|a| !seen.contains(a));
         }
-        c.interactive = c.source == SlashSource::Builtin && c.handling != Text;
     }
     out
 }
@@ -475,7 +473,6 @@ fn from_listed(v: &Value) -> Option<SlashCommand> {
         source,
         handling: Text,
         args_handling: Text,
-        interactive: false,
     })
 }
 
@@ -706,10 +703,6 @@ mod tests {
             find(&list, "greet").argument_hint.as_deref(),
             Some("<name>")
         );
-        // The legacy flag old iPhone builds refuse while busy.
-        assert!(find(&list, "config").interactive);
-        assert!(!find(&list, "compact").interactive);
-        assert!(!find(&list, "greet").interactive);
     }
 
     #[test]
@@ -769,7 +762,6 @@ mod tests {
             let c = find(&list, "changelog");
             assert_eq!(c.aliases, ["release-notes"]);
             assert_eq!((c.handling, c.args_handling), (Terminal, Terminal));
-            assert!(c.interactive);
             assert!(!list.iter().any(|c| c.name == "release-notes"));
         }
     }

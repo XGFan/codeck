@@ -10,7 +10,6 @@ const cmd = (name: string, source: SlashCommand["source"], description: string |
   source,
   handling: "text",
   argsHandling: "text",
-  interactive: false,
 });
 const BASE = [cmd("compact", "builtin"), cmd("greet", "project", "Say hi"), cmd("kit:review", "plugin")];
 
