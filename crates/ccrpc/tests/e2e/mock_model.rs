@@ -4295,7 +4295,7 @@ fn mock_model_budget_aborts_running_turns() {
 #[ignore = "real Claude Code against a local mock model; needs toh and claude"]
 fn mock_model_limits_hold_for_the_launch_prompt() {
     let env = setup_with("mock-key", &mock_model(), "claude-sonnet-4-5");
-    let launch = |limit: [&str; 2], claude: &[&str]| {
+    let launch = |limit: &[&str], claude: &[&str]| {
         let mut cmd = ccrpc_cmd(&env);
         cmd.args(["new", "--cwd"])
             .arg(&env.work)
@@ -4311,7 +4311,7 @@ fn mock_model_limits_hold_for_the_launch_prompt() {
         rpc.call("x", json!({"type": "exit", "close_pane": true}));
     };
 
-    let mut rpc = launch(["--max-budget-usd", "0.000001"], &["MOCK-TOOL please"]);
+    let mut rpc = launch(&["--max-budget-usd", "0.000001"], &["MOCK-TOOL please"]);
     let t = rpc.event("turn_end", Duration::from_secs(40));
     assert_eq!(t["aborted"], true, "{t}");
     assert_eq!(t["stop_reason"], "max_budget_usd", "{t}");
@@ -4319,7 +4319,7 @@ fn mock_model_limits_hold_for_the_launch_prompt() {
     close(rpc);
 
     // Within the limit it is a turn like any other.
-    let mut rpc = launch(["--max-turns", "1"], &["MOCK-SLOW please"]);
+    let mut rpc = launch(&["--max-turns", "1"], &["MOCK-SLOW please"]);
     let started = rpc.event("started", Duration::from_secs(40));
     let t = rpc.event("turn_end", Duration::from_secs(40));
     assert_eq!(t["aborted"], false, "{t}");
@@ -4329,10 +4329,37 @@ fn mock_model_limits_hold_for_the_launch_prompt() {
 
     // Resumed, its one turn is used up.
     let sid = started["session_id"].as_str().unwrap();
-    let mut rpc = launch(["--max-turns", "1"], &["--resume", sid, "MOCK-SLOW please"]);
+    let mut rpc = launch(
+        &["--max-turns", "1"],
+        &["--resume", sid, "MOCK-SLOW please"],
+    );
     let t = rpc.event("turn_end", Duration::from_secs(40));
     assert_eq!(t["aborted"], true, "{t}");
     assert_eq!(t["stop_reason"], "max_turns", "{t}");
+    close(rpc);
+
+    // With no prompt among them, what a person types is theirs, also when it reads like an argument
+    // ccrpc added itself.
+    let mut rpc = launch(
+        &[
+            "--max-turns",
+            "1",
+            "--append-system-prompt",
+            "MOCK-SLOW please",
+        ],
+        &["--resume", sid],
+    );
+    let ready = rpc.event("ready", Duration::from_secs(40));
+    until_idle(&mut rpc);
+    let mut person = person_resizes(&env, ready["holder_id"].as_str().unwrap(), 120, 40);
+    for keys in ["MOCK-SLOW please", "\r"] {
+        person
+            .write_all(&toh_proto::Frame::Input(keys.into()).encode())
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let t = rpc.event("turn_end", Duration::from_secs(40));
+    assert_eq!(t["aborted"], false, "{t}");
     close(rpc);
 }
 

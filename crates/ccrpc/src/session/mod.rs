@@ -299,7 +299,7 @@ pub struct Engine {
     /// `new`: a prompt among claude's arguments may have gone in before the hook socket was bound
     /// (see [`Engine::see_launch_prompt`]).
     pub(super) launch_prompt_due: bool,
-    /// claude's arguments, that prompt among them.
+    /// claude's arguments as the caller gave them, that prompt among them.
     pub(super) launch_args: Vec<String>,
     /// claude was idle before any turn.
     launch_idle: bool,
