@@ -17,13 +17,16 @@ use crate::toh::{self, Pane};
 use crate::wake::Wake;
 
 use super::btw::is_btw;
-use super::drive::is_slash_command;
 use super::startup::{configure_engine, prepare_launch};
+use super::turn::shows_prompt;
 use super::{Engine, IDLE_TICK, State, TICK, TRUST_ADD_DIR_LAYOUT, TRUST_LAYOUT};
 
 /// Grace period for `dialog` with `waiting_for == "startup"` before failing with `needs_input`
 /// (slow login shells can briefly show a startup screen before Claude writes its Process File).
 const STARTUP_DIALOG_GRACE: Duration = Duration::from_secs(5);
+
+/// How long after the last Agent ended its result may still start a turn.
+const AGENTS_GONE_GRACE: Duration = Duration::from_secs(3);
 
 /// Grace period when the Session is `idle` with a `session_id` but the prompt input box cannot be
 /// recognized on screen (e.g. TUI layout changed) before failing with `needs_input`.
@@ -67,8 +70,8 @@ run 专用选项：
 
 不支持的交互选项：--fork*、--subscribe-hooks、--mcp-bridge、--tool、--tool-file。
 行为说明：
-  - 拒绝 ! 命令与单行斜杠命令（含 /btw）；遇未批准的权限/信任框、提问或未知界面报 needs_input 并清理 Pane。
-  - 若本轮派出了后台 Agent 或 Workflow，会继续等到其回报并进入 settled，用量与花费按各轮累加；后台 shell 不等待。
+  - 拒绝 ! 命令与斜杠命令（含 /btw）；遇未批准的权限/信任框、提问或未知界面报 needs_input 并清理 Pane。
+  - 本轮派出的后台 Agent 或 Workflow 会等到回报，用量与花费按各轮累加；后台 shell 不等待。
   - 若检测到人工接管或输入框里有未发送的草稿，会停止自动审批并保留 Pane。
   - --output-format json 在清理完成后统一输出单个 JSON（含 ok、holder_id、session_id，失败时带 error: {code, message}）。";
 
@@ -113,22 +116,29 @@ impl RunError {
 
 /// Validates and cleans a prompt for `ccrpc run` before creating any Pane.
 ///
-/// Trims surrounding whitespace before checking `!` commands, `/btw`, and single-line slash
-/// commands (e.g. `echo /status | ccrpc run -` or `"  /btw why"`) so inputs that do not produce
-/// a `turn_end` are rejected cleanly instead of hanging.
+/// Checked without the whitespace around it (`echo /status | ccrpc run -`): what gives no
+/// `turn_end` of its own would be waited for in vain.
 fn validate_run_prompt(raw: &str) -> std::result::Result<String, RunError> {
     let clean = Engine::clean_text(raw)
         .map_err(|(_, msg)| RunError::new("bad_request", format!("bad_request: {msg}")))?;
     let trimmed = clean.trim();
     Engine::no_bang(trimmed)
         .map_err(|(_, msg)| RunError::new("bad_request", format!("bad_request: {msg}")))?;
-    if is_btw(trimmed) || is_slash_command(trimmed) {
+    if is_btw(trimmed) || runs_slash_command(trimmed) {
         return Err(RunError::new(
             "bad_request",
             format!("bad_request: ccrpc run 不支持斜杠命令（不会产生 turn_end）：{trimmed}"),
         ));
     }
     Ok(clean)
+}
+
+/// Whether Claude Code takes `text` for a slash command, whatever lines follow; a path first
+/// (`/etc/hosts …`) is a prompt.
+fn runs_slash_command(text: &str) -> bool {
+    text.strip_prefix('/')
+        .and_then(|rest| rest.split(char::is_whitespace).next())
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
 /// Resolves the raw prompt (reading stdin when `"-"`), then validates it.
@@ -145,15 +155,18 @@ fn resolve_prompt(raw: &str) -> std::result::Result<String, RunError> {
     validate_run_prompt(&text)
 }
 
-/// Whether `ev["background_tasks"]` contains any running `agent` or `workflow` task.
-/// Background `shell` / `monitor` tasks are intentionally ignored.
-fn has_running_agent_or_workflow(ev: &Value) -> bool {
-    ev["background_tasks"].as_array().is_some_and(|tasks| {
-        tasks.iter().any(|t| {
-            matches!(t["kind"].as_str(), Some("agent" | "workflow"))
-                && t["status"].as_str().unwrap_or("running") == "running"
-        })
-    })
+/// The Agents and Workflows among `tasks`: whether there is any, and whether one is at work (a
+/// Teammate waiting for a message stays `running`, with `idle`). Shells and Monitors do not count.
+fn agents_in(tasks: &Value) -> (bool, bool) {
+    let mut agents = tasks
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| matches!(t["kind"].as_str(), Some("agent" | "workflow")))
+        .peekable();
+    let any = agents.peek().is_some();
+    let working = agents.any(|t| t["status"] == "running" && t["idle"] != true);
+    (any, working)
 }
 
 /// Accumulates usage, API cost, and duration across the initial turn and any follow-up
@@ -317,8 +330,15 @@ struct RunTracker {
     expected_prompt_id: Option<String>,
     human_takeover: bool,
     takeover_reason: Option<String>,
-    waiting_bg: bool,
+    /// The prompt went into an input box seen empty and is not confirmed yet: it may still show there.
+    typing_prompt: bool,
+    /// Our own turn, once it ended, plus the `task_notification` turns after it.
     accumulated: Option<TurnAccumulator>,
+    /// An Agent or Workflow was started: done only once the Session settled without one at work.
+    agents_seen: bool,
+    agents_working: bool,
+    /// Since when none is at work any more, until a turn starts (with its result, as a rule).
+    agents_gone: Option<Instant>,
     startup_dialog_id: Option<String>,
     startup_dialog_since: Option<Instant>,
 }
@@ -334,8 +354,11 @@ impl RunTracker {
             expected_prompt_id: None,
             human_takeover: false,
             takeover_reason: None,
-            waiting_bg: false,
+            typing_prompt: false,
             accumulated: None,
+            agents_seen: false,
+            agents_working: false,
+            agents_gone: None,
             startup_dialog_id: None,
             startup_dialog_since: None,
         }
@@ -343,6 +366,7 @@ impl RunTracker {
 
     fn mark_prompt_sent(&mut self, prompt_id: String) {
         self.prompt_sent = true;
+        self.typing_prompt = false;
         self.expected_prompt_id = Some(prompt_id);
         self.startup_dialog_since = None;
         self.startup_dialog_id = None;
@@ -358,6 +382,29 @@ impl RunTracker {
             "human_takeover: {}（Holder {}，已停止自动审批并保留 Pane）",
             reason, self.holder_id
         ))
+    }
+
+    fn note_agents(&mut self, tasks: &Value, now: Instant) {
+        let (any, working) = agents_in(tasks);
+        self.agents_seen |= any;
+        if self.agents_working != working {
+            self.agents_gone = (!working).then_some(now);
+        }
+        self.agents_working = working;
+    }
+
+    /// The result, once the Session settled with no Agent at work. One that just ended has
+    /// [`AGENTS_GONE_GRACE`] to start a turn with its result (stopped, it starts none).
+    fn take_settled(&mut self, now: Instant, settled: bool) -> Option<Value> {
+        if !settled
+            || self.agents_working
+            || self
+                .agents_gone
+                .is_some_and(|t| now.saturating_duration_since(t) < AGENTS_GONE_GRACE)
+        {
+            return None;
+        }
+        self.accumulated.take().map(TurnAccumulator::into_turn_end)
     }
 
     fn check_startup_dialog_timeout(&self, now: Instant) -> Option<RunEventAction> {
@@ -429,6 +476,7 @@ impl RunTracker {
                         return self.trigger_takeover("检测到人工在 Pane 里发起了另一轮提示词");
                     }
                 }
+                self.agents_gone = None;
                 RunEventAction::Continue
             }
             "permission_request" => {
@@ -523,7 +571,8 @@ impl RunTracker {
                     return RunEventAction::Continue;
                 };
                 let is_ours = ev["prompt_id"].as_str() == Some(exp);
-                let is_bg_followup = self.waiting_bg && ev["trigger"] == "task_notification";
+                let is_bg_followup =
+                    self.accumulated.is_some() && ev["trigger"] == "task_notification";
                 if !is_ours && !is_bg_followup {
                     return RunEventAction::Continue;
                 }
@@ -539,31 +588,20 @@ impl RunTracker {
                 }
                 // On error or guardrail abort, stop immediately instead of waiting for background tasks.
                 if !ev["error"].is_null() || ev["aborted"] == Value::Bool(true) {
-                    self.waiting_bg = false;
                     return RunEventAction::Completed(
                         self.accumulated.take().unwrap().into_turn_end(),
                     );
                 }
-                if !self.waiting_bg {
-                    if has_running_agent_or_workflow(ev) {
-                        self.waiting_bg = true;
-                        return RunEventAction::Continue;
-                    }
-                    return RunEventAction::Completed(
-                        self.accumulated.take().unwrap().into_turn_end(),
-                    );
+                self.note_agents(&ev["background_tasks"], now);
+                // Not done before the Session settled, even with no Agent at work: one that finished
+                // during this turn has its result queued, and Claude Code starts a turn with it next.
+                if self.agents_seen {
+                    return RunEventAction::Continue;
                 }
-                // While waiting for background Agent/Workflow tasks, keep waiting until `settled`
-                // arrives with none of those tasks still running.
-                RunEventAction::Continue
+                RunEventAction::Completed(self.accumulated.take().unwrap().into_turn_end())
             }
-            "settled" => {
-                if self.waiting_bg && !has_running_agent_or_workflow(ev) {
-                    self.waiting_bg = false;
-                    if let Some(acc) = self.accumulated.take() {
-                        return RunEventAction::Completed(acc.into_turn_end());
-                    }
-                }
+            "tasks" => {
+                self.note_agents(&ev["tasks"], now);
                 RunEventAction::Continue
             }
             _ => RunEventAction::Continue,
@@ -778,94 +816,38 @@ pub fn cmd_run(roots: &Roots, args: &[String]) -> Result<()> {
     let output_format = opts.output_format;
     let expect_structured = opts.launch.output_schema.is_some();
 
+    // Before the Engine runs there is no Session and no result to report.
+    let fail = |holder_id: Option<&str>, err: Option<RunError>| {
+        finish_run(
+            output_format,
+            holder_id,
+            None,
+            None,
+            false,
+            None,
+            expect_structured,
+            err,
+        )
+    };
+    let internal = |e: anyhow::Error| RunError::new("internal", format!("{e:#}"));
+
     let prompt = match resolve_prompt(&opts.prompt) {
         Ok(p) => p,
-        Err(e) => {
-            return finish_run(
-                output_format,
-                None,
-                None,
-                None,
-                false,
-                None,
-                expect_structured,
-                Some(e),
-            );
-        }
+        Err(e) => return fail(None, Some(e)),
     };
     install_signal_handlers();
 
     let prep = match prepare_launch(roots, &opts.launch) {
         Ok(p) => p,
-        Err(e) => {
-            return finish_run(
-                output_format,
-                None,
-                None,
-                None,
-                false,
-                None,
-                expect_structured,
-                Some(RunError::new("internal", format!("{e:#}"))),
-            );
-        }
+        Err(e) => return fail(None, Some(internal(e))),
     };
     let pane = match toh::new_pane_isolated(roots, &prep.toh_args) {
         Ok(p) => p,
-        Err(e) => {
-            return finish_run(
-                output_format,
-                None,
-                None,
-                None,
-                false,
-                None,
-                expect_structured,
-                Some(RunError::new("internal", format!("{e:#}"))),
-            );
-        }
+        Err(e) => return fail(None, Some(internal(e))),
     };
     // Deadline starts at pane creation (not after startup), and PaneGuard owns cleanup from here.
     let deadline = opts.timeout.map(|d| Instant::now() + d);
     let mut guard = PaneGuard::new(roots.clone(), pane.clone());
-
-    if run_interrupted() {
-        let cleanup_res = guard.cleanup(None);
-        let final_err = merge_run_and_cleanup_error(
-            Some(RunError::new(
-                "interrupted",
-                "interrupted: 收到 SIGINT/SIGTERM，已中止",
-            )),
-            cleanup_res,
-        );
-        return finish_run(
-            output_format,
-            Some(&pane.id),
-            None,
-            None,
-            false,
-            None,
-            expect_structured,
-            final_err,
-        );
-    }
-    if deadline.is_some_and(|d| Instant::now() >= d) {
-        let cleanup_res = guard.cleanup(None);
-        let final_err = merge_run_and_cleanup_error(
-            Some(RunError::new("timeout", "timeout: 启动前已超时")),
-            cleanup_res,
-        );
-        return finish_run(
-            output_format,
-            Some(&pane.id),
-            None,
-            None,
-            false,
-            None,
-            expect_structured,
-            final_err,
-        );
-    }
 
     let wake = Wake::new();
     let (ev_tx, ev_rx) = mpsc::channel();
@@ -874,24 +856,15 @@ pub fn cmd_run(roots: &Roots, args: &[String]) -> Result<()> {
         wake.clone(),
         output_format == OutputFormat::StreamJson,
     );
-
-    let mut engine = match Engine::open_with_wake(roots.clone(), &pane, out, wake) {
+    let opened = check_stop(deadline)
+        .and_then(|()| Engine::open_with_wake(roots.clone(), &pane, out, wake).map_err(internal));
+    let mut engine = match opened {
         Ok(e) => e,
-        Err(open_err) => {
+        Err(e) => {
             let cleanup_res = guard.cleanup(None);
-            let final_err = merge_run_and_cleanup_error(
-                Some(RunError::new("internal", format!("{open_err:#}"))),
-                cleanup_res,
-            );
-            return finish_run(
-                output_format,
+            return fail(
                 Some(&pane.id),
-                None,
-                None,
-                false,
-                None,
-                expect_structured,
-                final_err,
+                merge_run_and_cleanup_error(Some(e), cleanup_res),
             );
         }
     };
@@ -921,7 +894,10 @@ pub fn cmd_run(roots: &Roots, args: &[String]) -> Result<()> {
             .takeover_reason
             .clone()
             .or_else(|| Some("检测到人工接管".into()));
-    } else if engine.has_input_draft_fresh() {
+    } else if engine.input_draft_fresh().is_some_and(|draft| {
+        !(tracker.typing_prompt
+            && (draft.contains("[Pasted text") || shows_prompt(&draft, &prompt)))
+    }) {
         guard.disarm();
         pane_kept = true;
         pane_kept_reason = Some("输入框里有未发送的草稿".into());
@@ -1009,10 +985,7 @@ fn drain_events(
     if let Some(turn_end) = completed {
         return Ok(Some(turn_end));
     }
-    if let Some(err) = takeover {
-        return Err(err);
-    }
-    if let Some(err) = fail {
+    if let Some(err) = takeover.or(fail) {
         return Err(err);
     }
 
@@ -1129,6 +1102,7 @@ fn drive_run(
 
     // Phase 2: send the prompt with `keep_draft: true` so we never clobber a human's draft.
     check_stop(deadline)?;
+    tracker.typing_prompt = true;
     let prompt_data = match engine.execute(&Command::Prompt {
         input: Input::text(prompt),
         if_busy: None,
@@ -1174,6 +1148,9 @@ fn drive_run(
                 "exited: Session 在收到 turn_end 前已退出",
             ));
         }
+        if let Some(done) = tracker.take_settled(Instant::now(), engine.settled_now()) {
+            return Ok(done);
+        }
         let wait = deadline
             .map(|d| d.saturating_duration_since(Instant::now()).min(IDLE_TICK))
             .unwrap_or(IDLE_TICK);
@@ -1194,8 +1171,11 @@ fn finish_run(
     expect_structured: bool,
     final_err: Option<RunError>,
 ) -> Result<()> {
+    // A takeover that ends the run says so itself.
     if pane_kept
-        && final_err.is_none()
+        && final_err
+            .as_ref()
+            .is_none_or(|e| e.code != "human_takeover")
         && pane_kept_reason != Some("--keep-pane")
         && let Some(hid) = holder_id
     {
@@ -1339,6 +1319,9 @@ mod tests {
             validate_run_prompt("line 1\n/status on second line").unwrap(),
             "line 1\n/status on second line"
         );
+        for path in ["/etc/hosts 里写了什么", "/etc/hosts\nwhat is it"] {
+            assert_eq!(validate_run_prompt(path).unwrap(), path);
+        }
         // `!` prompts rejected via Engine::no_bang (including with leading/trailing whitespace)
         for bang in ["!echo hi", "  !echo hi\n"] {
             let err = validate_run_prompt(bang).unwrap_err();
@@ -1355,6 +1338,7 @@ mod tests {
             "/btw\nsecond line",
             "/clear",
             "/exit\n",
+            "/review PR\nwith care",
         ] {
             let err = validate_run_prompt(slash).unwrap_err();
             assert_eq!(
@@ -1577,17 +1561,9 @@ mod tests {
             ),
             RunEventAction::Continue
         );
-        assert!(t.waiting_bg);
 
-        // Settled while Agent is still running -> keep waiting.
-        assert_eq!(
-            t.on_event(
-                &json!({"type": "settled", "background_tasks": [{"id": "a1", "kind": "agent", "status": "running"}]}),
-                now,
-                false,
-            ),
-            RunEventAction::Continue
-        );
+        // Still at work.
+        assert!(t.take_settled(now, true).is_none());
 
         // Background Agent reports back via task_notification turn -> not takeover, accumulates usage & cost.
         assert_eq!(
@@ -1620,15 +1596,8 @@ mod tests {
         );
         assert!(!t.human_takeover);
 
-        // Final `settled` with no running agent/workflow -> completes with final text & accumulated totals!
-        let done = match t.on_event(
-            &json!({"type": "settled", "background_tasks": [{"id": "sh1", "kind": "shell", "status": "running"}]}),
-            now,
-            false,
-        ) {
-            RunEventAction::Completed(v) => v,
-            other => panic!("expected Completed, got {other:?}"),
-        };
+        // Settled, once the Agent has been gone for a moment -> final text and accumulated totals.
+        let done = t.take_settled(now + AGENTS_GONE_GRACE, true).unwrap();
         assert_eq!(done["prompt_id"], "pid-ours");
         assert_eq!(done["last_text"], "Final agent result");
         assert_eq!(done["structured_output"], json!({"result": "real"}));
@@ -1656,6 +1625,68 @@ mod tests {
             false,
         );
         assert!(matches!(act, RunEventAction::Completed(_)), "{act:?}");
+    }
+
+    #[test]
+    fn an_agent_that_finished_before_our_turn_did_is_still_waited_for() {
+        let now = Instant::now();
+        let turn = |pid: &str, trigger: &str, text: &str| json!({"type": "turn_end", "prompt_id": pid, "trigger": trigger, "last_text": text, "aborted": false, "error": null, "background_tasks": []});
+        let mut t = RunTracker::new("h1".into(), true, false);
+        t.mark_prompt_sent("pid-ours".into());
+
+        for ev in [
+            json!({"type": "tasks", "tasks": [{"id": "a1", "kind": "agent", "status": "completed"}]}),
+            turn("pid-ours", "prompt", "still waiting"),
+            json!({"type": "turn_start", "prompt_id": "pid-n", "trigger": "task_notification"}),
+            turn("pid-n", "task_notification", "the result"),
+        ] {
+            assert_eq!(t.on_event(&ev, now, false), RunEventAction::Continue);
+            assert!(t.take_settled(now, false).is_none());
+        }
+        let done = t.take_settled(now, true).unwrap();
+        assert_eq!(done["last_text"], "the result");
+    }
+
+    #[test]
+    fn agents_that_end_without_a_turn_or_only_idle_do_not_keep_run_waiting() {
+        let now = Instant::now();
+        let agent = |status: &str, idle: bool| json!([{"id": "a1", "kind": "agent", "status": status, "idle": idle}]);
+        let ours = |tasks: Value| json!({"type": "turn_end", "prompt_id": "p1", "trigger": "prompt", "last_text": "done", "aborted": false, "error": null, "background_tasks": tasks});
+        let started = |tasks: Value| {
+            let mut t = RunTracker::new("h1".into(), true, false);
+            t.mark_prompt_sent("p1".into());
+            let act = t.on_event(&ours(tasks), now, false);
+            assert_eq!(act, RunEventAction::Continue);
+            t
+        };
+
+        // A Teammate that waits for a message is still `running`.
+        let mut t = started(agent("running", true));
+        assert!(t.take_settled(now, true).is_some());
+
+        // Stopped: no turn comes of it.
+        let stopped = json!({"type": "tasks", "tasks": agent("killed", false)});
+        let later = now + AGENTS_GONE_GRACE;
+        let mut t = started(agent("running", false));
+        assert!(t.take_settled(later, true).is_none());
+        t.on_event(&stopped, now, false);
+        assert!(t.take_settled(now, true).is_none());
+        assert!(t.take_settled(later, false).is_none());
+        assert_eq!(t.take_settled(later, true).unwrap()["last_text"], "done");
+
+        // Its result starts a turn instead: that one is waited for.
+        let mut t = started(agent("running", false));
+        t.on_event(
+            &json!({"type": "tasks", "tasks": agent("completed", false)}),
+            now,
+            false,
+        );
+        let turn = json!({"type": "turn_start", "prompt_id": "n", "trigger": "task_notification"});
+        t.on_event(&turn, now, false);
+        assert!(t.take_settled(later, false).is_none());
+        let end = json!({"type": "turn_end", "prompt_id": "n", "trigger": "task_notification", "last_text": "result", "aborted": false, "error": null, "background_tasks": []});
+        t.on_event(&end, now, false);
+        assert_eq!(t.take_settled(now, true).unwrap()["last_text"], "result");
     }
 
     #[test]

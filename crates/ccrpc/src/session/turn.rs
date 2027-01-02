@@ -6,7 +6,7 @@ use super::*;
 
 /// The input box shows `prompt`: whole, or (a long one) at least its first 20 characters;
 /// whitespace aside (the box wraps).
-fn shows_prompt(shown: &str, prompt: &str) -> bool {
+pub(super) fn shows_prompt(shown: &str, prompt: &str) -> bool {
     let squeeze = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let (shown, whole) = (squeeze(shown), squeeze(prompt));
     !shown.is_empty()

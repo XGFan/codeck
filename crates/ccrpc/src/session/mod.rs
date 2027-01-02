@@ -676,15 +676,16 @@ impl Engine {
                 .is_some_and(|t| !t.is_empty())
     }
 
-    /// Like [`Self::has_input_draft`], but resyncs the terminal snapshot first when still connected.
-    pub(super) fn has_input_draft_fresh(&self) -> bool {
+    /// What the input box holds, if anything, the terminal snapshot resynced first when still
+    /// connected.
+    pub(super) fn input_draft_fresh(&self) -> Option<String> {
         if self.exited || self.state == State::Exited || self.conn.poll_closed() {
-            return false;
+            return None;
         }
         let screen = self.fresh_screen().ok().or_else(|| self.screen().ok());
         screen
             .and_then(|s| recognize::input_text(&s))
-            .is_some_and(|t| !t.is_empty())
+            .filter(|t| !t.is_empty())
     }
 
     /// Whether a caller-supplied deadline or interrupt flag (`ccrpc run`) has fired.

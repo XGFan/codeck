@@ -1246,7 +1246,7 @@ fn queue_input(text: &str, images: Option<&[String]>) -> Option<rpc::Input> {
 }
 
 /// A single line starting with `/name`: a slash command.
-pub(super) fn is_slash_command(text: &str) -> bool {
+fn is_slash_command(text: &str) -> bool {
     !text.contains('\n')
         && text
             .strip_prefix('/')
