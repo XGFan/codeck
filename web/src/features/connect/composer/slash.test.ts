@@ -15,14 +15,13 @@ const cmd = (
   handling: "text",
   // As the Host has it: taken with arguments as without, unless said otherwise.
   argsHandling: more.handling ?? "text",
-  interactive: false,
   ...more,
 });
 const LIST = [
   cmd("clear"),
   cmd("compact"),
   cmd("cost"),
-  cmd("changelog", "builtin", { aliases: ["release-notes"], handling: "terminal", interactive: true }),
+  cmd("changelog", "builtin", { aliases: ["release-notes"], handling: "terminal" }),
   cmd("release", "project"),
   cmd("kit:review", "plugin"),
   cmd("review"),

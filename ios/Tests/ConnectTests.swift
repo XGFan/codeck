@@ -650,16 +650,16 @@ final class AnswersTests: XCTestCase {
 
 /// Mirrors web/src/features/connect/composer/slash.test.ts.
 final class SlashRulesTests: XCTestCase {
-    private static func cmd(_ name: String, _ source: String = "builtin", interactive: Bool = false) -> SlashCommand {
-        SlashCommand(name: name, source: source, interactive: interactive)
+    private static func cmd(_ name: String, _ source: String = "builtin") -> SlashCommand {
+        SlashCommand(name: name, source: source)
     }
 
     private let list = [
         cmd("clear"), cmd("compact"), cmd("cost"),
-        SlashCommand(name: "changelog", interactive: true, aliases: ["release-notes"], handling: .terminal),
+        SlashCommand(name: "changelog", aliases: ["release-notes"], handling: .terminal),
         cmd("release", "project"),
         cmd("kit:review", "plugin"), cmd("review"), cmd("omc:autopilot", "plugin"), cmd("omc:plan", "plugin"),
-        cmd("kit:plan", "plugin"), cmd("dir:test", "project"), cmd("model", interactive: true),
+        cmd("kit:plan", "plugin"), cmd("dir:test", "project"), cmd("model"),
     ]
 
     func testCommandOf() {
@@ -698,7 +698,6 @@ final class SlashRulesTests: XCTestCase {
     }
 
     func testAnOlderHostKeepsTheOldRules() {
-        XCTAssertEqual(SlashRules.decide("/model opus", list, busy: true), .blocked("/model 会在终端里打开界面，等空闲时再发"))
         XCTAssertEqual(SlashRules.decide("/model opus", list, busy: false), .send)
         XCTAssertEqual(SlashRules.decide("/compact", list, busy: true), .send)
         XCTAssertEqual(SlashRules.decide("/model", nil, busy: true), .send)
@@ -844,7 +843,7 @@ final class SlashRulesTests: XCTestCase {
     }
 
     func testANewHostsFieldsDecode() throws {
-        let json = #"[{"name":"plan","description":null,"argumentHint":"[x]","aliases":["p"],"source":"builtin","handling":"native","argsHandling":"text","interactive":false},{"name":"old","source":"user"}]"#
+        let json = #"[{"name":"plan","description":null,"argumentHint":"[x]","aliases":["p"],"source":"builtin","handling":"native","argsHandling":"text"},{"name":"old","source":"user"}]"#
         let items = try JSONDecoder().decode(Lossy<SlashCommand>.self, from: Data(json.utf8)).items
         XCTAssertEqual(items[0].argsHandling, .text)
         XCTAssertEqual(items[0].aliases, ["p"])

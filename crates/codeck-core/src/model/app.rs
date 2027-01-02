@@ -124,6 +124,4 @@ pub struct SlashCommand {
     pub handling: SlashHandling,
     /// What CoDeck does when it is typed with arguments (`/fast on` runs where `/fast` opens a panel).
     pub args_handling: SlashHandling,
-    /// For iPhone builds before `handling` (they refuse it while busy): a built-in not sent as text.
-    pub interactive: bool,
 }

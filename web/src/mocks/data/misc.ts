@@ -262,8 +262,7 @@ export function buildMockStats(req: StatsRequest): Stats {
 }
 
 /**
- * A command as the Host lists it; `handling` "text" unless given (`argsHandling` as `handling`), `interactive` derived
- * as the Host does.
+ * A command as the Host lists it; `handling` "text" unless given (`argsHandling` as `handling`).
  */
 const slash = (
   name: string,
@@ -280,7 +279,6 @@ const slash = (
     source,
     handling,
     argsHandling: handling,
-    interactive: source === "builtin" && handling !== "text",
     ...more,
   };
 };

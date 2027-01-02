@@ -217,13 +217,11 @@ struct SlashCommand: Decodable, Equatable, Sendable {
     var handling: Handling?
     /// With arguments; nil from an older Host.
     var argsHandling: Handling?
-    /// Opens a panel or picker in the terminal rather than running (built-in commands only): what an older Host says.
-    var interactive: Bool
 
-    enum CodingKeys: String, CodingKey { case name, description, argumentHint, aliases, source, handling, argsHandling, interactive }
+    enum CodingKeys: String, CodingKey { case name, description, argumentHint, aliases, source, handling, argsHandling }
 
     init(
-        name: String, source: String = "builtin", interactive: Bool = false, description: String? = nil,
+        name: String, source: String = "builtin", description: String? = nil,
         argumentHint: String? = nil, aliases: [String] = [], handling: Handling? = nil, argsHandling: Handling? = nil
     ) {
         self.name = name
@@ -233,7 +231,6 @@ struct SlashCommand: Decodable, Equatable, Sendable {
         self.source = source
         self.handling = handling
         self.argsHandling = argsHandling ?? handling
-        self.interactive = interactive
     }
 
     init(from decoder: Decoder) throws {
@@ -245,7 +242,6 @@ struct SlashCommand: Decodable, Equatable, Sendable {
         source = c.lenient(String.self, .source) ?? ""
         handling = c.lenient(Handling.self, .handling)
         argsHandling = c.lenient(Handling.self, .argsHandling) ?? handling
-        interactive = c.lenient(Bool.self, .interactive) ?? false
     }
 }
 
@@ -325,11 +321,11 @@ enum SlashRules {
 
     /// Why a command is not sent: the sentence for the input box's error, and the phrase beside it in the menu.
     private enum Block {
-        case terminal, terminalOnly, noScreen, whenIdle, panelWhenIdle
+        case terminal, terminalOnly, noScreen, whenIdle
 
         var phrase: String {
             switch self {
-            case .terminal, .panelWhenIdle: "需在终端"
+            case .terminal: "需在终端"
             case .terminalOnly: "只对终端"
             case .noScreen: "iPhone 无"
             case .whenIdle: "等空闲"
@@ -342,16 +338,12 @@ enum SlashRules {
             case .terminalOnly: "/\(name) 只对终端有效"
             case .noScreen: "/\(name) 在 iPhone 上没有对应界面"
             case .whenIdle: "/\(name) 等空闲时再发"
-            case .panelWhenIdle: "/\(name) 会在终端里打开界面，等空闲时再发"
             }
         }
     }
 
     private static func block(_ cmd: SlashCommand, hasArgs: Bool, busy: Bool) -> Block? {
-        guard let handling = hasArgs ? cmd.argsHandling : cmd.handling else {
-            // An older Host.
-            return busy && cmd.source == "builtin" && cmd.interactive ? .panelWhenIdle : nil
-        }
+        guard let handling = hasArgs ? cmd.argsHandling : cmd.handling else { return nil }
         if cmd.name == "add-dir", busy { return .whenIdle }
         // Claude Code takes `/model` and `/effort` only while idle, as the controls under the box do.
         if handling == .native, busy, ["model", "effort"].contains(nativeName(cmd)) { return .whenIdle }

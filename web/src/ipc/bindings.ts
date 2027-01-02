@@ -1022,8 +1022,6 @@ export type SlashCommand = {
 	handling: SlashHandling,
 	/**  What CoDeck does when it is typed with arguments (`/fast on` runs where `/fast` opens a panel). */
 	argsHandling: SlashHandling,
-	/**  For iPhone builds before `handling` (they refuse it while busy): a built-in not sent as text. */
-	interactive: boolean,
 };
 
 /**  What CoDeck does with a slash command (see `codeck_core::slash::KNOWN`). */
