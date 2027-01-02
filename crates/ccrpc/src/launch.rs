@@ -826,7 +826,12 @@ mod tests {
         let plain = LaunchOptions::parse_new(&s(&[])).unwrap();
         assert!(plain.output_schema.is_none());
         assert!(!plain.mcp_bridge_enabled());
-        assert!(plain.build_claude_args().unwrap().is_empty());
+        assert!(
+            plain
+                .build_claude_args_with_bridge(None)
+                .unwrap()
+                .is_empty()
+        );
 
         // --output-schema enables MCP bridge and auto-allows mcp__ccrpc__structured_output.
         let opts = LaunchOptions::parse_new(&s(&[

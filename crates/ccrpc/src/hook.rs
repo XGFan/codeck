@@ -1697,7 +1697,11 @@ mod tests {
         // Without internal_blocking or user blocking subs, no `.blocking` marker is created.
         let empty = Arc::new(RwLock::new(HookSubscriptions::default()));
         let s1 = HookServer::bind_with_subs(dir.path(), 8890, Wake::new(), empty).unwrap();
-        assert!(!blocking_marker_path(dir.path(), 8890).exists());
+        assert!(
+            !socket_path(dir.path(), 8890)
+                .with_extension("blocking")
+                .exists()
+        );
         drop(s1);
 
         // With internal_blocking Stop, `.blocking` marker is written and preserved across set().
@@ -1714,7 +1718,7 @@ mod tests {
 
         let shared = Arc::new(RwLock::new(subs.clone()));
         let s2 = HookServer::bind_with_subs(dir.path(), 8891, Wake::new(), shared).unwrap();
-        let marker = blocking_marker_path(dir.path(), 8891);
+        let marker = socket_path(dir.path(), 8891).with_extension("blocking");
         assert!(marker.exists());
         assert!(blocking_marker_matches(&marker, "Stop", &json!({})));
 
