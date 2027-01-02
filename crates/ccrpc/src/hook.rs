@@ -198,8 +198,7 @@ pub fn blocking_marker_path(state: &Path, claude_pid: u32) -> PathBuf {
 
 fn sync_blocking_marker(path: &Path, subs: &HookSubscriptions) -> Result<()> {
     let blocking: Vec<&HookSub> = subs
-        .list()
-        .iter()
+        .blocking_subs()
         .filter(|s| s.blocking && is_interceptable_hook(&s.event))
         .collect();
     if !blocking.is_empty() {
@@ -492,11 +491,18 @@ impl HookSub {
 #[derive(Debug, Default, Clone)]
 pub struct HookSubscriptions {
     subs: Vec<HookSub>,
+    /// Internal blocking hooks required by ccrpc itself (e.g. `Stop` for `--output-schema`).
+    /// Included in `.blocking` marker and `HookServer` socket hold check, but hidden from
+    /// caller-visible `list()`, `matches()`, and `is_user_blocking()`.
+    internal_blocking: Vec<HookSub>,
 }
 
 impl HookSubscriptions {
     pub fn new(subs: Vec<HookSub>) -> Self {
-        Self { subs }
+        Self {
+            subs,
+            internal_blocking: Vec::new(),
+        }
     }
 
     pub fn list(&self) -> &[HookSub] {
@@ -507,17 +513,35 @@ impl HookSubscriptions {
         self.subs = subs;
     }
 
-    /// Whether any subscription matches `(event, input)`.
+    /// Sets internal blocking hooks required by ccrpc itself (preserved across `set()`).
+    pub fn set_internal_blocking(&mut self, subs: Vec<HookSub>) {
+        self.internal_blocking = subs;
+    }
+
+    fn blocking_subs(&self) -> impl Iterator<Item = &HookSub> {
+        self.subs.iter().chain(self.internal_blocking.iter())
+    }
+
+    /// Whether any caller subscription matches `(event, input)`.
     pub fn matches(&self, event: &str, input: &Value) -> bool {
         self.subs.iter().any(|s| s.matches(event, input))
     }
 
-    /// Whether `(event, input)` should hold the hook socket waiting for a reply.
-    pub fn is_blocking(&self, event: &str, input: &Value) -> bool {
+    /// Whether any caller subscription is blocking for `(event, input)`.
+    pub fn is_user_blocking(&self, event: &str, input: &Value) -> bool {
         is_interceptable_hook(event)
             && self
                 .subs
                 .iter()
+                .any(|s| s.blocking && s.matches(event, input))
+    }
+
+    /// Whether `(event, input)` should hold the hook socket waiting for a reply (either a caller
+    /// blocking subscription or an internal blocking hook).
+    pub fn is_blocking(&self, event: &str, input: &Value) -> bool {
+        is_interceptable_hook(event)
+            && self
+                .blocking_subs()
                 .any(|s| s.blocking && s.matches(event, input))
     }
 }
@@ -1678,5 +1702,39 @@ mod tests {
         mode(0o500);
         assert!(server.sync_subscriptions(&none).is_err());
         mode(0o700);
+    }
+
+    #[test]
+    fn internal_blocking_stop_sets_marker_without_exposing_user_sub() {
+        let dir = tempfile::tempdir().unwrap();
+        // Without internal_blocking or user blocking subs, no `.blocking` marker is created.
+        let empty = Arc::new(RwLock::new(HookSubscriptions::default()));
+        let s1 = HookServer::bind_with_subs(dir.path(), 8890, Wake::new(), empty).unwrap();
+        assert!(!blocking_marker_path(dir.path(), 8890).exists());
+        drop(s1);
+
+        // With internal_blocking Stop, `.blocking` marker is written and preserved across set().
+        let mut subs = HookSubscriptions::default();
+        subs.set_internal_blocking(vec![HookSub {
+            event: "Stop".into(),
+            blocking: true,
+            matcher: None,
+        }]);
+        assert!(subs.list().is_empty());
+        assert!(!subs.matches("Stop", &json!({})));
+        assert!(!subs.is_user_blocking("Stop", &json!({})));
+        assert!(subs.is_blocking("Stop", &json!({})));
+
+        let shared = Arc::new(RwLock::new(subs.clone()));
+        let s2 = HookServer::bind_with_subs(dir.path(), 8891, Wake::new(), shared).unwrap();
+        let marker = blocking_marker_path(dir.path(), 8891);
+        assert!(marker.exists());
+        assert!(blocking_marker_matches(&marker, "Stop", &json!({})));
+
+        // Clearing user subscriptions via `set(vec![])` preserves internal_blocking Stop.
+        subs.set(Vec::new());
+        s2.sync_subscriptions(&subs).unwrap();
+        assert!(marker.exists());
+        assert!(blocking_marker_matches(&marker, "Stop", &json!({})));
     }
 }

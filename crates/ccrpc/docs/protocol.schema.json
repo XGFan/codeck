@@ -3446,6 +3446,16 @@
             ],
             "description": "触发轮次或 Cost 上限而结束或中止本轮时的原因；未触发上限时不出现。"
           },
+          "structured_output": {
+            "description": "启动时传了 --output-schema 且本轮主线提交并通过校验的 JSON 对象；未启用或未通过时不出现。"
+          },
+          "structured_output_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "启动时传了 --output-schema 但本轮未产生合法输出时的错误说明；未启用或校验通过时不出现。"
+          },
           "background_tasks": {
             "type": "array",
             "items": {

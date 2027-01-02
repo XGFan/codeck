@@ -61,7 +61,7 @@ ccrpc ls [--json [--watch]]
 ccrpc hide | show <Holder ID>   # 在 Mac 上隐藏 / 显示这个 Pane（toh hide / toh show）
 ```
 
-`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 开在隐藏窗口；`--log FILE` 记屏幕、hook、响应与按键（含提示词开头 60 个字）。常用 `claude` 参数、`--max-turns` / `--max-budget-usd`（[ADR-0004](docs/decisions.md)）、`--subscribe-hooks`（[ADR-0005](docs/decisions.md)）与 `--mcp-bridge` / `--tool` / `--tool-file`（[ADR-0006](docs/decisions.md)）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
+`new` 的 PTY 初始尺寸是 120×40（`--size COLSxROWS` 可改）；`new --hidden` 开在隐藏窗口；`--log FILE` 记屏幕、hook、响应与按键（含提示词开头 60 个字）。常用 `claude` 参数、`--max-turns` / `--max-budget-usd`（[ADR-0004](docs/decisions.md)）、`--subscribe-hooks`（[ADR-0005](docs/decisions.md)）、`--mcp-bridge` / `--tool` / `--tool-file`（[ADR-0006](docs/decisions.md)）与 `--output-schema`（[ADR-0007](docs/decisions.md)）可直接写在 `new` 后（`ccrpc --help`），其余放 `--` 后透传；不接受 `-p` / `--print`。
 
 检查依赖与配置（toh、claude 版本、目录、TUI、ccrpc 插件、布局库、分析器），每行 `ok` / `warn` / `fail`：
 
@@ -134,7 +134,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `set_limits {max_turns?, max_budget_usd?}` | 设 / 清（`null`）轮次与 Cost 上限，返回上限与累计用量；到上限后发提示词、斜杠命令、压缩都报 `guardrail_reached` |
 | `subscribe_hooks {events?}` | 设 / 清（`[]`）/ 查 opt-in hook 订阅（`{event, blocking?, matcher?}`）；默认关闭、零开销 |
 | `answer_hook {request_id, decision?, reason?, updated_input?, additional_context?, continue?, stop_reason?, system_message?}` | 回复挂起的阻塞式 `hook_event`（不排队）；`UserPromptSubmit` 30 秒、其余 10 分钟没答，claude 放行继续 |
-| `register_tools {tools}` / `unregister_tools {names}` / `set_tools {tools?}` | 启用 `--mcp-bridge` / `--tool` 时增删、替换或查自定义工具，变更发 `list_changed` |
+| `register_tools {tools}` / `unregister_tools {names}` / `set_tools {tools?}` | 启用 `--mcp-bridge` / `--tool` 时增删、替换或查自定义工具，变更发 `list_changed`；首次请求后改定义或删除要到 `/clear` 才生效 |
 | `answer_tool_call {request_id, text \| content, is_error?}` | 回复挂起的 `tool_call_request`（不排队）；10 分钟没答会超时 |
 | `exit {close_pane?, stop_tasks?}` | 退出 claude；`close_pane` 时连 Pane 一起结束；还有后台任务时只在带 `stop_tasks` 时停掉它们退出，否则报 `tasks_running` |
 
@@ -149,7 +149,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 | `state` | 状态变化，`waiting` 时带子类与 `waitingFor` |
 | `block` | 一个新内容块（落盘的大工具结果带 `persisted`，Workflow Run 里的带 `run_id`） |
 | `turn_start` | 一轮开始：`prompt_id`、`trigger`；每个 `turn_end` 之前恰好一个（连接时已在进行的一轮没有） |
-| `turn_end` | 一轮（一条提示词）结束：`prompt_id`、`trigger`、`last_text`、`error`、`aborted`、`restored_text`、`restored_uuid`、`background_tasks`、`duration_ms`、`usage`、`api_cost`，触及上限时带 `stop_reason` |
+| `turn_end` | 一轮（一条提示词）结束：`prompt_id`、`trigger`、`last_text`、`error`、`aborted`、`restored_text`、`restored_uuid`、`background_tasks`、`duration_ms`、`usage`、`api_cost`，触及上限时带 `stop_reason`，启用 `--output-schema` 时带 `structured_output` 或 `structured_output_error` |
 | `settled` | 一轮结束后不会再自己接着跑（idle 满 1 秒、没有进行中的轮、两个队列都空）时发一次，带仍在运行的后台任务 |
 | `permission_request` | 挂起的审批，`request_id` 与 `tool_use_id` 都是工具调用的 id，后台 Subagent 的带 `agent_id`；`options` 为审批框上的选项 `{id, label, meaning}`（`id` 是对话框上的编号；含“总是允许”的全文），`layout_source` 说明是内置识别还是分析器学来的；computer use 的授权框（无编号菜单，按方向键作答）也作为审批发出 |
 | `question` | 挂起的 AskUserQuestion（`request_id`、`tool_use_id`；`chat`：能否 Chat about this） |
@@ -185,7 +185,7 @@ Claude Code 配置目录缺省取 `CLAUDE_CONFIG_DIR`（再缺省为 `~/.claude`
 
 ## 边界
 
-- 必须装 ccrpc 插件：只含 hooks，只在 clay Pane 里生效，不占上下文，不改变 Claude Code 表现。默认不加 MCP、不用 `-p`；自定义工具需显式 `--mcp-bridge` / `--tool` / `--tool-file` 启用（[ADR-0006](docs/decisions.md)）。
+- 必须装 ccrpc 插件：只含 hooks，只在 clay Pane 里生效，不占上下文，不改变 Claude Code 表现。默认不加 MCP、不用 `-p`；自定义工具与结构化输出要显式启用（ADR-0006、0007）。
 - 写只经 Holder 的 PTY 与插件的审批回复；读用 transcript、进程文件、屏幕与插件报来的事件；Claude Code 配置目录下的文件只读（插件由 `claude plugin` 命令安装），ToH 状态目录里的文件不读，只用 `toh` 命令与 Holder socket。
 - 只服务本机 clay 里的 Session，调用方也只在 Host 本机；与人共用 Pane，读不懂屏幕时才调尺寸。
 - 命令按到达顺序逐条执行；排队只有 Claude Code 自己的队列（`queue`）。例外：命令等待期间，不写入、不等待的命令（`get_state`、`get_screen`、`get_messages` 等）立即作答（`get_messages` 读好再回，后面的命令不等它），`abort` 在那条命令按完最后一个键后立即执行；它们只可能先于正在执行的那条，绝不先于更早收到的命令（见 spec 5 节）。

@@ -164,8 +164,9 @@ impl Engine {
     /// hook subscriptions.
     pub(super) fn subscribe_hooks(&mut self, events: Option<&[HookSub]>) -> CmdResult {
         if let Some(list) = events {
-            let next = HookSubscriptions::new(list.to_vec());
             if let Ok(mut guard) = self.hook_subs.write() {
+                let mut next = guard.clone();
+                next.set(list.to_vec());
                 // The marker makes hooks wait: without it a blocking one would just go on.
                 if let Some(h) = &self.hooks
                     && let Err(e) = h.sync_subscriptions(&next)
@@ -180,7 +181,7 @@ impl Engine {
             let mut i = 0;
             while i < self.pending_hooks.len() {
                 let keep = self.hook_subs.read().is_ok_and(|g| {
-                    g.is_blocking(&self.pending_hooks[i].event, &self.pending_hooks[i].input)
+                    g.is_user_blocking(&self.pending_hooks[i].event, &self.pending_hooks[i].input)
                 });
                 if keep {
                     i += 1;
@@ -189,9 +190,13 @@ impl Engine {
                 }
             }
             for h in released {
-                let _ = hook::send_reply(h.reply, None);
                 self.reported.answered(&h.id);
-                self.finish_allowed_hook(&h.event, &h.input, h.busy);
+                if h.event == "Stop" && h.input["agent_id"].is_null() {
+                    self.resolve_allowed_stop(h.reply, None, &h.input, h.busy);
+                } else {
+                    let _ = hook::send_reply(h.reply, None);
+                    self.finish_allowed_hook(&h.event, &h.input, h.busy);
+                }
             }
         }
         let subs: Vec<HookSub> = self
@@ -258,7 +263,19 @@ impl Engine {
                 .and_then(|s| recognize::input_text(&s))
                 .is_some_and(|t| !t.is_empty());
         let pending = self.pending_hooks.remove(idx);
-        let send_res = hook::send_reply(pending.reply, output);
+        let stop_blocked = stop_hook_keeps_turn_alive(decision, cont);
+        let structured_blocked = pending.event == "Stop"
+            && pending.input["agent_id"].is_null()
+            && !stop_blocked
+            && cont != Some(false);
+        let (reply_output, effective_stop_blocked) = if structured_blocked
+            && let Some(reason) = self.structured_stop_block_reason(&pending.input)
+        {
+            (Some(merge_stop_block_output(output, &reason)), true)
+        } else {
+            (output, stop_blocked)
+        };
+        let send_res = hook::send_reply(pending.reply, reply_output);
         self.reported.answered(request_id);
         if send_res.is_err() {
             // Peer already closed: as in [`Self::prune_dead_hooks`].
@@ -269,7 +286,6 @@ impl Engine {
             );
         }
 
-        let stop_blocked = stop_hook_keeps_turn_alive(decision, cont);
         match pending.event.as_str() {
             "PreToolUse" => {
                 if let Some(upd) = updated_input
@@ -296,7 +312,7 @@ impl Engine {
                 }
             }
             "Stop" if pending.input["agent_id"].is_null() => {
-                if stop_blocked {
+                if effective_stop_blocked {
                     // The turn continues because Stop was blocked; reset idle timer so ABORT_GRACE
                     // does not fire while Claude Code resumes.
                     self.idle_at = None;
@@ -311,6 +327,28 @@ impl Engine {
         }
 
         Ok(json!({"state": self.state.name()}))
+    }
+
+    /// Resolves a main-line `Stop` hook that was not blocked by a caller subscription: checks
+    /// whether structured output requires blocking `Stop`, replies on `reply`, and either keeps
+    /// the turn alive (`self.idle_at = None`) or forwards to `apply_stop`.
+    pub(super) fn resolve_allowed_stop(
+        &mut self,
+        reply: UnixStream,
+        base_output: Option<Value>,
+        input: &Value,
+        busy: bool,
+    ) {
+        if let Some(reason) = self.structured_stop_block_reason(input) {
+            let out = merge_stop_block_output(base_output, &reason);
+            if hook::send_reply(reply, Some(out)).is_ok() {
+                self.idle_at = None;
+                return;
+            }
+        } else {
+            let _ = hook::send_reply(reply, base_output);
+        }
+        self.apply_stop("Stop", input, busy);
     }
 
     /// Runs deferred turn-tracking side effects when a blocking hook is released without blocking.
@@ -397,6 +435,18 @@ impl Engine {
 /// running), whereas `continue: false` halts execution (turn ends).
 fn stop_hook_keeps_turn_alive(decision: HookDecision, cont: Option<bool>) -> bool {
     decision == HookDecision::Block && cont != Some(false)
+}
+
+/// Merges `decision: "block"` and `reason` into an optional existing hook output JSON object
+/// (preserving fields such as `systemMessage` supplied by a caller's `answer_hook`).
+fn merge_stop_block_output(base: Option<Value>, reason: &str) -> Value {
+    let mut obj = match base {
+        Some(Value::Object(m)) => m,
+        _ => Map::new(),
+    };
+    obj.insert("decision".into(), json!("block"));
+    obj.insert("reason".into(), json!(reason));
+    Value::Object(obj)
 }
 
 #[cfg(test)]

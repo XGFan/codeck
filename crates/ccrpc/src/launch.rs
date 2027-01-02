@@ -52,6 +52,8 @@ pub struct LaunchOptions {
     // Opt-in MCP bridge & initial custom tools (`--mcp-bridge`, `--tool`, `--tool-file`)
     pub mcp_bridge: bool,
     pub custom_tools: Vec<crate::mcp::ToolDef>,
+    // Opt-in structured output JSON Schema (`--output-schema` / `--json-schema`)
+    pub output_schema: Option<crate::structured::CompiledSchema>,
     // Extra passthrough arguments after `--`
     pub extra_claude_args: Vec<String>,
 }
@@ -88,6 +90,7 @@ impl Default for LaunchOptions {
             subscribe_hooks: Vec::new(),
             mcp_bridge: false,
             custom_tools: Vec::new(),
+            output_schema: None,
             extra_claude_args: Vec::new(),
         }
     }
@@ -282,6 +285,14 @@ pub fn parse_shared_flag<'a>(
             );
             opts.mcp_bridge = true;
         }
+        "--output-schema" | "--json-schema" => {
+            let raw = it
+                .next()
+                .with_context(|| format!("{flag} 需要 JSON Schema 或 @文件"))?;
+            let compiled = crate::structured::CompiledSchema::parse_arg(flag, raw)
+                .map_err(anyhow::Error::msg)?;
+            opts.output_schema = Some(compiled);
+        }
         _ => return Ok(false),
     }
     Ok(true)
@@ -369,9 +380,10 @@ impl LaunchOptions {
         Ok(())
     }
 
-    /// Whether the opt-in MCP custom-tool bridge should be started for this session.
+    /// Whether the opt-in MCP bridge should be started for this session (custom tools or
+    /// structured output).
     pub fn mcp_bridge_enabled(&self) -> bool {
-        self.mcp_bridge || !self.custom_tools.is_empty()
+        self.mcp_bridge || !self.custom_tools.is_empty() || self.output_schema.is_some()
     }
 
     /// Builds the interactive `claude` CLI argument list (never includes `-p`).
@@ -414,9 +426,23 @@ impl LaunchOptions {
         if let Some(aspf) = &self.append_system_prompt_file {
             out.extend(["--append-system-prompt-file".into(), aspf.clone()]);
         }
-        if !self.allowed_tools.is_empty() {
+        let mut allowed_tools = self.allowed_tools.clone();
+        if self.output_schema.is_some()
+            && !self
+                .disallowed_tools
+                .iter()
+                .flat_map(|s| s.split(','))
+                .any(|t| t.trim() == crate::mcp::STRUCTURED_OUTPUT_MCP_TOOL)
+            && !allowed_tools
+                .iter()
+                .flat_map(|s| s.split(','))
+                .any(|t| t.trim() == crate::mcp::STRUCTURED_OUTPUT_MCP_TOOL)
+        {
+            allowed_tools.push(crate::mcp::STRUCTURED_OUTPUT_MCP_TOOL.into());
+        }
+        if !allowed_tools.is_empty() {
             out.push("--allowedTools".into());
-            out.push(self.allowed_tools.join(","));
+            out.push(allowed_tools.join(","));
         }
         if !self.disallowed_tools.is_empty() {
             out.push("--disallowedTools".into());
@@ -786,6 +812,76 @@ mod tests {
             &["--tool", r#"{"name":"bad name"}"#][..],
             &["--tool", r#"{"name":"t","input_schema":123}"#][..],
             &["--tool", "[]"][..],
+        ] {
+            assert!(
+                LaunchOptions::parse_new(&s(bad)).is_err(),
+                "expected {bad:?} to fail"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_output_schema_flag_coexists_with_tools_and_keeps_default_zero_overhead() {
+        // Default: zero overhead (no bridge, no --allowedTools, no --mcp-config).
+        let plain = LaunchOptions::parse_new(&s(&[])).unwrap();
+        assert!(plain.output_schema.is_none());
+        assert!(!plain.mcp_bridge_enabled());
+        assert!(plain.build_claude_args().unwrap().is_empty());
+
+        // --output-schema enables MCP bridge and auto-allows mcp__ccrpc__structured_output.
+        let opts = LaunchOptions::parse_new(&s(&[
+            "--output-schema",
+            r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}"#,
+            "--tool",
+            r#"{"name":"lookup","description":"Look up"}"#,
+            "--allowed-tools",
+            "Read",
+        ]))
+        .unwrap();
+        assert!(opts.output_schema.is_some());
+        assert!(opts.mcp_bridge_enabled());
+        assert_eq!(opts.custom_tools.len(), 1);
+        let bridge_cfg = Path::new("/tmp/state/s/mcp.1.0.json");
+        let args = opts
+            .build_claude_args_with_bridge(Some(bridge_cfg))
+            .unwrap();
+        assert!(
+            args.windows(2).any(|w| {
+                w[0] == "--allowedTools" && w[1] == "Read,mcp__ccrpc__structured_output"
+            })
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--mcp-config", "/tmp/state/s/mcp.1.0.json"])
+        );
+
+        // --json-schema alias with @file works.
+        let dir = tempfile::tempdir().unwrap();
+        let schema_file = dir.path().join("out.json");
+        std::fs::write(&schema_file, r#"{"type":"object","properties":{}}"#).unwrap();
+        let at_arg = format!("@{}", schema_file.display());
+        let alias = LaunchOptions::parse_new(&s(&["--json-schema", &at_arg])).unwrap();
+        assert!(alias.output_schema.is_some());
+
+        // Invalid schemas, non-object roots, external $ref, and reserved tool name are rejected immediately.
+        for bad in [
+            &["--output-schema", "not-json"][..],
+            &["--output-schema", "[]"][..],
+            &["--output-schema", r#"{"type":"bogus"}"#][..],
+            &[
+                "--output-schema",
+                r#"{"type":"array","items":{"type":"string"}}"#,
+            ][..],
+            &[
+                "--output-schema",
+                r##"{"$ref":"#/$defs/A","$defs":{"A":{"type":"object"}}}"##,
+            ][..],
+            &["--output-schema", r#"{"$ref":"file:///etc/passwd"}"#][..],
+            &[
+                "--output-schema",
+                r#"{"$ref":"https://example.invalid/x.json"}"#,
+            ][..],
+            &["--tool", r#"{"name":"structured_output"}"#][..],
         ] {
             assert!(
                 LaunchOptions::parse_new(&s(bad)).is_err(),

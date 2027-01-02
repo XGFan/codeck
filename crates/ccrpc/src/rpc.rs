@@ -1094,7 +1094,7 @@ fn parse_command(kind: &str, obj: &Map<String, Value>) -> Result<Command, String
                 let Some(s) = item.as_str() else {
                     return Err(format!("unregister_tools 的 names[{i}] 必须是字符串"));
                 };
-                crate::mcp::validate_tool_name(s)?;
+                crate::mcp::validate_user_tool_name(s)?;
                 names.push(s.to_string());
             }
             Ok(Command::UnregisterTools { names })
@@ -2388,6 +2388,9 @@ mod tests {
             r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"image","mimeType":"image/png"}]}"#,
             r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"audio","data":"BBBB"}]}"#,
             r#"{"type":"answer_tool_call","request_id":"mcp:1","content":[{"type":"audio","mimeType":"audio/wav"}]}"#,
+            r#"{"type":"register_tools","tools":[{"name":"structured_output"}]}"#,
+            r#"{"type":"set_tools","tools":[{"name":"structured_output"}]}"#,
+            r#"{"type":"unregister_tools","names":["structured_output"]}"#,
         ] {
             assert_eq!(parse_line(bad).unwrap_err().code, "bad_request", "{bad}");
         }
